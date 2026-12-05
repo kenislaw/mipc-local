@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mipc-local"
+version = "0.1.0"
+description = "Local-only Windows viewer for an MIPC camera on your LAN"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "mipc-camera-client==0.1.3",
+  "Pillow>=10",
+]
+
+[project.scripts]
+mipc-local = "mipc_local.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,57 @@
+# mipc-local
+
+Local Windows viewer for one MIPC or Kamtron camera that already has an address on your own network.
+
+The window talks only to that address. It does not use an MIPC account, and it refuses a public IP address. A hostname is accepted only when every IPv4 answer is private, loopback, or link-local. The session then uses that private IP, so a later DNS change cannot move it.
+
+## What you can do
+
+- Sign in to the camera's own HTTP API with the username and password for that camera.
+- Take a JPEG snapshot and save it.
+- Repeat the snapshot while Watch is on.
+- Nudge pan and tilt, on a camera that has those motors.
+
+The camera protocol comes from the BSD-3-Clause package [mipc-camera-client](https://github.com/pan-maruda/mipc-camera-client-python) 0.1.3. This repository does not copy that package. Login uses `http://<camera>/ccm/` on the address you typed.
+
+## What this does not do
+
+- It does not put the camera on Wi-Fi. A factory-reset camera of this family waits for a sound or QR payload that carries the 2.4 GHz name and passphrase. This program does not send that payload.
+- It does not view the camera through the vendor cloud.
+- It does not stop the camera firmware from opening its own outbound connections. A different viewer cannot remove that. To keep pictures off the vendor network, give the camera no route to the internet.
+- It does not play the RTMP URL. If you ask the library for one later, this code still rejects a URL whose host is not a LAN address.
+
+## Privacy
+
+- The password stays in the window. The config file stores the camera address and username only, under `%APPDATA%\mipc-local\config.json`.
+- There is no telemetry and no account signup.
+- Requests use an 8 second timeout.
+- A snapshot must be a JPEG and must be 8 MB or smaller.
+
+The factory password is printed on the camera. It is often widely known for this product line. Change it in the camera after local login works. Do not commit the password or the camera serial.
+
+## Run
+
+Python 3.10 or newer, with Tk. This PC uses `C:\Python314\python.exe`.
+
+```
+cd D:\mipc-local
+C:\Python314\python.exe -m venv .venv
+.venv\Scripts\python.exe -m pip install -e .
+.venv\Scripts\python.exe -m mipc_local
+```
+
+On this PC the virtual environment is already installed. Start the window with the last command.
+
+Enter the camera's LAN address, then the local username and password. Connect, then Snapshot.
+
+## Checks
+
+```
+C:\Python314\python.exe -m unittest discover -s tests -v
+```
+
+The checks use a fake camera. They do not join Wi-Fi and they do not contact the vendor.
+
+## Current hardware limit
+
+The indoor camera this project was started for is not on the LAN yet. The window is ready for the address it will have after it joins a 2.4 GHz network you control. Until then, Connect has nothing to reach.
