@@ -1,6 +1,7 @@
 """Local window for one MIPC camera. No vendor account and no cloud address."""
 
 import io
+import re
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -8,6 +9,12 @@ from mipc_local.config import config_path, load_config, save_config
 from mipc_local.session import Session
 
 WATCH_MS = 2000
+
+
+def _status_text(exc):
+    text = str(exc).replace("\n", " ")
+    text = re.sub(r"https?://\S+", "[camera]", text)
+    return text[:300]
 
 
 class Viewer:
@@ -73,7 +80,7 @@ class Viewer:
             serial = session.connect()
         except Exception as exc:
             self.session = None
-            self.status.set(str(exc)[:300])
+            self.status.set(_status_text(exc))
             return
         self.session = session
         self._remember()
@@ -89,7 +96,7 @@ class Viewer:
             self._show(data)
         except Exception as exc:
             self._stop_watch()
-            self.status.set(str(exc)[:300])
+            self.status.set(_status_text(exc))
             return
         self.status.set(f"Snapshot {len(data)} bytes")
         if self.watch.get():
@@ -118,7 +125,7 @@ class Viewer:
         try:
             self.session.nudge(tilt_x, tilt_y)
         except Exception as exc:
-            self.status.set(str(exc)[:300])
+            self.status.set(_status_text(exc))
             return
         self.status.set("Moved")
 
@@ -135,7 +142,7 @@ class Viewer:
         try:
             save_config(self.config_file, self.host.get().strip(), self.username.get().strip())
         except OSError as exc:
-            self.status.set(str(exc)[:300])
+            self.status.set(_status_text(exc))
 
     def _toggle_watch(self):
         if self.watch.get():

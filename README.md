@@ -2,7 +2,7 @@
 
 Local Windows viewer for one MIPC or Kamtron camera that already has an address on your own network.
 
-The window talks only to that address. It does not use an MIPC account, and it refuses a public IP address. A hostname is accepted only when every IPv4 answer is private, loopback, or link-local. The session then uses that private IP, so a later DNS change cannot move it.
+The window talks only to that address. It does not use an MIPC account. An address is accepted only when it is in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, loopback, or link-local. A hostname is accepted only when every IPv4 answer is in those ranges. The session then uses that IPv4 address, so a later DNS change cannot move it. HTTP redirects are refused, and the process proxy settings are not used.
 
 ## What you can do
 

@@ -22,9 +22,11 @@ def _limit_timeout(client, seconds):
     request = getattr(session, "request", None)
     if request is None:
         return
+    session.trust_env = False
 
     def limited(method, url, **kwargs):
         kwargs.setdefault("timeout", seconds)
+        kwargs["allow_redirects"] = False
         return request(method, url, **kwargs)
 
     session.request = limited

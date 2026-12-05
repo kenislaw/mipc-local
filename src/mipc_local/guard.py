@@ -24,8 +24,19 @@ def _split_host_port(raw):
     return text, ""
 
 
+# RFC1918, loopback, and link-local only. Python's ip.is_private also
+# accepts documentation and other special-use ranges, which are not this LAN.
+_LAN = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+)
+
+
 def _private(ip):
-    return ip.is_private or ip.is_loopback or ip.is_link_local
+    return any(ip in net for net in _LAN)
 
 
 def _check_ip(text):

@@ -36,6 +36,10 @@ class GuardTests(unittest.TestCase):
             "user@192.168.1.20",
             "",
             "192.168.1.20 extra",
+            "192.0.2.1",
+            "0.0.0.1",
+            "255.255.255.255",
+            "198.51.100.1",
         ):
             with self.assertRaises(LanOnlyError):
                 assert_lan_host(raw)
@@ -96,6 +100,8 @@ class SessionTests(unittest.TestCase):
         session = Session("192.168.1.9", "admin", "secret", client_factory=TimeoutClient)
         self.assertEqual(session.connect(), "abc")
         self.assertEqual(session._client.seen["timeout"], REQUEST_TIMEOUT)
+        self.assertFalse(session._client.seen["allow_redirects"])
+        self.assertFalse(session._client.trust_env)
         self.assertNotIn("secret", repr(session))
 
     def test_snapshot_and_public_stream(self):
