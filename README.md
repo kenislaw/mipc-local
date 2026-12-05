@@ -47,7 +47,7 @@ Enter the camera's LAN address, then the local username and password. Connect, t
 ## Checks
 
 ```
-C:\Python314\python.exe -m unittest discover -s tests -v
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 The checks use a fake camera. They do not join Wi-Fi and they do not contact the vendor.
