@@ -1,5 +1,6 @@
 """A camera session that can talk only to a LAN address."""
 
+import logging
 from urllib.parse import urlparse
 
 from mipc_local.guard import LanOnlyError, assert_lan_host
@@ -16,6 +17,8 @@ from mipc_local.hardware import (
     alarm_set,
     disk_action,
     disk_set,
+    replay_open,
+    replay_token,
     image_get,
     image_set,
     level as check_level,
@@ -52,6 +55,9 @@ def _limit_timeout(client, seconds):
     if request is None:
         return
     session.trust_env = False
+    # The client logs the request URL at DEBUG. That URL has the sign-in.
+    logging.getLogger("mipc_camera_client").setLevel(logging.WARNING)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
 
     def limited(method, url, **kwargs):
         kwargs.setdefault("timeout", seconds)
@@ -322,6 +328,27 @@ class Session:
             },
         )
         return data
+
+    def replay_url(self, cid: object, sid: object) -> str:
+        """Open one SD segment. The list call stays record_spans."""
+        client = self._hardware_client()
+        serial = client.get_device_sn()
+        if not isinstance(serial, str) or not serial:
+            raise StreamError("Camera did not return a stream URL")
+        token = replay_token(serial, cid, sid)
+        data = self._hardware_rpc(
+            client,
+            "ccm_replay",
+            replay_open(client.nid(), serial, token),
+        )
+        url = data.get("url")
+        if not isinstance(url, str) or not url:
+            raise StreamError("Camera did not return a stream URL")
+        host = urlparse(url).hostname
+        if not host:
+            raise StreamError("Stream URL has no host")
+        assert_lan_host(host, resolver=self._resolver)
+        return url
 
     def _hardware_client(self):
         if self._client is None:

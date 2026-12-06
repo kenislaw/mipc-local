@@ -71,10 +71,100 @@ def _picture_token(label: str) -> str:
 
 
 def _status_text(exc: BaseException) -> str:
-    text = str(exc).replace("\n", " ")
+    text = " ".join(str(exc).split())
     text = re.sub(r"https?://\S+", "[camera]", text)
     text = re.sub(r"rtmp://\S+", "[camera]", text)
+    leaked = (
+        "{" in text
+        or "}" in text
+        or re.search(r"1jfieg", text, re.IGNORECASE) is not None
+        or re.search(r"[A-Za-z0-9+/]{24,}", text) is not None
+    )
+    if leaked:
+        return "The camera refused the request"
     return text[:300]
+
+
+def notice_origin(
+    parent_x: int,
+    parent_y: int,
+    parent_w: int,
+    parent_h: int,
+    width: int,
+    height: int,
+) -> tuple[int, int]:
+    return (
+        parent_x + max(0, parent_w - width) // 2,
+        parent_y + max(0, parent_h - height) // 2,
+    )
+
+
+class _QuietNotice:
+    def set_text(self, text: str) -> None:
+        return
+
+    def close(self) -> None:
+        return
+
+
+class BusyNotice:
+    """Small focused window. Grab so the main window cannot be clicked."""
+
+    def __init__(self, master: tk.Misc, title: str, text: str) -> None:
+        self.window = tk.Toplevel(master)
+        self.window.withdraw()
+        self.window.title(title)
+        self.window.transient(master)
+        self.window.resizable(False, False)
+        self.window.protocol("WM_DELETE_WINDOW", self._ignore)
+        self.message = tk.StringVar(value=text)
+        ttk.Label(
+            self.window,
+            textvariable=self.message,
+            wraplength=280,
+            padding=18,
+            justify="center",
+        ).grid(row=0, column=0)
+        self.window.update_idletasks()
+        width = max(self.window.winfo_reqwidth(), 260)
+        height = max(self.window.winfo_reqheight(), 90)
+        origin = notice_origin(
+            master.winfo_rootx(),
+            master.winfo_rooty(),
+            max(master.winfo_width(), 1),
+            max(master.winfo_height(), 1),
+            width,
+            height,
+        )
+        placed = f"{width}x{height}+{origin[0]}+{origin[1]}"
+        self.window.geometry(placed)
+        self.window.deiconify()
+        self.window.lift()
+        try:
+            self.window.grab_set()
+            self.window.focus_set()
+        except tk.TclError:
+            return
+
+    def set_text(self, text: str) -> None:
+        self.message.set(text)
+        try:
+            self.window.update_idletasks()
+        except tk.TclError:
+            return
+
+    def close(self) -> None:
+        try:
+            self.window.grab_release()
+        except tk.TclError:
+            pass
+        try:
+            self.window.destroy()
+        except tk.TclError:
+            return
+
+    def _ignore(self) -> None:
+        return
 
 
 def watch_wait(failed: bool) -> float:
@@ -182,6 +272,17 @@ class _SpanSource:
         with self._viewer._camera:
             return session.record_spans(start_seconds, end_seconds)
 
+    def replay_url(self, cid: object, sid: object) -> str:
+        session = self._viewer.session
+        if session is None or not hasattr(session, "replay_url"):
+            raise RuntimeError("Connect first")
+        with self._viewer._camera:
+            return session.replay_url(cid, sid)
+
+    def connected(self) -> bool:
+        session = self._viewer.session
+        return session is not None and hasattr(session, "record_spans")
+
 
 def watch_status(
     live: float,
@@ -237,7 +338,7 @@ class Viewer:
         self.password = tk.StringVar()
         self.new_password = tk.StringVar()
         self.confirm_password = tk.StringVar()
-        self.watch = tk.BooleanVar(value=False)
+        self.watch = tk.BooleanVar(value=True)
         self.night = tk.StringVar(value="auto")
         self.flip = tk.BooleanVar(value=False)
         self.flicker = tk.StringVar(value="50 Hz")
@@ -276,6 +377,8 @@ class Viewer:
         self._copy_live = False
         self._stream_free_at = 0.0
         self._hold = False
+        self._card = False
+        self._connecting = False
         self._scale_job = None
         self._scale_pending: set[str] = set()
         self._record_button = None
@@ -386,8 +489,18 @@ class Viewer:
                     return
             except tk.TclError:
                 pass
+            else:
+                current.refresh()
+                current.window.lift()
+                return
         self._footage = FootageWindow(
-            self.root, _SpanSource(self), folder=self._footage_path()
+            self.root,
+            _SpanSource(self),
+            folder=self._footage_path(),
+            begin=self._begin_card,
+            hold=self._hold_card,
+            end=self._end_card,
+            notice=self._open_notice,
         )
 
     def _field(
@@ -900,22 +1013,81 @@ class Viewer:
             return
 
     def _apply_picture(self) -> None:
+        notice = self._open_notice("Picture", "Loading...")
+        opened = time.monotonic()
         try:
-            save_config(
-                self.config_file,
-                self.host.get().strip(),
-                self.username.get().strip(),
-                picture_size=_picture_name(self.picture.get()),
+            try:
+                save_config(
+                    self.config_file,
+                    self.host.get().strip(),
+                    self.username.get().strip(),
+                    picture_size=_picture_name(self.picture.get()),
+                )
+            except (OSError, ValueError):
+                return
+            playing = (
+                self._player is not None
+                or self._decode is not None
+                or self._copy_player is not None
             )
-        except (OSError, ValueError):
-            return
-        self.watch.set(False)
+            self._stop_watch()
+            self._stop_copy()
+            if playing:
+                notice.set_text("Loading...")
+                self._pump(self._stream_free_at)
+            self._pump(opened + 0.35)
+            if (
+                self.watch.get()
+                and self.session is not None
+                and hasattr(self.session, "stream_url")
+                and not self._card
+            ):
+                self._start_watch()
+            self.status.set("Picture size saved.")
+        finally:
+            notice.close()
+
+    def _open_notice(self, title: str, text: str) -> object:
+        try:
+            visible = bool(self.root.winfo_viewable())
+        except tk.TclError:
+            visible = False
+        if not visible:
+            return _QuietNotice()
+        return BusyNotice(self.root, title, text)
+
+    def _pump(self, until: float) -> None:
+        while time.monotonic() < until:
+            try:
+                if not self.root.winfo_viewable():
+                    return
+                self.root.update()
+            except tk.TclError:
+                return
+            time.sleep(0.05)
+
+    def _begin_card(self) -> float:
+        self._card = True
         self._stop_watch()
         self._stop_copy()
-        self.status.set(
-            "Picture size saved. Turn Watch on again after "
-            "the camera lets go of the stream."
-        )
+        remain = self._stream_free_at - time.monotonic()
+        if remain < 0:
+            return 0.0
+        return remain
+
+    def _hold_card(self) -> None:
+        self._hold_stream()
+
+    def _end_card(self) -> None:
+        self._card = False
+        if (
+            self.watch.get()
+            and self.session is not None
+            and hasattr(self.session, "stream_url")
+        ):
+            self._start_watch()
+            return
+        self._sync_copy()
 
     def _disk_action(self, action: str) -> None:
         if self.session is None or not hasattr(self.session, "set_disk"):
@@ -1005,26 +1177,79 @@ class Viewer:
                 self._scale_job = None
 
     def connect(self) -> None:
+        if self._connecting:
+            return
+        self._connecting = True
+        notice = self._open_notice("Connect", "Signing in")
+        try:
+            self._finish_connect(notice)
+        finally:
+            notice.close()
+            self._connecting = False
+
+    def _finish_connect(self, notice: object) -> None:
         self._ping_gen += 1
         self._ping_ms = None
         self._ping_known = False
         self._stop_watch()
         self._stop_copy()
-        self.watch.set(False)
-        try:
-            session = self.session_factory(
-                self.host.get(), self.username.get(), self.password.get()
-            )
-            session.connect()
-        except Exception as exc:
+        host = self.host.get()
+        username = self.username.get()
+        password = self.password.get()
+        holder: dict[str, object] = {}
+
+        def work() -> None:
+            try:
+                session = self.session_factory(host, username, password)
+                session.connect()
+                holder["session"] = session
+            except Exception as exc:
+                holder["error"] = exc
+
+        thread = threading.Thread(
+            target=work, name="mipc-connect", daemon=True
+        )
+        thread.start()
+        while thread.is_alive():
+            notice.set_text("Signing in")
+            try:
+                if self.root.winfo_viewable():
+                    self.root.update()
+            except tk.TclError:
+                return
+            time.sleep(0.02)
+        error = holder.get("error")
+        if isinstance(error, BaseException):
             self.session = None
-            self.status.set(_status_text(exc))
+            self.status.set(_status_text(error))
+            return
+        session = holder.get("session")
+        if session is None:
+            self.session = None
+            self.status.set("The camera refused the request")
+            return
+        notice.set_text("Reading the camera")
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
             return
         self.session = session
         save_error = self._remember()
         note = self._load_hardware()
         self.status.set(save_error or note or "Connected")
-        self._sync_copy()
+        if (
+            self.watch.get()
+            and hasattr(session, "stream_url")
+            and not self._card
+        ):
+            notice.set_text("Opening the picture")
+            try:
+                self.root.update_idletasks()
+            except tk.TclError:
+                return
+            self._start_watch()
+        else:
+            self._sync_copy()
         if hasattr(session, "stream_url"):
             self._start_ping()
 
@@ -1218,6 +1443,8 @@ class Viewer:
         self._sync_copy()
 
     def _start_watch(self) -> None:
+        if self._card:
+            return
         self._stop_copy()
         self._stop_watch()
         self._watch_stop.clear()
@@ -1578,6 +1805,8 @@ class Viewer:
         self._start_copy()
 
     def _start_copy(self) -> None:
+        if self._card:
+            return
         self._stop_copy()
         self._copy_stop.clear()
         self._copy_gen += 1
