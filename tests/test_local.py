@@ -912,6 +912,43 @@ class WindowTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_connect_keeps_a_save_error(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        class Fake:
+            def __init__(self, host, username, password):
+                self.host = host
+
+            def connect(self):
+                return "abc"
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                blocked = Path(folder) / "not-a-dir"
+                blocked.write_text("x", encoding="utf-8")
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=blocked / "config.json",
+                )
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("secret")
+                view.connect()
+                status = view.status.get()
+                self.assertNotEqual(status, "Connected")
+                self.assertNotIn("secret", status)
+                self.assertTrue(status)
+                self.assertEqual(
+                    blocked.read_text(encoding="utf-8"), "x"
+                )
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()
