@@ -41,7 +41,7 @@ class Viewer:
         self._camera = threading.Lock()
         self._frame_at = 0.0
         root.title("MIPC local")
-        root.minsize(720, 520)
+        root.minsize(880, 640)
         stored = {"host": "", "username": ""}
         try:
             stored = load_config(self.config_file)
@@ -56,43 +56,95 @@ class Viewer:
         self.status = tk.StringVar(value="Enter the camera LAN address")
         self._build()
 
-    def _build(self):
-        form = ttk.Frame(self.root, padding=8)
-        form.pack(fill="x")
-        self._row(form, 0, "Camera IP", self.host, secret=False)
-        self._row(form, 1, "Username", self.username, secret=False)
-        self._row(form, 2, "Password", self.password, secret=True)
-        self._row(form, 3, "New password", self.new_password, secret=True)
-        self._row(form, 4, "Confirm", self.confirm_password, secret=True)
-        buttons = ttk.Frame(form)
-        buttons.grid(row=5, column=1, sticky="w", pady=6)
-        ttk.Button(buttons, text="Connect", command=self.connect).pack(side="left")
-        ttk.Button(buttons, text="Snapshot", command=self.snapshot).pack(side="left", padx=6)
-        ttk.Button(buttons, text="Save", command=self.save).pack(side="left")
-        ttk.Button(
-            buttons, text="Set password", command=self.change_password
-        ).pack(side="left", padx=6)
-        ttk.Checkbutton(buttons, text="Watch", variable=self.watch, command=self._toggle_watch).pack(
-            side="left", padx=12
+    def _build(self) -> None:
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(1, weight=1)
+        controls = ttk.Frame(self.root, padding=(12, 12, 12, 0))
+        controls.grid(row=0, column=0, sticky="ew")
+        controls.columnconfigure(0, weight=1, uniform="pane")
+        controls.columnconfigure(1, weight=1, uniform="pane")
+        camera = ttk.LabelFrame(controls, text="Camera", padding=8)
+        camera.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        camera.columnconfigure(1, weight=1)
+        camera.rowconfigure(3, weight=1)
+        self._field(camera, 0, "IP address", self.host, False)
+        self._field(camera, 1, "Username", self.username, False)
+        self._field(camera, 2, "Password", self.password, True)
+        ttk.Button(camera, text="Connect", command=self.connect).grid(
+            row=3, column=1, sticky="sew", pady=(8, 0)
         )
-        pad = ttk.Frame(form)
-        pad.grid(row=6, column=1, sticky="w", pady=4)
-        ttk.Button(pad, text="Left", command=lambda: self.nudge(-20, 0)).pack(side="left")
-        ttk.Button(pad, text="Up", command=lambda: self.nudge(0, 20)).pack(side="left", padx=4)
-        ttk.Button(pad, text="Down", command=lambda: self.nudge(0, -20)).pack(side="left")
-        ttk.Button(pad, text="Right", command=lambda: self.nudge(20, 0)).pack(side="left", padx=4)
-        self.stage = ttk.Frame(self.root)
-        self.stage.pack(fill="both", expand=True, padx=8, pady=4)
-        self.image = ttk.Label(self.stage)
+        picture = ttk.LabelFrame(controls, text="Picture", padding=8)
+        picture.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        for column in range(3):
+            picture.columnconfigure(column, weight=1, uniform="act")
+        ttk.Button(picture, text="Snapshot", command=self.snapshot).grid(
+            row=0, column=0, sticky="ew", padx=(0, 4)
+        )
+        ttk.Button(picture, text="Save", command=self.save).grid(
+            row=0, column=1, sticky="ew", padx=4
+        )
+        ttk.Checkbutton(
+            picture,
+            text="Watch",
+            variable=self.watch,
+            command=self._toggle_watch,
+        ).grid(row=0, column=2, sticky="ew", padx=(4, 0))
+        pad = ttk.Frame(picture)
+        pad.grid(row=1, column=0, columnspan=3, pady=(8, 0))
+        self._move(pad, 0, 1, "Up", 0, 20)
+        self._move(pad, 1, 0, "Left", -20, 0)
+        self._move(pad, 1, 2, "Right", 20, 0)
+        self._move(pad, 2, 1, "Down", 0, -20)
+        for column in range(3):
+            pad.columnconfigure(column, minsize=88, uniform="move")
+        self.stage = ttk.Frame(self.root, padding=12)
+        self.stage.grid(row=1, column=0, sticky="nsew")
+        self.image = ttk.Label(self.stage, anchor="center")
         self.image.pack(fill="both", expand=True)
-        ttk.Label(self.root, textvariable=self.status, padding=8).pack(fill="x")
-
-    def _row(self, form, row, label, variable, secret):
-        ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", pady=2)
-        ttk.Entry(form, textvariable=variable, width=42, show="*" if secret else "").grid(
-            row=row, column=1, sticky="we"
+        secret = ttk.LabelFrame(
+            self.root, text="Change password", padding=8
         )
-        form.columnconfigure(1, weight=1)
+        secret.grid(row=2, column=0, sticky="ew", padx=12)
+        secret.columnconfigure(1, weight=1)
+        self._field(secret, 0, "New password", self.new_password, True)
+        self._field(secret, 1, "Confirm", self.confirm_password, True)
+        ttk.Button(
+            secret, text="Set password", command=self.change_password
+        ).grid(row=2, column=1, sticky="ew", pady=(8, 0))
+        ttk.Label(
+            self.root, textvariable=self.status, padding=(12, 8)
+        ).grid(row=3, column=0, sticky="ew")
+
+    def _field(
+        self,
+        form: tk.Widget,
+        row: int,
+        label: str,
+        variable: tk.StringVar,
+        secret: bool,
+    ) -> None:
+        ttk.Label(form, text=label, width=14, anchor="w").grid(
+            row=row, column=0, sticky="w", padx=(0, 8), pady=2
+        )
+        ttk.Entry(
+            form, textvariable=variable, show="*" if secret else ""
+        ).grid(row=row, column=1, sticky="ew", pady=2)
+
+    def _move(
+        self,
+        pad: tk.Widget,
+        row: int,
+        col: int,
+        text: str,
+        tilt_x: int,
+        tilt_y: int,
+    ) -> None:
+        ttk.Button(
+            pad,
+            text=text,
+            width=8,
+            command=lambda x=tilt_x, y=tilt_y: self.nudge(x, y),
+        ).grid(row=row, column=col, padx=2, pady=2, sticky="ew")
 
     def connect(self) -> None:
         self._stop_watch()
