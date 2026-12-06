@@ -101,10 +101,12 @@ class Viewer:
         self.stage.grid(row=1, column=0, sticky="nsew")
         self.image = ttk.Label(self.stage, anchor="center")
         self.image.pack(fill="both", expand=True)
-        secret = ttk.LabelFrame(
-            self.root, text="Change password", padding=8
-        )
-        secret.grid(row=2, column=0, sticky="ew", padx=12)
+        bottom = ttk.Frame(self.root, padding=(12, 0, 12, 0))
+        bottom.grid(row=2, column=0, sticky="ew")
+        bottom.columnconfigure(0, weight=1, uniform="pane")
+        bottom.columnconfigure(1, weight=1, uniform="pane")
+        secret = ttk.LabelFrame(bottom, text="Change password", padding=8)
+        secret.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         secret.columnconfigure(1, weight=1)
         self._field(secret, 0, "New password", self.new_password, True)
         self._field(secret, 1, "Confirm", self.confirm_password, True)
