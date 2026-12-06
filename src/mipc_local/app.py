@@ -538,9 +538,9 @@ class Viewer:
             self.status.set(_status_text(exc))
             return
         self.session = session
-        self._remember()
+        save_error = self._remember()
         note = self._load_hardware()
-        self.status.set(note or "Connected")
+        self.status.set(save_error or note or "Connected")
         self._sync_copy()
 
     def change_password(self) -> None:
@@ -650,7 +650,7 @@ class Viewer:
         )
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
 
-    def _remember(self):
+    def _remember(self) -> str:
         try:
             save_config(
                 self.config_file,
@@ -658,7 +658,8 @@ class Viewer:
                 self.username.get().strip(),
             )
         except OSError as exc:
-            self.status.set(_status_text(exc))
+            return _status_text(exc)
+        return ""
 
     def _window_later(self, event: tk.Event) -> None:
         if event.widget is not self.root:
