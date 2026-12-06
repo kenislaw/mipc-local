@@ -31,16 +31,15 @@ The factory password is printed on the camera. It is often widely known for this
 
 ## Run
 
-Python 3.10 or newer, with Tk. This PC uses `C:\Python314\python.exe`.
+Python 3.10 or newer. Tk must be available. Run these commands from the repository directory, with `python` on `PATH`.
 
 ```
-cd D:\mipc-local
-C:\Python314\python.exe -m venv .venv
+python -m venv .venv
 .venv\Scripts\python.exe -m pip install -e .
 .venv\Scripts\python.exe -m mipc_local
 ```
 
-On this PC the virtual environment is already installed. Start the window with the last command.
+Start the window with the last command.
 
 Enter the camera's LAN address, then the local username and password. Connect, then Snapshot.
 
