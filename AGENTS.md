@@ -37,7 +37,7 @@ A pull request whose base is not `main` does not keep `merge ready`.
 
 Reviews are comments. The verdict is in the summary: "nothing blocking" or "changes needed". Do not approve, and do not request changes, unless the owner asks for that verdict on that pull request. Do not push to `main`, and do not force-push. A finding on a changed line is fixed on that branch, or answered. A defect outside those lines is a new issue.
 
-On 2026-12-06 the owner changed two Forgejo defaults for this repository. A review of the current head with no findings above `LOW` removes `needs review` and adds `merge ready`, including when the reviewer is the author. After the correctness check below passes, merge.
+On 2026-12-06 the owner changed two Forgejo defaults for this repository. A review of the current head with no findings above `LOW` is not finished until the correctness check below has run on that same commit. When the check passes, remove `needs review` and add `merge ready`, including when the reviewer is the author, and then merge. When the check fails, leave `needs review` on, leave `merge ready` off, and do not merge.
 
 ## Correctness check
 
