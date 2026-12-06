@@ -16,6 +16,9 @@ from mipc_local.guard import LanOnlyError, assert_lan_host
 FOOTAGE = Path("D:/mipc-footage")
 KEEP_DAYS = 30
 RESERVE_BYTES = 20 * 1024 * 1024 * 1024
+# The header is written first, so a player can open the file while it
+# is still recording. The picture bytes stay a copy of the camera.
+SEGMENT_FLAGS = "movflags=+frag_keyframe+empty_moov+default_base_moof"
 
 
 def segment_seconds(minutes: int) -> int:
@@ -62,6 +65,8 @@ def copy_command(
         str(seconds),
         "-segment_format",
         "mp4",
+        "-segment_format_options",
+        SEGMENT_FLAGS,
         "-reset_timestamps",
         "1",
         "-strftime",
@@ -75,7 +80,9 @@ def tee_spec(pattern: str, seconds: int) -> str:
     return (
         "[f=segment:segment_time="
         + str(seconds)
-        + ":segment_format=mp4:reset_timestamps=1:strftime=1]"
+        + ":segment_format=mp4:segment_format_options="
+        + SEGMENT_FLAGS
+        + ":reset_timestamps=1:strftime=1]"
         + escaped
         + "|[f=mpegts]pipe:1"
     )

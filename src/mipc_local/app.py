@@ -5,6 +5,7 @@ import re
 import threading
 import time
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import filedialog, ttk
 
 from mipc_local.config import (
@@ -59,6 +60,103 @@ def use_copy(asked: bool, copy_failed: bool) -> bool:
     return asked
 
 
+def parse_ping(text: str) -> int | None:
+    match = re.search(r"time([<=])\s*(\d+)\s*ms", text, re.IGNORECASE)
+    if match is None:
+        return None
+    number = int(match.group(2))
+    if match.group(1) == "<":
+        return 0
+    return number
+
+
+def ping_once(
+    host: str, runner: Callable[[str], str] | None = None
+) -> int | None:
+    from mipc_local.guard import LanOnlyError, assert_lan_host
+
+    if runner is None:
+        runner = _ping_run
+    try:
+        assert_lan_host(host)
+    except LanOnlyError:
+        return None
+    if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", host) is None:
+        return None
+    text = runner(host)
+    if not isinstance(text, str):
+        return None
+    return parse_ping(text)
+
+
+def _ping_run(host: str) -> str:
+    import os
+    import subprocess
+
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.CREATE_NO_WINDOW
+    try:
+        done = subprocess.run(
+            ["ping", "-n", "1", "-w", "1000", host],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=flags,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout
+
+
+class Pace:
+    """Live rate over 1 second, and a steadier rate over 5 seconds."""
+
+    def __init__(self) -> None:
+        self.times: list[float] = []
+
+    def reset(self) -> None:
+        self.times.clear()
+
+    def add(self, now: float) -> tuple[float, float]:
+        self.times.append(now)
+        start = now - 5.0
+        while self.times and self.times[0] < start:
+            del self.times[0]
+        return _rate(self.times, now, 1.0), _rate(self.times, now, 5.0)
+
+
+def _rate(times: list[float], now: float, window: float) -> float:
+    recent = [item for item in times if item >= now - window]
+    if len(recent) < 2:
+        return 0.0
+    span = recent[-1] - recent[0]
+    if span <= 0:
+        return 0.0
+    return (len(recent) - 1) / span
+
+
+def watch_status(
+    live: float,
+    average: float,
+    ping_ms: int | None,
+    copy_paused: bool,
+    ping_known: bool = False,
+) -> str:
+    if live <= 0 and average <= 0:
+        text = "Watching"
+    else:
+        text = f"Watching {live:.1f} fps, 5s {average:.1f}"
+    if ping_known and ping_ms is None:
+        text += ", ping --"
+    elif ping_ms is not None:
+        text += f", ping {ping_ms} ms"
+    if copy_paused:
+        text += ", copy paused"
+    return text
+
+
 class Viewer:
     def __init__(self, root, session_factory=Session, config_file=None):
         self.root = root
@@ -71,7 +169,10 @@ class Viewer:
         self._watch_gen = 0
         self._watch_stop = threading.Event()
         self._camera = threading.Lock()
-        self._frame_at = 0.0
+        self._pace = Pace()
+        self._ping_ms: int | None = None
+        self._ping_known = False
+        self._ping_gen = 0
         self._player = None
         self._latest = None
         self._paint_due = False
@@ -178,8 +279,8 @@ class Viewer:
         self.stage.bind("<Configure>", self._on_stage)
         bottom = ttk.Frame(self.root, padding=(12, 0, 12, 0))
         bottom.grid(row=2, column=0, sticky="ew")
-        bottom.columnconfigure(0, weight=1, uniform="pane")
-        bottom.columnconfigure(1, weight=1, uniform="pane")
+        bottom.columnconfigure(0, weight=1)
+        bottom.columnconfigure(1, weight=3)
         secret = ttk.LabelFrame(bottom, text="Change password", padding=8)
         secret.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         secret.columnconfigure(1, weight=1)
@@ -245,6 +346,11 @@ class Viewer:
         night = ttk.Frame(left)
         night.grid(row=0, column=0, columnspan=2, sticky="ew")
         ttk.Label(night, text="Night vision").grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            night,
+            text="Auto follows the light. On is infrared.",
+            wraplength=220,
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
         choices = ttk.Frame(night)
         choices.grid(row=1, column=0, sticky="w")
         for column, (text, value) in enumerate(
@@ -270,8 +376,13 @@ class Viewer:
             state="readonly",
             width=8,
         )
-        power.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        power.grid(row=2, column=0, sticky="w", pady=(4, 0))
         power.bind("<<ComboboxSelected>>", lambda _event: self._apply_misc())
+        ttk.Label(
+            left,
+            text="50 Hz in Europe. 60 Hz in North America.",
+            wraplength=220,
+        ).grid(row=2, column=1, sticky="w", padx=(8, 0))
         self._scale(left, 3, "Microphone", self.mic_level, "mic")
         ttk.Checkbutton(
             left,
@@ -317,13 +428,22 @@ class Viewer:
         length.bind(
             "<<ComboboxSelected>>", lambda _event: self._apply_copy()
         )
-        ttk.Label(right, text="Keeps 30 days").grid(
-            row=5, column=0, columnspan=2, sticky="w"
+        ttk.Label(
+            right,
+            text="Keeps 30 days. The file is the camera picture.",
+            wraplength=260,
+        ).grid(row=5, column=0, columnspan=2, sticky="w")
+        self._scale(right, 6, "Day sensitivity", self.motion_day, "motion")
+        self._scale(
+            right, 7, "Night sensitivity", self.motion_night, "motion"
         )
-        self._scale(right, 6, "Day motion", self.motion_day, "motion")
-        self._scale(right, 7, "Night motion", self.motion_night, "motion")
+        ttk.Label(
+            right,
+            text="Not on/off. Higher catches smaller motion.",
+            wraplength=260,
+        ).grid(row=8, column=0, columnspan=2, sticky="w")
         flags = ttk.Frame(right)
-        flags.grid(row=8, column=0, columnspan=2, sticky="w")
+        flags.grid(row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Checkbutton(
             flags,
             text="Track",
@@ -342,6 +462,14 @@ class Viewer:
             variable=self.alarm,
             command=self._apply_alarm,
         ).grid(row=0, column=2, sticky="w")
+        ttk.Label(
+            right,
+            text=(
+                "Track follows motion. Face marks a face. "
+                "Alarm is the camera switch."
+            ),
+            wraplength=260,
+        ).grid(row=10, column=0, columnspan=2, sticky="w")
 
     def _scale(
         self,
@@ -525,6 +653,9 @@ class Viewer:
                 self._scale_job = None
 
     def connect(self) -> None:
+        self._ping_gen += 1
+        self._ping_ms = None
+        self._ping_known = False
         self._stop_watch()
         self._stop_copy()
         self.watch.set(False)
@@ -542,6 +673,8 @@ class Viewer:
         note = self._load_hardware()
         self.status.set(save_error or note or "Connected")
         self._sync_copy()
+        if hasattr(session, "stream_url"):
+            self._start_ping()
 
     def change_password(self) -> None:
         if self.session is None:
@@ -630,13 +763,14 @@ class Viewer:
         return width, height
 
     def _draw(self) -> None:
-        from PIL import ImageTk
+        from PIL import Image, ImageTk
 
         if self._picture is None:
             return
         width, height = self._box()
         frame = self._picture.copy()
-        frame.thumbnail((width, height))
+        # Bilinear is the preview. The saved file keeps the camera picture.
+        frame.thumbnail((width, height), Image.BILINEAR)
         self._photo = ImageTk.PhotoImage(frame)
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
@@ -690,10 +824,35 @@ class Viewer:
             return
 
     def _close(self) -> None:
+        self._ping_gen += 1
         self._stop_watch()
         self._stop_copy()
         self._store_window()
         self.root.destroy()
+
+    def _start_ping(self) -> None:
+        self._ping_gen += 1
+        gen = self._ping_gen
+        host = self.session.host
+        thread = threading.Thread(
+            target=self._ping_loop,
+            args=(gen, host),
+            name="mipc-ping",
+            daemon=True,
+        )
+        thread.start()
+
+    def _ping_loop(self, gen: int, host: str) -> None:
+        while gen == self._ping_gen:
+            try:
+                ms = ping_once(host)
+            except Exception:
+                ms = None
+            if gen != self._ping_gen:
+                return
+            self._ping_ms = ms
+            self._ping_known = True
+            time.sleep(2)
 
     def _toggle_watch(self) -> None:
         if self.watch.get():
@@ -712,7 +871,7 @@ class Viewer:
         self._watch_stop.clear()
         self._watch_gen += 1
         gen = self._watch_gen
-        self._frame_at = 0.0
+        self._pace.reset()
         thread = threading.Thread(
             target=self._watch_loop,
             args=(gen,),
@@ -917,22 +1076,14 @@ class Viewer:
             width, height = found["size"]
             self._copy_live = copying
             needed = frame_bytes(width, height)
-            decoded = 0
-            window = time.perf_counter()
-            rate = 0.0
             while gen == self._watch_gen and not self._watch_stop.is_set():
                 payload = next_frame(pending, source.stdout, needed)
                 if payload is None:
                     return False
-                decoded += 1
-                now = time.perf_counter()
-                span = now - window
-                if span >= 0.5:
-                    rate = decoded / span
-                if span >= 1.0:
-                    decoded = 0
-                    window = now
-                self._offer_frame(payload, width, height, gen, rate)
+                live, average = self._pace.add(time.perf_counter())
+                self._offer_frame(
+                    payload, width, height, gen, live, average
+                )
             return True
         finally:
             timer.cancel()
@@ -950,10 +1101,11 @@ class Viewer:
         width: int,
         height: int,
         gen: int,
-        rate: float,
+        live: float,
+        average: float,
     ) -> None:
         with self._frame_lock:
-            self._latest = (payload, width, height, rate)
+            self._latest = (payload, width, height, live, average)
             due = self._paint_due
             self._paint_due = True
         if not due:
@@ -966,19 +1118,18 @@ class Viewer:
             self._paint_due = False
         if item is None or gen != self._watch_gen:
             return
-        payload, width, height, rate = item
+        payload, width, height, live, average = item
         try:
             self._show_rgb(payload, width, height)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
-        if rate:
-            text = f"Watching {rate:.1f} fps"
-            if self.copy_pc.get() and not self._copy_live:
-                text += ", copy paused"
-            self.status.set(text)
-        else:
-            self.status.set("Watching")
+        paused = bool(self.copy_pc.get() and not self._copy_live)
+        self.status.set(
+            watch_status(
+                live, average, self._ping_ms, paused, self._ping_known
+            )
+        )
         with self._frame_lock:
             pending = self._latest is not None
             if pending:
@@ -1004,15 +1155,14 @@ class Viewer:
         self._show(data)
         if note:
             self.status.set(note)
-            self._frame_at = time.perf_counter()
             return
-        now = time.perf_counter()
-        if self._frame_at:
-            gap = max(now - self._frame_at, 0.001)
-            self.status.set(f"Watching {1 / gap:.1f} fps")
-        else:
-            self.status.set("Watching")
-        self._frame_at = now
+        live, average = self._pace.add(time.perf_counter())
+        paused = bool(self.copy_pc.get() and not self._copy_live)
+        self.status.set(
+            watch_status(
+                live, average, self._ping_ms, paused, self._ping_known
+            )
+        )
 
     def _stop_watch(self) -> None:
         from mipc_local.play import terminate_player
