@@ -1109,6 +1109,36 @@ class WindowTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_footage_list_uses_the_camera_lock(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer, _SpanSource
+
+        class Listed:
+            def __init__(self):
+                self.held = False
+
+            def record_spans(self, start_seconds, end_seconds):
+                self.held = view._camera.locked()
+                return {"segs_sdc": {"stm": [], "etm": []}}
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+                source = _SpanSource(view)
+                with self.assertRaises(RuntimeError):
+                    source.record_spans(1, 2)
+                listed = Listed()
+                view.session = listed
+                source.record_spans(1_700_000_000, 1_700_000_010)
+                self.assertTrue(listed.held)
+        finally:
+            root.destroy()
+
 
 class ReviewTests(unittest.TestCase):
     def test_unpack_matches_the_page_samples(self):

@@ -137,6 +137,22 @@ def _rate(times: list[float], now: float, window: float) -> float:
     return (len(recent) - 1) / span
 
 
+class _SpanSource:
+    """Read the record list on the same lock as the other camera calls."""
+
+    def __init__(self, viewer: "Viewer") -> None:
+        self._viewer = viewer
+
+    def record_spans(
+        self, start_seconds: float, end_seconds: float
+    ) -> dict[str, object]:
+        session = self._viewer.session
+        if session is None or not hasattr(session, "record_spans"):
+            raise RuntimeError("Connect first")
+        with self._viewer._camera:
+            return session.record_spans(start_seconds, end_seconds)
+
+
 def watch_status(
     live: float,
     average: float,
@@ -315,7 +331,7 @@ class Viewer:
                     return
             except tk.TclError:
                 pass
-        self._footage = FootageWindow(self.root, self.session)
+        self._footage = FootageWindow(self.root, _SpanSource(self))
 
     def _field(
         self,
