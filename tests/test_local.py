@@ -195,6 +195,14 @@ class SessionTests(unittest.TestCase):
         )
 
 
+class WatchPaceTests(unittest.TestCase):
+    def test_good_frame_does_not_wait(self):
+        from mipc_local.app import watch_wait
+
+        self.assertEqual(watch_wait(False), 0.0)
+        self.assertEqual(watch_wait(True), 0.4)
+
+
 class ConfigTests(unittest.TestCase):
     def test_round_trip_has_no_password(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -234,6 +242,10 @@ class WindowTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as folder:
                 view = Viewer(root, session_factory=Fake, config_file=Path(folder) / "config.json")
+                view.watch.set(True)
+                view._toggle_watch()
+                self.assertFalse(view.watch.get())
+                self.assertEqual(view.status.get(), "Connect first")
                 view.host.set("192.168.1.20")
                 view.username.set("admin")
                 view.password.set("secret")
