@@ -9,8 +9,10 @@ from tkinter import filedialog, ttk
 
 from mipc_local.config import (
     config_path,
+    copy_enabled,
     load_config,
     save_config,
+    segment_choice,
     window_size,
 )
 from mipc_local.hardware import (
@@ -89,7 +91,16 @@ class Viewer:
         self.mic_mute = tk.BooleanVar(value=False)
         self.speaker_level = tk.IntVar(value=0)
         self.record = tk.BooleanVar(value=False)
+        self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
+        self.segment = tk.StringVar(
+            value=f"{segment_choice(stored)} min"
+        )
         self.disk_label = tk.StringVar(value="No SD card")
+        self._copy_gen = 0
+        self._copy_stop = threading.Event()
+        self._copy_thread = None
+        self._copy_player = None
+        self._decode = None
         self._hold = False
         self._scale_job = None
         self._scale_pending: set[str] = set()
@@ -268,6 +279,29 @@ class Viewer:
         self._scale(right, 1, "Contrast", self.contrast, "image")
         self._scale(right, 2, "Color", self.saturation, "image")
         self._scale(right, 3, "Sharpness", self.sharpness, "image")
+        copy_row = ttk.Frame(right)
+        copy_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        copy_row.columnconfigure(1, weight=1)
+        ttk.Checkbutton(
+            copy_row,
+            text="Copy to this PC",
+            variable=self.copy_pc,
+            command=self._apply_copy,
+        ).grid(row=0, column=0, sticky="w")
+        length = ttk.Combobox(
+            copy_row,
+            textvariable=self.segment,
+            values=("5 min", "15 min", "30 min", "60 min"),
+            state="readonly",
+            width=8,
+        )
+        length.grid(row=0, column=1, sticky="e")
+        length.bind(
+            "<<ComboboxSelected>>", lambda _event: self._apply_copy()
+        )
+        ttk.Label(right, text="Keeps 30 days").grid(
+            row=5, column=0, columnspan=2, sticky="w"
+        )
 
     def _scale(
         self,
@@ -389,6 +423,12 @@ class Viewer:
         except Exception as exc:
             return _status_text(exc)
         self._show_hardware(state)
+        if state.disk.present and state.disk.enabled:
+            try:
+                with self._camera:
+                    self.session.set_record(True)
+            except Exception as exc:
+                return _status_text(exc)
         return ""
 
     def _show_hardware(self, state) -> None:
@@ -420,6 +460,7 @@ class Viewer:
 
     def connect(self) -> None:
         self._stop_watch()
+        self._stop_copy()
         self.watch.set(False)
         try:
             session = self.session_factory(
@@ -434,6 +475,7 @@ class Viewer:
         self._remember()
         note = self._load_hardware()
         self.status.set(note or "Connected")
+        self._sync_copy()
 
     def change_password(self) -> None:
         if self.session is None:
@@ -582,6 +624,7 @@ class Viewer:
 
     def _close(self) -> None:
         self._stop_watch()
+        self._stop_copy()
         self._store_window()
         self.root.destroy()
 
@@ -594,8 +637,10 @@ class Viewer:
             self._start_watch()
             return
         self._stop_watch()
+        self._sync_copy()
 
     def _start_watch(self) -> None:
+        self._stop_copy()
         self._stop_watch()
         self._watch_stop.clear()
         self._watch_gen += 1
@@ -638,9 +683,18 @@ class Viewer:
                 return
 
     def _stream_loop(self, gen: int) -> bool:
+        from mipc_local.archive import (
+            decode_pipe_command,
+            prepare_folder,
+            prune,
+            segment_pattern,
+            segment_seconds,
+            tee_command,
+        )
         from mipc_local.play import (
             START_TIMEOUT_S,
             decode_command,
+            drain,
             find_ffmpeg,
             frame_bytes,
             next_frame,
@@ -662,24 +716,60 @@ class Viewer:
                 url = self.session.stream_url()
         except Exception:
             return False
+        decode = None
+        copying = bool(self.copy_pc.get())
         try:
-            player = open_player(decode_command(ffmpeg, url))
+            if copying:
+                folder = prepare_folder()
+                prune(folder)
+                seconds = segment_seconds(self._minutes())
+                player = open_player(
+                    tee_command(
+                        ffmpeg, url, segment_pattern(folder), seconds
+                    )
+                )
+            else:
+                player = open_player(decode_command(ffmpeg, url))
         except (OSError, ValueError):
             return False
         if player.stdout is None or player.stderr is None:
             stop_player(player)
             return False
+        if copying:
+            threading.Thread(
+                target=drain,
+                args=(player.stderr,),
+                name="mipc-copy",
+                daemon=True,
+            ).start()
+            try:
+                decode = open_player(
+                    decode_pipe_command(ffmpeg), stdin=player.stdout
+                )
+            except OSError:
+                stop_player(player)
+                return False
+            source = decode
+        else:
+            source = player
+        if source.stdout is None or source.stderr is None:
+            stop_player(player)
+            if decode is not None:
+                stop_player(decode)
+            return False
         found: dict[str, tuple[int, int]] = {}
         threading.Thread(
             target=watch_stderr,
-            args=(player.stderr, found),
+            args=(source.stderr, found),
             name="mipc-stream",
             daemon=True,
         ).start()
 
         def give_up() -> None:
             if "size" not in found:
-                terminate_player(player)
+                terminate_player(source)
+                if source is not player:
+                    terminate_player(player)
 
         timer = threading.Timer(START_TIMEOUT_S, give_up)
         timer.daemon = True
@@ -687,10 +777,11 @@ class Viewer:
         pending = bytearray()
         try:
             self._player = player
+            self._decode = decode
             while "size" not in found:
                 if gen != self._watch_gen or self._watch_stop.is_set():
                     return True
-                chunk = player.stdout.read(65536)
+                chunk = source.stdout.read(65536)
                 if not chunk:
                     return False
                 pending.extend(chunk)
@@ -703,7 +794,7 @@ class Viewer:
             window = time.perf_counter()
             rate = 0.0
             while gen == self._watch_gen and not self._watch_stop.is_set():
-                payload = next_frame(pending, player.stdout, needed)
+                payload = next_frame(pending, source.stdout, needed)
                 if payload is None:
                     return False
                 decoded += 1
@@ -720,6 +811,10 @@ class Viewer:
             timer.cancel()
             if self._player is player:
                 self._player = None
+            if self._decode is decode:
+                self._decode = None
+            if decode is not None:
+                stop_player(decode)
             stop_player(player)
 
     def _offer_frame(
@@ -789,10 +884,160 @@ class Viewer:
         self._watch_gen += 1
         self._watch_stop.set()
         player = self._player
+        decode = self._decode
         self._player = None
+        self._decode = None
         self._watch_thread = None
+        if decode is not None:
+            terminate_player(decode)
         if player is not None:
             terminate_player(player)
+
+
+    def _minutes(self) -> int:
+        text = self.segment.get().split(" ", 1)[0]
+        try:
+            minutes = int(text)
+        except ValueError:
+            minutes = 30
+        return segment_choice({"segment_minutes": minutes})
+
+    def _save_archive(self) -> None:
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                segment=self._minutes(),
+                copy=bool(self.copy_pc.get()),
+            )
+        except (OSError, ValueError):
+            return
+
+    def _apply_copy(self) -> None:
+        self._save_archive()
+        if self.session is None:
+            return
+        if self.watch.get():
+            self._start_watch()
+            return
+        self._sync_copy()
+
+    def _sync_copy(self) -> None:
+        if self.watch.get():
+            return
+        if (
+            not self.copy_pc.get()
+            or self.session is None
+            or not hasattr(self.session, "stream_url")
+        ):
+            self._stop_copy()
+            return
+        self._start_copy()
+
+    def _start_copy(self) -> None:
+        self._stop_copy()
+        self._copy_stop.clear()
+        self._copy_gen += 1
+        gen = self._copy_gen
+        thread = threading.Thread(
+            target=self._copy_loop,
+            args=(gen,),
+            name="mipc-archive",
+            daemon=True,
+        )
+        self._copy_thread = thread
+        thread.start()
+
+    def _stop_copy(self) -> None:
+        from mipc_local.play import terminate_player
+
+        self._copy_gen += 1
+        self._copy_stop.set()
+        player = self._copy_player
+        self._copy_player = None
+        self._copy_thread = None
+        if player is not None:
+            terminate_player(player)
+
+    def _copy_loop(self, gen: int) -> None:
+        from mipc_local.archive import (
+            copy_command,
+            prepare_folder,
+            prune,
+            segment_pattern,
+            segment_seconds,
+        )
+        from mipc_local.play import (
+            drain,
+            find_ffmpeg,
+            open_player,
+            stop_player,
+        )
+
+        ffmpeg = find_ffmpeg()
+        if ffmpeg is None or self.session is None:
+            self.root.after(0, self._missing_ffmpeg)
+            return
+        if gen != self._copy_gen or self.watch.get():
+            return
+        try:
+            folder = prepare_folder()
+            prune(folder)
+            seconds = segment_seconds(self._minutes())
+            with self._camera:
+                if gen != self._copy_gen or self.session is None:
+                    return
+                url = self.session.stream_url()
+            player = open_player(
+                copy_command(
+                    ffmpeg, url, segment_pattern(folder), seconds
+                )
+            )
+        except Exception as exc:
+            self.root.after(
+                0, lambda e=exc: self.status.set(_status_text(e))
+            )
+            return
+        if player.stderr is None:
+            stop_player(player)
+            return
+        threading.Thread(
+            target=drain,
+            args=(player.stderr,),
+            name="mipc-archive-log",
+            daemon=True,
+        ).start()
+        self._copy_player = player
+        self.root.after(0, lambda g=gen: self._copy_note(g, False))
+        try:
+            while gen == self._copy_gen and not self._copy_stop.is_set():
+                if player.poll() is not None:
+                    self.root.after(
+                        0, lambda g=gen: self._copy_note(g, True)
+                    )
+                    return
+                if self._copy_stop.wait(30):
+                    return
+                try:
+                    prune(folder)
+                except OSError:
+                    return
+        finally:
+            if self._copy_player is player:
+                self._copy_player = None
+            stop_player(player)
+
+    def _missing_ffmpeg(self) -> None:
+        self.status.set("ffmpeg is not on PATH")
+
+    def _copy_note(self, gen: int, failed: bool) -> None:
+        if gen != self._copy_gen or self.watch.get():
+            return
+        if failed:
+            self.status.set("Copy stopped")
+            return
+        self.status.set("Copying to D:\\mipc-footage")
 
 
 def main():

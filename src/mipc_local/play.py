@@ -128,14 +128,24 @@ def next_frame(
     return payload
 
 
-def open_player(command: list[str]) -> subprocess.Popen[bytes]:
+def open_player(
+    command: list[str], stdin: BinaryIO | int | None = None
+) -> subprocess.Popen[bytes]:
+    if stdin is None:
+        stdin = subprocess.DEVNULL
     return subprocess.Popen(
         command,
-        stdin=subprocess.DEVNULL,
+        stdin=stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         creationflags=_no_window(),
     )
+
+
+def drain(stream: BinaryIO) -> None:
+    """Read until close. Keep nothing, including a URL."""
+    while stream.read(4096):
+        pass
 
 
 def terminate_player(player: subprocess.Popen[bytes]) -> None:

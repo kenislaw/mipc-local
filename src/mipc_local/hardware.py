@@ -173,6 +173,20 @@ def mic_set(nid: str, serial: str, mic: MicSetup) -> dict[str, object]:
     }
 
 
+def record_task_set(
+    nid: str, serial: str, enabled: bool
+) -> dict[str, object]:
+    # full_time is the vendor continuous schedule. There is no file length.
+    bit = 1 if enabled else 0
+    return {
+        **sess(nid, serial),
+        "dtask": 1,
+        "dtask_sch": 1,
+        "dtask_sch_enable": bit,
+        "dtask_sch_full_time": bit,
+    }
+
+
 def disk_set(nid: str, serial: str, enabled: bool) -> dict[str, object]:
     # An empty type asks the camera to keep the card. It does not format it.
     return {
