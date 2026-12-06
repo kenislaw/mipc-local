@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -377,6 +378,67 @@ class PlayTests(unittest.TestCase):
         self.assertIsNone(find_ffmpeg(which=lambda _name: None))
         self.assertEqual(find_ffmpeg(which=lambda _name: "ffmpeg"), "ffmpeg")
 
+    def test_copy_uses_one_stream_and_prunes_old_files(self):
+        from mipc_local.archive import (
+            copy_command,
+            decode_pipe_command,
+            prune,
+            segment_seconds,
+            tee_command,
+            tee_spec,
+        )
+
+        self.assertEqual(segment_seconds(30), 1800)
+        with self.assertRaises(ValueError):
+            segment_seconds(7)
+        url = "rtmp://192.168.1.9/live"
+        pattern = "D:/clips/%H%M%S.mp4"
+        command = copy_command("ffmpeg", url, pattern, 1800)
+        self.assertEqual(command[command.index("-i") + 1], url)
+        self.assertEqual(command.count("-i"), 1)
+        self.assertEqual(
+            command[command.index("-segment_time") + 1], "1800"
+        )
+        self.assertEqual(command[-1], pattern)
+        spec = tee_spec(pattern, 1800)
+        self.assertIn(r"D\:/clips/", spec)
+        self.assertIn("|[f=mpegts]pipe:1", spec)
+        tee = tee_command("ffmpeg", url, pattern, 1800)
+        self.assertEqual(tee.count("-i"), 1)
+        self.assertEqual(tee[tee.index("-i") + 1], url)
+        self.assertNotIn("rtmp://", tee[-1])
+        pipe = decode_pipe_command("ffmpeg")
+        self.assertEqual(pipe[pipe.index("-i") + 1], "pipe:0")
+        self.assertNotIn("rtmp://", pipe)
+        with self.assertRaises(LanOnlyError) as caught:
+            copy_command(
+                "ffmpeg", "rtmp://8.8.8.8/live/secret", "a.mp4", 1800
+            )
+        self.assertNotIn("secret", str(caught.exception))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            old = root / "old.mp4"
+            new = root / "new.mp4"
+            old.write_bytes(b"old")
+            new.write_bytes(b"new")
+            old_time = 1_000_000.0
+            new_time = 2_000_000_000.0
+            os.utime(old, (old_time, old_time))
+            os.utime(new, (new_time, new_time))
+            removed = prune(root, now=new_time, keep_days=30, reserve=0)
+            self.assertEqual(removed, 1)
+            self.assertFalse(old.exists())
+            self.assertTrue(new.exists())
+            gone = prune(
+                root,
+                now=new_time,
+                keep_days=30,
+                reserve=10,
+                free_bytes=lambda _path: 0,
+            )
+            self.assertEqual(gone, 1)
+            self.assertFalse(new.exists())
+
 
 class WatchPaceTests(unittest.TestCase):
     def test_good_frame_does_not_wait(self):
@@ -426,6 +488,24 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config(path)
 
+    def test_copy_choice_is_kept_without_a_password(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            save_config(
+                path, "192.168.1.20", "admin", segment=15, copy=False
+            )
+            loaded = load_config(path)
+            self.assertEqual(loaded["segment_minutes"], 15)
+            self.assertFalse(loaded["copy_to_pc"])
+            self.assertNotIn("password", loaded)
+            save_config(path, "10.0.0.5", "admin")
+            kept = load_config(path)
+            self.assertEqual(kept["host"], "10.0.0.5")
+            self.assertEqual(kept["segment_minutes"], 15)
+            self.assertFalse(kept["copy_to_pc"])
+            save_config(path, "10.0.0.5", "admin", segment=7)
+            self.assertNotIn("segment_minutes", load_config(path))
+
 
 class HardwareTests(unittest.TestCase):
     def test_empty_mode_is_auto_and_levels_round_trip(self):
@@ -436,6 +516,7 @@ class HardwareTests(unittest.TestCase):
             flicker_label,
             flicker_value,
             image_set,
+            record_task_set,
             night_mode,
             parse_disk,
             parse_image,
@@ -508,6 +589,10 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(record["dconf_enable"], 0)
         self.assertNotIn("format", record.values())
         self.assertEqual(parse_disk({"disks": []}).present, False)
+        task = record_task_set("nid", "abc", True)
+        self.assertEqual(task["dtask_sch_enable"], 1)
+        self.assertEqual(task["dtask_sch_full_time"], 1)
+        self.assertNotIn("dtype", task)
 
     def test_session_keeps_the_microphone_identity(self):
         from mipc_local.hardware import HardwareError, ImageSetup
@@ -582,6 +667,16 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(data["dconf_entity_name"], "asc3")
         self.assertEqual(data["dconf_silent"], 1)
         self.assertEqual(data["dconf_level"], 60)
+        session.set_record(True)
+        names = [call[0] for call in session._client.calls[-2:]]
+        self.assertEqual(
+            names, ["ccm_disk_ctl", "ccm_record_task_set"]
+        )
+        disk_body = session._client.calls[-2][1]
+        task_body = session._client.calls[-1][1]
+        self.assertEqual(disk_body["dtype"], "")
+        self.assertEqual(task_body["dtask_sch_full_time"], 1)
+        self.assertEqual(task_body["dtask_sch_enable"], 1)
 
 
 class WindowTests(unittest.TestCase):

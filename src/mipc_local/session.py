@@ -18,6 +18,7 @@ from mipc_local.hardware import (
     mic_set,
     misc_set,
     parse_hardware,
+    record_task_set,
     sess,
     speaker_get,
     speaker_set,
@@ -217,10 +218,15 @@ class Session:
 
     def set_record(self, enabled: bool) -> None:
         client = self._hardware_client()
+        nid = client.nid()
+        serial = client.get_device_sn()
+        self._hardware_rpc(
+            client, "ccm_disk_ctl", disk_set(nid, serial, enabled)
+        )
         self._hardware_rpc(
             client,
-            "ccm_disk_ctl",
-            disk_set(client.nid(), client.get_device_sn(), enabled),
+            "ccm_record_task_set",
+            record_task_set(nid, serial, enabled),
         )
 
     def _hardware_client(self):
