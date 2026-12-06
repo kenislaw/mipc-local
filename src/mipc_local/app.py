@@ -18,6 +18,7 @@ WATCH_RETRY_S = 0.4
 def _status_text(exc: BaseException) -> str:
     text = str(exc).replace("\n", " ")
     text = re.sub(r"https?://\S+", "[camera]", text)
+    text = re.sub(r"rtmp://\S+", "[camera]", text)
     return text[:300]
 
 
@@ -40,6 +41,10 @@ class Viewer:
         self._watch_stop = threading.Event()
         self._camera = threading.Lock()
         self._frame_at = 0.0
+        self._player = None
+        self._latest = None
+        self._paint_due = False
+        self._frame_lock = threading.Lock()
         root.title("MIPC local")
         root.minsize(880, 640)
         stored = {"host": "", "username": ""}
@@ -269,6 +274,13 @@ class Viewer:
         thread.start()
 
     def _watch_loop(self, gen: int) -> None:
+        if self._stream_loop(gen):
+            return
+        if gen != self._watch_gen or self._watch_stop.is_set():
+            return
+        self._jpeg_loop(gen)
+
+    def _jpeg_loop(self, gen: int) -> None:
         while gen == self._watch_gen:
             failed = False
             try:
@@ -288,6 +300,123 @@ class Viewer:
             if self._watch_stop.wait(watch_wait(failed)):
                 return
 
+    def _stream_loop(self, gen: int) -> bool:
+        from mipc_local.play import (
+            decode_command,
+            find_ffmpeg,
+            frame_bytes,
+            open_player,
+            probe_size,
+            read_frame,
+            stop_player,
+        )
+
+        ffmpeg = find_ffmpeg()
+        if ffmpeg is None or self.session is None:
+            return False
+        if gen != self._watch_gen or self._watch_stop.is_set():
+            return True
+        try:
+            with self._camera:
+                if gen != self._watch_gen or self.session is None:
+                    return True
+                url = self.session.stream_url()
+        except Exception:
+            return False
+        try:
+            size = probe_size(ffmpeg, url)
+        except (OSError, ValueError):
+            return False
+        if size is None:
+            return False
+        if gen != self._watch_gen or self._watch_stop.is_set():
+            return True
+        width, height = size
+        try:
+            player = open_player(decode_command(ffmpeg, url))
+        except (OSError, ValueError):
+            return False
+        if player.stdout is None:
+            stop_player(player)
+            return False
+        needed = frame_bytes(width, height)
+        decoded = 0
+        window = time.perf_counter()
+        rate = 0.0
+        try:
+            self._player = player
+            if gen != self._watch_gen or self._watch_stop.is_set():
+                return True
+            while gen == self._watch_gen and not self._watch_stop.is_set():
+                payload = read_frame(player.stdout, needed)
+                if payload is None:
+                    return False
+                decoded += 1
+                now = time.perf_counter()
+                span = now - window
+                if span >= 0.5:
+                    rate = decoded / span
+                if span >= 1.0:
+                    decoded = 0
+                    window = now
+                self._offer_frame(payload, width, height, gen, rate)
+            return True
+        finally:
+            if self._player is player:
+                self._player = None
+            stop_player(player)
+
+    def _offer_frame(
+        self,
+        payload: bytes,
+        width: int,
+        height: int,
+        gen: int,
+        rate: float,
+    ) -> None:
+        with self._frame_lock:
+            self._latest = (payload, width, height, rate)
+            due = self._paint_due
+            self._paint_due = True
+        if not due:
+            self.root.after(0, lambda g=gen: self._paint_latest(g))
+
+    def _paint_latest(self, gen: int) -> None:
+        with self._frame_lock:
+            item = self._latest
+            self._latest = None
+            self._paint_due = False
+        if item is None or gen != self._watch_gen:
+            return
+        payload, width, height, rate = item
+        try:
+            self._show_rgb(payload, width, height)
+        except Exception as exc:
+            self.status.set(_status_text(exc))
+            return
+        if rate:
+            self.status.set(f"Watching {rate:.1f} fps")
+        else:
+            self.status.set("Watching")
+        with self._frame_lock:
+            pending = self._latest is not None
+            if pending:
+                self._paint_due = True
+        if pending and gen == self._watch_gen:
+            self.root.after(0, lambda g=gen: self._paint_latest(g))
+
+    def _show_rgb(self, data: bytes, width: int, height: int) -> None:
+        from PIL import Image, ImageTk
+
+        image = Image.frombytes("RGB", (width, height), data)
+        box_w = self.stage.winfo_width()
+        box_h = self.stage.winfo_height()
+        if box_w < 100 or box_h < 100:
+            box_w, box_h = 960, 540
+        image.thumbnail((box_w, box_h))
+        self._photo = ImageTk.PhotoImage(image)
+        self.image.configure(image=self._photo)
+
     def _watch_error(self, exc: BaseException, gen: int) -> None:
         if gen != self._watch_gen:
             return
@@ -306,9 +435,15 @@ class Viewer:
         self._frame_at = now
 
     def _stop_watch(self) -> None:
+        from mipc_local.play import terminate_player
+
         self._watch_gen += 1
         self._watch_stop.set()
+        player = self._player
+        self._player = None
         self._watch_thread = None
+        if player is not None:
+            terminate_player(player)
 
 
 def main():
