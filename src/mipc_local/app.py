@@ -36,6 +36,8 @@ class Viewer:
         self.host = tk.StringVar(value=stored["host"])
         self.username = tk.StringVar(value=stored["username"])
         self.password = tk.StringVar()
+        self.new_password = tk.StringVar()
+        self.confirm_password = tk.StringVar()
         self.watch = tk.BooleanVar(value=False)
         self.status = tk.StringVar(value="Enter the camera LAN address")
         self._build()
@@ -46,16 +48,21 @@ class Viewer:
         self._row(form, 0, "Camera IP", self.host, secret=False)
         self._row(form, 1, "Username", self.username, secret=False)
         self._row(form, 2, "Password", self.password, secret=True)
+        self._row(form, 3, "New password", self.new_password, secret=True)
+        self._row(form, 4, "Confirm", self.confirm_password, secret=True)
         buttons = ttk.Frame(form)
-        buttons.grid(row=3, column=1, sticky="w", pady=6)
+        buttons.grid(row=5, column=1, sticky="w", pady=6)
         ttk.Button(buttons, text="Connect", command=self.connect).pack(side="left")
         ttk.Button(buttons, text="Snapshot", command=self.snapshot).pack(side="left", padx=6)
         ttk.Button(buttons, text="Save", command=self.save).pack(side="left")
+        ttk.Button(
+            buttons, text="Set password", command=self.change_password
+        ).pack(side="left", padx=6)
         ttk.Checkbutton(buttons, text="Watch", variable=self.watch, command=self._toggle_watch).pack(
             side="left", padx=12
         )
         pad = ttk.Frame(form)
-        pad.grid(row=4, column=1, sticky="w", pady=4)
+        pad.grid(row=6, column=1, sticky="w", pady=4)
         ttk.Button(pad, text="Left", command=lambda: self.nudge(-20, 0)).pack(side="left")
         ttk.Button(pad, text="Up", command=lambda: self.nudge(0, 20)).pack(side="left", padx=4)
         ttk.Button(pad, text="Down", command=lambda: self.nudge(0, -20)).pack(side="left")
@@ -85,6 +92,24 @@ class Viewer:
         self.session = session
         self._remember()
         self.status.set("Connected")
+
+    def change_password(self) -> None:
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        new = self.new_password.get()
+        if new != self.confirm_password.get():
+            self.status.set("New password does not match")
+            return
+        try:
+            self.session.set_password(self.password.get(), new)
+        except Exception as exc:
+            self.status.set(_status_text(exc))
+            return
+        self.password.set(new)
+        self.new_password.set("")
+        self.confirm_password.set("")
+        self.status.set("Password set")
 
     def snapshot(self):
         if self.session is None:
