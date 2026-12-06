@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from mipc_local.config import config_path, load_config, save_config
-from mipc_local.session import REQUEST_TIMEOUT, Session
+from mipc_local.session import Session
 
 # A failed frame waits this long, then Watch tries again.
 # A good frame does not wait. The camera, not this gap, sets the pace.
@@ -254,10 +254,7 @@ class Viewer:
     def _stop_watch(self) -> None:
         self._watch_gen += 1
         self._watch_stop.set()
-        thread = self._watch_thread
         self._watch_thread = None
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=REQUEST_TIMEOUT + 1)
 
 
 def main():
