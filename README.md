@@ -52,6 +52,13 @@ Enter the camera's LAN address, then the local username and password. Connect, t
 
 The checks use a fake camera. They do not join Wi-Fi and they do not contact the vendor.
 
-## Current hardware limit
+## Current limit
 
-The indoor camera this project was started for is not on the LAN yet. The window is ready for the address it will have after it joins a 2.4 GHz network you control. Until then, Connect has nothing to reach.
+The window reaches a camera only at a private LAN address, and only with that
+camera's own username and password. The camera this project was started for is
+on a private network in `192.168.0.0/16`. The handshake succeeds. The factory
+password is rejected with `accounts.pass.invalid`, so Connect cannot open a
+session until the current device password is known or the camera is factory
+reset.
+
+How changes are reviewed is in `AGENTS.md`.
