@@ -9,6 +9,7 @@ Copy to this PC is a different folder and is not this window.
 import array
 import ctypes
 import os
+import queue
 import threading
 import time
 import tkinter as tk
@@ -636,6 +637,8 @@ def card_command(ffmpeg: str, url: str, pipe: str | None) -> list[str]:
         url,
         "-map",
         "0:v:0",
+        "-flush_packets",
+        "1",
     ]
     if pipe is None:
         command.extend(
@@ -663,6 +666,15 @@ def card_command(ffmpeg: str, url: str, pipe: str | None) -> list[str]:
         ]
     )
     return command
+
+
+def stage_box(
+    canvas_w: int, canvas_h: int, window_w: int, window_h: int
+) -> tuple[int, int]:
+    """Keep a frame visible before the canvas has a real size."""
+    if canvas_w >= 64 and canvas_h >= 64:
+        return canvas_w, canvas_h
+    return max(window_w - 20, 640), max(int(window_h * 0.7), 360)
 
 
 def scale_pcm(payload: bytes, volume: int) -> bytes:
@@ -739,7 +751,6 @@ class _Speaker:
         self._ok = False
         self._handle = ctypes.c_void_p()
         self._winmm = None
-        self._held: tuple[object, object] | None = None
         if os.name != "nt":
             return
         self._winmm = ctypes.WinDLL("winmm")
@@ -753,15 +764,19 @@ class _Speaker:
             wintypes.DWORD(0),
         )
         self._ok = opened == 0
+        self._busy: list[tuple[object, _WaveHeader]] = []
 
     def write(self, payload: bytes) -> None:
+        """Queue sound. Drop a chunk rather than block the picture."""
         if not self._ok or not payload or self._winmm is None:
+            return
+        self._reap()
+        if len(self._busy) >= 4:
             return
         data = ctypes.create_string_buffer(payload)
         header = _WaveHeader()
         header.lpData = ctypes.cast(data, ctypes.c_void_p)
         header.dwBufferLength = len(payload)
-        self._held = (data, header)
         size = ctypes.sizeof(header)
         if self._winmm.waveOutPrepareHeader(
             self._handle, ctypes.byref(header), size
@@ -774,13 +789,21 @@ class _Speaker:
                 self._handle, ctypes.byref(header), size
             )
             return
-        for _wait in range(200):
+        self._busy.append((data, header))
+
+    def _reap(self) -> None:
+        if self._winmm is None:
+            return
+        kept: list[tuple[object, _WaveHeader]] = []
+        for item in self._busy:
+            _data, header = item
             if header.dwFlags & 1:
-                break
-            time.sleep(0.01)
-        self._winmm.waveOutUnprepareHeader(
-            self._handle, ctypes.byref(header), size
-        )
+                self._winmm.waveOutUnprepareHeader(
+                    self._handle, ctypes.byref(header), ctypes.sizeof(header)
+                )
+            else:
+                kept.append(item)
+        self._busy = kept
 
     def close(self) -> None:
         if not self._ok or self._winmm is None:
@@ -916,6 +939,7 @@ class FootageWindow:
             self.window, background="#101010", highlightthickness=0
         )
         self.stage.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
+        self._shown: tuple[bytes, int, int] | None = None
         self.bar = tk.Canvas(
             self.window,
             width=640,
@@ -928,6 +952,7 @@ class FootageWindow:
         self.bar.bind("<Motion>", self._on_hover)
         self.bar.bind("<Leave>", self._on_leave)
         self.bar.bind("<Configure>", lambda _event: self._redraw())
+        self.stage.bind("<Configure>", self._on_stage)
         controls = ttk.Frame(self.window)
         controls.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 0))
         ttk.Button(
@@ -1347,33 +1372,25 @@ class FootageWindow:
     def _wait_play(
         self, generation: int, clip: Clip, ffmpeg: str, seconds: float
     ) -> None:
-        notice = None
-        if self._notice is not None:
-            notice = self._notice("Picture", "Loading...")
+        # The camera accepts one reader. Wait on the status line only.
         deadline = time.monotonic() + seconds
 
         def step() -> None:
             if generation != self._play_gen:
-                if notice is not None:
-                    notice.close()
                 return
             if time.monotonic() < deadline:
                 try:
                     self.window.after(100, step)
                 except tk.TclError:
-                    if notice is not None:
-                        notice.close()
+                    return
                 return
-            if notice is not None:
-                notice.close()
             self._start_card(generation, clip, ffmpeg)
 
-        self.status.set("Loading...")
+        self.status.set("Starting...")
         try:
             self.window.after(100, step)
         except tk.TclError:
-            if notice is not None:
-                notice.close()
+            return
 
     def _start_card(
         self, generation: int, clip: Clip, ffmpeg: str
@@ -1430,6 +1447,21 @@ class FootageWindow:
                 args=(player.stderr, found),
                 daemon=True,
             ).start()
+            packets: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
+
+            def prime() -> None:
+                assert player.stdout is not None
+                try:
+                    while True:
+                        chunk = player.stdout.read(65536)
+                        if not chunk:
+                            packets.put(None)
+                            return
+                        packets.put(chunk)
+                except OSError:
+                    packets.put(None)
+
+            threading.Thread(target=prime, daemon=True).start()
             deadline = time.monotonic() + 4
             while "size" not in found and time.monotonic() < deadline:
                 if generation != self._play_gen or player.poll() is not None:
@@ -1443,12 +1475,31 @@ class FootageWindow:
             width, height = size
             need = frame_bytes(width, height)
             pending = bytearray()
+
+            def take() -> bytes | None:
+                while len(pending) < need:
+                    try:
+                        item = packets.get(timeout=0.2)
+                    except queue.Empty:
+                        if (
+                            generation != self._play_gen
+                            or player.poll() is not None
+                        ):
+                            return None
+                        continue
+                    if item is None:
+                        return None
+                    pending.extend(item)
+                payload = bytes(pending[:need])
+                del pending[:need]
+                return payload
+
             while generation == self._play_gen:
                 if not self._run.wait(0.2):
                     continue
                 if generation != self._play_gen:
                     break
-                payload = next_frame(pending, player.stdout, need)
+                payload = take()
                 if payload is None:
                     natural = True
                     break
@@ -1525,13 +1576,27 @@ class FootageWindow:
         if item is None:
             return
         payload, width, height = item
+        self._shown = item
+        self._draw_frame(payload, width, height)
+
+    def _on_stage(self, event: tk.Event) -> None:
+        if event.widget is not self.stage or self._shown is None:
+            return
+        if event.width < 64 or event.height < 64:
+            return
+        payload, width, height = self._shown
+        self._draw_frame(payload, width, height)
+
+    def _draw_frame(self, payload: bytes, width: int, height: int) -> None:
         try:
             from PIL import Image, ImageTk
 
             image = Image.frombytes("RGB", (width, height), payload)
-            box = (
-                max(self.stage.winfo_width(), 1),
-                max(self.stage.winfo_height(), 1),
+            box = stage_box(
+                self.stage.winfo_width(),
+                self.stage.winfo_height(),
+                self.window.winfo_width(),
+                self.window.winfo_height(),
             )
             image.thumbnail(box, Image.BILINEAR)
             self._photo = ImageTk.PhotoImage(image)

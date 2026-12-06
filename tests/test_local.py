@@ -1444,6 +1444,39 @@ class ReviewTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_start_wait_stays_on_the_status_line(self):
+        import tkinter as tk
+
+        from mipc_local.review import Clip, FootageWindow
+
+        calls: list[str] = []
+
+        def notice(title: str, text: str) -> object:
+            calls.append(text)
+            return object()
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root,
+                    session=None,
+                    folder=Path(folder),
+                    notice=notice,
+                )
+                clip = Clip(Path("."), 0.0, 1.0, 1, 2)
+                window._wait_play(
+                    window._play_gen, clip, "ffmpeg", 30.0
+                )
+                root.update()
+                self.assertEqual(window.status.get(), "Starting...")
+                self.assertEqual(calls, [])
+                window.close()
+                root.update()
+        finally:
+            root.destroy()
+
     def test_card_command_and_volume(self):
         from mipc_local.review import card_command, scale_pcm
 
@@ -1457,6 +1490,8 @@ class ReviewTests(unittest.TestCase):
             card_command("ffmpeg", "rtmp://8.8.8.8/card", None)
         command = card_command("ffmpeg", url, pipe)
         self.assertIn("-y", command)
+        self.assertIn("-flush_packets", command)
+        self.assertEqual(command[command.index("-flush_packets") + 1], "1")
         self.assertIn("0:a:0?", command)
         self.assertIn("rawvideo", command)
         self.assertEqual(command[-1], pipe)
@@ -1467,6 +1502,10 @@ class ReviewTests(unittest.TestCase):
         quiet = card_command("ffmpeg", url, None)
         self.assertIn("-an", quiet)
         self.assertNotIn("0:a:0?", quiet)
+        from mipc_local.review import stage_box
+
+        self.assertEqual(stage_box(700, 400, 800, 600), (700, 400))
+        self.assertEqual(stage_box(1, 1, 800, 600), (780, 420))
         self.assertEqual(scale_pcm(b"\x0a\x00", 100), b"\x0a\x00")
         self.assertEqual(scale_pcm(b"\x0a\x00", 0), b"\x00\x00")
         self.assertEqual(scale_pcm(b"\x0a\x00", 50), b"\x05\x00")
