@@ -1234,6 +1234,7 @@ class WindowTests(unittest.TestCase):
                 view._open_footage()
                 root.update()
                 self.assertEqual(view._footage.window.title(), "Footage")
+                self.assertEqual(view._footage.status.get(), "Connect first")
                 view._open_footage()
                 root.update()
                 titled = [

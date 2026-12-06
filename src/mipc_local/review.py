@@ -990,7 +990,7 @@ class FootageWindow:
         self._redraw()
         if not self._hovering:
             self.when.set("")
-        if self.session is None or not hasattr(self.session, "record_spans"):
+        if not self._can_list():
             self._card_gen += 1
             self._pending = None
             self._cancel_card()
@@ -1004,6 +1004,17 @@ class FootageWindow:
         threading.Thread(
             target=self._load_card, args=(generation,), daemon=True
         ).start()
+
+    def _can_list(self) -> bool:
+        if self.session is None or not hasattr(self.session, "record_spans"):
+            return False
+        connected = getattr(self.session, "connected", None)
+        if not callable(connected):
+            return True
+        try:
+            return bool(connected())
+        except Exception:
+            return False
 
     def show_segments(self, segments: SegmentList) -> None:
         self._segments = segments
@@ -1050,7 +1061,7 @@ class FootageWindow:
         self.sound.set(f"Sound {level}%")
 
     def _status_line(self) -> str:
-        if self.session is None or not hasattr(self.session, "record_spans"):
+        if not self._can_list():
             return "Connect first"
         if not self._clips:
             return "No video on the SD card"

@@ -279,6 +279,10 @@ class _SpanSource:
         with self._viewer._camera:
             return session.replay_url(cid, sid)
 
+    def connected(self) -> bool:
+        session = self._viewer.session
+        return session is not None and hasattr(session, "record_spans")
+
 
 def watch_status(
     live: float,
@@ -485,6 +489,10 @@ class Viewer:
                     return
             except tk.TclError:
                 pass
+            else:
+                current.refresh()
+                current.window.lift()
+                return
         self._footage = FootageWindow(
             self.root,
             _SpanSource(self),
