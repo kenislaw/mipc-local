@@ -167,7 +167,7 @@ class WindowTests(unittest.TestCase):
                 view.username.set("admin")
                 view.password.set("secret")
                 view.connect()
-                self.assertIn("abc", view.status.get())
+                self.assertEqual(view.status.get(), "Connected")
                 saved = json.loads((Path(folder) / "config.json").read_text(encoding="utf-8"))
                 self.assertNotIn("password", saved)
                 view.snapshot()
