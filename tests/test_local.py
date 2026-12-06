@@ -447,6 +447,43 @@ class WatchPaceTests(unittest.TestCase):
         self.assertEqual(watch_wait(False), 0.0)
         self.assertEqual(watch_wait(True), 0.4)
 
+    def test_a_missed_copy_still_opens_the_direct_decoder(self):
+        from mipc_local.app import stream_orders
+
+        self.assertEqual(stream_orders(True), (True, False))
+        self.assertEqual(stream_orders(False), (False,))
+
+    def test_a_missed_open_retries_the_stream(self):
+        import tkinter as tk
+
+        import mipc_local.play as play
+        from mipc_local.app import Viewer
+
+        root = tk.Tk()
+        previous = play.find_ffmpeg
+        play.find_ffmpeg = lambda: "ffmpeg"
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            calls: list[str] = []
+
+            def stream(_gen: int) -> bool:
+                calls.append("stream")
+                if calls.count("stream") > 1:
+                    view._watch_stop.set()
+                    return True
+                return False
+
+            view._stream_loop = stream
+            view._one_snapshot = lambda _gen: calls.append("snap")
+            view._jpeg_loop = lambda _gen: calls.append("jpeg")
+            view._watch_gen = 1
+            view._watch_loop(1)
+            self.assertEqual(calls, ["stream", "snap", "stream"])
+        finally:
+            play.find_ffmpeg = previous
+            root.destroy()
+
 
 class ConfigTests(unittest.TestCase):
     def test_round_trip_has_no_password(self):
