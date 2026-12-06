@@ -142,6 +142,13 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(session._client.seen["allow_redirects"])
         self.assertFalse(session._client.trust_env)
         self.assertNotIn("secret", repr(session))
+        import logging
+
+        muted = logging.WARNING
+        self.assertGreaterEqual(
+            logging.getLogger("mipc_camera_client").level, muted
+        )
+        self.assertGreaterEqual(logging.getLogger("urllib3").level, muted)
 
     def test_snapshot_and_public_stream(self):
         session = Session("10.1.1.1", "admin", "secret", client_factory=ImageClient)
@@ -395,6 +402,21 @@ class PlayTests(unittest.TestCase):
         self.assertNotIn("rtmp://", text)
         self.assertNotIn("secret", text)
         self.assertIn("[camera]", text)
+        self.assertEqual(text, "fail [camera]")
+        refused = _status_text(RuntimeError('login [{"sid":"x"}]'))
+        self.assertEqual(refused, "The camera refused the request")
+        self.assertNotIn("sid", refused)
+        serial = _status_text(RuntimeError("device 1jfiegexample"))
+        self.assertEqual(serial, "The camera refused the request")
+        self.assertNotIn("1jfieg", serial)
+
+    def test_notice_sits_in_the_middle(self):
+        from mipc_local.app import notice_origin
+
+        self.assertEqual(
+            notice_origin(100, 200, 1000, 700, 260, 90), (470, 505)
+        )
+        self.assertEqual(notice_origin(0, 0, 10, 10, 260, 90), (0, 0))
 
     def test_missing_ffmpeg_is_none(self):
         from mipc_local.play import find_ffmpeg
@@ -988,6 +1010,35 @@ class HardwareTests(unittest.TestCase):
         self.assertNotIn("ccm_replay", names)
         self.assertNotIn("ccm_play", names)
 
+    def test_replay_url_opens_one_card_segment(self):
+        from mipc_local.hardware import HardwareError
+
+        session = Session(
+            "192.168.1.9", "admin", "secret", client_factory=PasswordClient
+        )
+        session.connect()
+        session._client.body = {
+            "data": {"url": "rtmp://192.168.1.9/card"}
+        }
+        self.assertEqual(session.replay_url(4, 9), "rtmp://192.168.1.9/card")
+        name, data = session._client.calls[-1]
+        self.assertEqual(name, "ccm_replay")
+        self.assertEqual(data["dtoken"], "abc_4_9")
+        self.assertEqual(data["dsetup_trans_proto"], "rtmp")
+        self.assertNotIn(
+            "ccm_play", [call[0] for call in session._client.calls]
+        )
+        session._client.body = {"data": {"url": "rtmp://8.8.8.8/card"}}
+        with self.assertRaises(LanOnlyError):
+            session.replay_url(4, 9)
+        before = len(session._client.calls)
+        with self.assertRaises(HardwareError):
+            session.replay_url("a/b", "9")
+        self.assertEqual(len(session._client.calls), before)
+        session._client.body = {"data": {}}
+        with self.assertRaises(StreamError):
+            session.replay_url(4, 9)
+
 
 class WindowTests(unittest.TestCase):
     def test_window_connects_without_network(self):
@@ -1040,15 +1091,21 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(
                     int(bottom.grid_columnconfigure(1)["weight"]), 3
                 )
-                view.watch.set(True)
+                self.assertTrue(view.watch.get())
                 view._toggle_watch()
                 self.assertFalse(view.watch.get())
                 self.assertEqual(view.status.get(), "Connect first")
                 view.host.set("192.168.1.20")
                 view.username.set("admin")
                 view.password.set("secret")
+                view.watch.set(True)
                 view.connect()
                 self.assertEqual(view.status.get(), "Connected")
+                self.assertTrue(view.watch.get())
+                view.picture.set("Smaller")
+                view._apply_picture()
+                self.assertTrue(view.watch.get())
+                self.assertEqual(view.status.get(), "Picture size saved.")
                 saved = json.loads((Path(folder) / "config.json").read_text(encoding="utf-8"))
                 self.assertNotIn("password", saved)
                 view.snapshot()
@@ -1324,30 +1381,56 @@ class ReviewTests(unittest.TestCase):
                 other.unlink(missing_ok=True)
 
     def test_bar_marks_a_saved_file_without_inventing_motion(self):
-        import os
+        import time
         import tkinter as tk
-        from datetime import datetime
 
-        from mipc_local.review import FootageWindow, parse_box_segments
+        from mipc_local.review import FootageWindow
+
+        class Card:
+            def record_spans(self, start, end):
+                return {
+                    "segs_sdc": {
+                        "record_num": 1,
+                        "stm": [1_700_000_000_000],
+                        "etm": [1_700_000_010_000],
+                        "f": [8],
+                        "cid": [3],
+                        "sid": [4],
+                    }
+                }
 
         root = tk.Tk()
         root.withdraw()
         try:
             with tempfile.TemporaryDirectory() as folder:
                 base = Path(folder)
-                path = base / "20261206-120000.mp4"
-                path.write_bytes(b"x")
-                start = datetime.strptime(
-                    "20261206120000", "%Y%m%d%H%M%S"
-                ).timestamp()
-                os.utime(path, (start + 60, start + 60))
-                window = FootageWindow(root, session=None, folder=base)
+                local = base / "20261206-120000.mp4"
+                local.write_bytes(b"x")
+                empty = FootageWindow(root, session=None, folder=base)
                 root.update()
-                self.assertTrue(window.bar.find_withtag("file"))
-                self.assertFalse(window.bar.find_withtag("motion"))
+                self.assertFalse(empty.bar.find_withtag("file"))
+                self.assertEqual(empty.status.get(), "Connect first")
+                self.assertEqual(empty.sound.get(), "Sound 70%")
+                window = FootageWindow(root, session=Card(), folder=base)
+                seen = False
+                for _ in range(50):
+                    root.update()
+                    if window.bar.find_withtag("file"):
+                        seen = True
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(seen)
+                self.assertEqual(window._clips[0].path, Path("."))
+                self.assertNotEqual(window._clips[0].path, local)
+                self.assertTrue(window.bar.find_withtag("motion"))
                 self.assertEqual(window.transport.get(), "Start")
                 self.assertTrue(window.bar.find_withtag("now"))
                 self.assertTrue(window.when.get().startswith("Now "))
+                self.assertEqual(window.sound.get(), "Sound 70%")
+                self.assertEqual(
+                    window.status.get(),
+                    "On the SD card. Orange is motion.",
+                )
 
                 class Pointer:
                     x = 20
@@ -1357,23 +1440,35 @@ class ReviewTests(unittest.TestCase):
                 self.assertTrue(window.bar.find_withtag("hover"))
                 window._on_leave(Pointer())
                 self.assertTrue(window.when.get().startswith("Now "))
-                self.assertIn("Blue is saved footage", window.status.get())
-                parsed = parse_box_segments(
-                    {
-                        "segs_sdc": {
-                            "record_num": 1,
-                            "stm": [int(start * 1000)],
-                            "etm": [int((start + 10) * 1000)],
-                            "f": [8],
-                        }
-                    }
-                )
-                window.show_segments(parsed)
-                root.update()
-                self.assertTrue(window.bar.find_withtag("motion"))
-                self.assertIn("Orange is motion", window.status.get())
         finally:
             root.destroy()
+
+    def test_card_command_and_volume(self):
+        from mipc_local.review import card_command, scale_pcm
+
+        url = "rtmp://192.168.1.9/card"
+        pipe = "\\\\.\\pipe\\mipc-replay-1-2"
+        with self.assertRaises(ValueError):
+            card_command("ffmpeg", "http://192.168.1.9/x", None)
+        with self.assertRaises(ValueError):
+            card_command("ffmpeg", url, r"C:\not-a-pipe")
+        with self.assertRaises(LanOnlyError):
+            card_command("ffmpeg", "rtmp://8.8.8.8/card", None)
+        command = card_command("ffmpeg", url, pipe)
+        self.assertIn("-y", command)
+        self.assertIn("0:a:0?", command)
+        self.assertIn("rawvideo", command)
+        self.assertEqual(command[-1], pipe)
+        self.assertNotIn("-an", command)
+        self.assertNotIn("-ss", command)
+        self.assertNotIn("-re", command)
+        self.assertNotIn("cuvid", " ".join(command))
+        quiet = card_command("ffmpeg", url, None)
+        self.assertIn("-an", quiet)
+        self.assertNotIn("0:a:0?", quiet)
+        self.assertEqual(scale_pcm(b"\x0a\x00", 100), b"\x0a\x00")
+        self.assertEqual(scale_pcm(b"\x0a\x00", 0), b"\x00\x00")
+        self.assertEqual(scale_pcm(b"\x0a\x00", 50), b"\x05\x00")
 
 
 if __name__ == "__main__":

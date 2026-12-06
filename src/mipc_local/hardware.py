@@ -232,6 +232,56 @@ def disk_action(
     }
 
 
+def _token_part(value: object) -> str:
+    if isinstance(value, bool) or isinstance(value, float):
+        raise HardwareError("Replay token is not a card segment")
+    if isinstance(value, int):
+        if value < 0:
+            raise HardwareError("Replay token is not a card segment")
+        return str(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith(("0x", "0X")):
+            hexes = text[2:]
+            allowed = "0123456789abcdefABCDEF"
+            if not hexes or any(char not in allowed for char in hexes):
+                raise HardwareError(
+                    "Replay token is not a card segment"
+                )
+            return text
+        if not text or any(not char.isalnum() for char in text):
+            raise HardwareError("Replay token is not a card segment")
+        return text
+    raise HardwareError("Replay token is not a card segment")
+
+
+def replay_token(serial: str, cid: object, sid: object) -> str:
+    """Page token is the serial, the cluster id, and the segment id."""
+    token = "_".join(
+        (_token_part(serial), _token_part(cid), _token_part(sid))
+    )
+    if len(token) > 80:
+        raise HardwareError("Replay token is not a card segment")
+    return token
+
+
+def replay_open(nid: str, serial: str, token: str) -> dict[str, object]:
+    # The page playback call. The live picture call stays ccm_play.
+    parts = token.split("_")
+    if len(parts) != 3:
+        raise HardwareError("Replay token is not a card segment")
+    if token != replay_token(parts[0], parts[1], parts[2]):
+        raise HardwareError("Replay token is not a card segment")
+    return {
+        **sess(nid, serial),
+        "dsetup": 1,
+        "dsetup_stream": "RTP_Unicast",
+        "dsetup_trans": 1,
+        "dsetup_trans_proto": "rtmp",
+        "dtoken": token,
+    }
+
+
 def _io_mode(value: str) -> str:
     if value not in IO_MODES:
         raise HardwareError("Camera did not return an input mode")

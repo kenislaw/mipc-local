@@ -1,21 +1,27 @@
-"""Review files already saved on this PC.
+"""Review recordings on the camera SD card.
 
-Orange marks a camera segment whose flag has bit 8. Ordinary
-recording is 0. The high bits are a counter, so a truthy flag is
-not motion. Playback reads the local file. It does not open the
-live stream.
+Orange marks a segment whose flag has bit 8. Ordinary recording
+is 0. The high bits are a counter, so a truthy flag is not motion.
+Playback opens one card segment. It does not keep the live picture.
+Copy to this PC is a different folder and is not this window.
 """
 
-import re
+import array
+import ctypes
+import os
 import threading
 import time
 import tkinter as tk
+from collections.abc import Callable
+from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tkinter import ttk
+from urllib.parse import urlparse
 
 from mipc_local.archive import FOOTAGE
+from mipc_local.guard import assert_lan_host
 from mipc_local.play import (
     drain,
     find_ffmpeg,
@@ -35,7 +41,6 @@ SPAN_LIMIT_S = 31 * 24 * 60 * 60
 _ALPHABET = (
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_."
 )
-_NAME = re.compile(r"^(\d{8})-(\d{6})\.mp4$")
 
 
 def _stamp(moment: float) -> str:
@@ -47,6 +52,8 @@ class Clip:
     path: Path
     start: float
     end: float
+    cid: object = None
+    sid: object = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +61,8 @@ class Mark:
     start: float
     end: float
     motion: bool
+    cid: object = None
+    sid: object = None
 
 
 @dataclass(frozen=True)
@@ -432,6 +441,14 @@ def parse_box_segments(payload: object) -> SegmentList | None:
         and len(flags) == len(starts)
         and raw_flags is not None
     )
+    cids = _column(segs.get("cid"), count)
+    sids = _column(segs.get("sid"), count)
+    have_ids = (
+        cids is not None
+        and sids is not None
+        and len(cids) == len(starts)
+        and len(sids) == len(starts)
+    )
     marks: list[Mark] = []
     for index, pair in enumerate(zip(starts, ends)):
         start = _epoch(pair[0])
@@ -442,8 +459,21 @@ def parse_box_segments(payload: object) -> SegmentList | None:
         if known and flags is not None:
             number = _whole(flags[index])
             motion = number is not None and (number & EVENT_BIT) != 0
-        marks.append(Mark(start, end, motion))
+        cid = cids[index] if have_ids and cids is not None else None
+        sid = sids[index] if have_ids and sids is not None else None
+        marks.append(Mark(start, end, motion, cid, sid))
     return SegmentList(tuple(marks), known)
+
+
+def card_clips(segments: SegmentList) -> tuple[Clip, ...]:
+    """One bar entry per card segment. A missing id cannot be played."""
+    clips: list[Clip] = []
+    for mark in segments.marks:
+        if mark.cid is None or mark.sid is None:
+            continue
+        end = mark.end if mark.end >= mark.start else mark.start
+        clips.append(Clip(Path("."), mark.start, end, mark.cid, mark.sid))
+    return tuple(clips)
 
 
 def motion_intervals(
@@ -528,30 +558,6 @@ def bar_pieces(
     return tuple(pieces)
 
 
-def saved_clips(folder: Path) -> tuple[Clip, ...]:
-    """File name is local time. End is the file mtime when it is later."""
-    if not folder.is_dir():
-        return ()
-    clips: list[Clip] = []
-    for path in sorted(folder.glob("*.mp4")):
-        if not path.is_file():
-            continue
-        match = _NAME.match(path.name)
-        if match is None:
-            continue
-        stamp = match.group(1) + match.group(2)
-        start = datetime.strptime(stamp, "%Y%m%d%H%M%S").timestamp()
-        end = start
-        try:
-            modified = path.stat().st_mtime
-        except OSError:
-            modified = start
-        if modified > start:
-            end = modified
-        clips.append(Clip(path, start, end))
-    return tuple(clips)
-
-
 def _footage_file(path: Path, folder: Path) -> Path:
     root = folder.resolve()
     chosen = path.resolve()
@@ -595,24 +601,317 @@ def file_command(
     ]
 
 
+def _rtmp(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme != "rtmp" or not parsed.hostname:
+        raise ValueError("Playback stopped")
+    assert_lan_host(parsed.hostname)
+
+
+def _pipe_name(path: str) -> bool:
+    prefix = "\\\\.\\pipe\\mipc-replay-"
+    if not path.startswith(prefix):
+        return False
+    rest = path[len(prefix):]
+    if "-" not in rest:
+        return False
+    return rest.replace("-", "").isdigit()
+
+
+def card_command(ffmpeg: str, url: str, pipe: str | None) -> list[str]:
+    """One process for one card segment. No CUDA and no live token."""
+    _rtmp(url)
+    command = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "info",
+        "-nostdin",
+        "-analyzeduration",
+        "1000000",
+        "-probesize",
+        "32768",
+        "-i",
+        url,
+        "-map",
+        "0:v:0",
+    ]
+    if pipe is None:
+        command.extend(
+            ["-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+        )
+        return command
+    if not _pipe_name(pipe):
+        raise ValueError("Playback stopped")
+    command.extend(
+        [
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+            "-map",
+            "0:a:0?",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            pipe,
+        ]
+    )
+    return command
+
+
+def scale_pcm(payload: bytes, volume: int) -> bytes:
+    """Scale signed 16-bit little-endian samples. 0 is silence."""
+    if isinstance(volume, bool) or not isinstance(volume, int):
+        volume = 0
+    if volume < 0:
+        volume = 0
+    if volume > 100:
+        volume = 100
+    count = len(payload) // 2
+    if count == 0:
+        return b""
+    if volume == 0:
+        return b"\x00" * (count * 2)
+    if volume == 100:
+        return payload[: count * 2]
+    samples = array.array("h")
+    samples.frombytes(payload[: count * 2])
+    factor = volume / 100.0
+    for index in range(count):
+        value = int(samples[index] * factor)
+        if value > 32767:
+            value = 32767
+        elif value < -32768:
+            value = -32768
+        samples[index] = value
+    return samples.tobytes()
+
+
+def _kernel():
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    library.CreateNamedPipeW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+    ]
+    library.CreateNamedPipeW.restype = wintypes.HANDLE
+    library.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    library.ConnectNamedPipe.restype = wintypes.BOOL
+    library.ReadFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    library.ReadFile.restype = wintypes.BOOL
+    library.CloseHandle.argtypes = [wintypes.HANDLE]
+    library.CloseHandle.restype = wintypes.BOOL
+    return library
+
+
+def _create_pipe(path: str):
+    # Duplex so ffmpeg can open the existing pipe with -y.
+    handle = _kernel().CreateNamedPipeW(
+        path, 3, 0, 1, 65536, 65536, 0, None
+    )
+    invalid = int(ctypes.c_void_p(-1).value or 0)
+    if int(handle) in (0, invalid, 0xFFFFFFFF):
+        return None
+    return handle
+
+
+class _Speaker:
+    """Play 48 kHz stereo s16le on the default Windows device."""
+
+    def __init__(self) -> None:
+        self._ok = False
+        self._handle = ctypes.c_void_p()
+        self._winmm = None
+        self._held: tuple[object, object] | None = None
+        if os.name != "nt":
+            return
+        self._winmm = ctypes.WinDLL("winmm")
+        fmt = _WaveFormat(1, 2, 48000, 192000, 4, 16, 0)
+        opened = self._winmm.waveOutOpen(
+            ctypes.byref(self._handle),
+            ctypes.c_uint(0xFFFFFFFF),
+            ctypes.byref(fmt),
+            None,
+            None,
+            wintypes.DWORD(0),
+        )
+        self._ok = opened == 0
+
+    def write(self, payload: bytes) -> None:
+        if not self._ok or not payload or self._winmm is None:
+            return
+        data = ctypes.create_string_buffer(payload)
+        header = _WaveHeader()
+        header.lpData = ctypes.cast(data, ctypes.c_void_p)
+        header.dwBufferLength = len(payload)
+        self._held = (data, header)
+        size = ctypes.sizeof(header)
+        if self._winmm.waveOutPrepareHeader(
+            self._handle, ctypes.byref(header), size
+        ):
+            return
+        if self._winmm.waveOutWrite(
+            self._handle, ctypes.byref(header), size
+        ):
+            self._winmm.waveOutUnprepareHeader(
+                self._handle, ctypes.byref(header), size
+            )
+            return
+        for _wait in range(200):
+            if header.dwFlags & 1:
+                break
+            time.sleep(0.01)
+        self._winmm.waveOutUnprepareHeader(
+            self._handle, ctypes.byref(header), size
+        )
+
+    def close(self) -> None:
+        if not self._ok or self._winmm is None:
+            return
+        self._winmm.waveOutReset(self._handle)
+        self._winmm.waveOutClose(self._handle)
+        self._ok = False
+
+
+class _WaveFormat(ctypes.Structure):
+    _fields_ = [
+        ("wFormatTag", wintypes.WORD),
+        ("nChannels", wintypes.WORD),
+        ("nSamplesPerSec", wintypes.DWORD),
+        ("nAvgBytesPerSec", wintypes.DWORD),
+        ("nBlockAlign", wintypes.WORD),
+        ("wBitsPerSample", wintypes.WORD),
+        ("cbSize", wintypes.WORD),
+    ]
+
+
+class _WaveHeader(ctypes.Structure):
+    _fields_ = [
+        ("lpData", ctypes.c_void_p),
+        ("dwBufferLength", wintypes.DWORD),
+        ("dwBytesRecorded", wintypes.DWORD),
+        ("dwUser", ctypes.c_size_t),
+        ("dwFlags", wintypes.DWORD),
+        ("dwLoops", wintypes.DWORD),
+        ("lpNext", ctypes.c_void_p),
+        ("reserved", ctypes.c_size_t),
+    ]
+
+
+class CardAudio:
+    """Read PCM from one pipe and apply the current sound level."""
+
+    def __init__(
+        self,
+        path: str,
+        level: Callable[[], int],
+        playing: threading.Event,
+    ) -> None:
+        self.path = path
+        self._level = level
+        self._playing = playing
+        self._quit = threading.Event()
+        self._ready = threading.Event()
+        self._thread = threading.Thread(
+            target=self._loop, name="mipc-replay-audio", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+        self._ready.wait(2)
+
+    def stop(self) -> None:
+        self._quit.set()
+        self._playing.set()
+        try:
+            with open(self.path, "wb", buffering=0) as pipe:
+                pipe.write(b"")
+        except OSError:
+            pass
+        self._thread.join(timeout=2)
+
+    def _loop(self) -> None:
+        handle = _create_pipe(self.path)
+        self._ready.set()
+        if handle is None:
+            return
+        kernel = _kernel()
+        speaker = _Speaker()
+        leftover = b""
+        try:
+            kernel.ConnectNamedPipe(handle, None)
+            buffer = ctypes.create_string_buffer(8192)
+            count = wintypes.DWORD()
+            while not self._quit.is_set():
+                if not self._playing.wait(0.2):
+                    continue
+                if self._quit.is_set():
+                    return
+                ok = kernel.ReadFile(
+                    handle, buffer, 8192, ctypes.byref(count), None
+                )
+                if not ok or count.value == 0:
+                    return
+                chunk = leftover + buffer.raw[: count.value]
+                leftover = b""
+                if len(chunk) % 2:
+                    leftover = chunk[-1:]
+                    chunk = chunk[:-1]
+                speaker.write(scale_pcm(chunk, self._level()))
+        finally:
+            speaker.close()
+            kernel.CloseHandle(handle)
+
+
 class FootageWindow:
     def __init__(
         self,
         master: tk.Misc,
         session: object | None,
         folder: Path | None = None,
+        begin: Callable[[], float] | None = None,
+        hold: Callable[[], None] | None = None,
+        end: Callable[[], None] | None = None,
+        notice: Callable[[str, str], object] | None = None,
     ) -> None:
         self.session = session
         self.folder = FOOTAGE if folder is None else folder
+        self._begin = begin
+        self._hold = hold
+        self._end = end
+        self._notice = notice
+        self._yielded = False
+        self._opened = False
+        self._level = 70
+        self._audio: CardAudio | None = None
         self.window = tk.Toplevel(master)
         self.window.withdraw()
         self.window.title("Footage")
-        self.window.geometry("800x560")
+        self.window.geometry("800x600")
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(0, weight=1)
-        self.status = tk.StringVar(value="No saved footage")
+        self.status = tk.StringVar(value="Connect first")
         self.transport = tk.StringVar(value="Start")
         self.when = tk.StringVar(value="")
+        self.volume = tk.IntVar(value=70)
+        self.sound = tk.StringVar(value="Sound 70%")
         self.stage = tk.Canvas(
             self.window, background="#101010", highlightthickness=0
         )
@@ -640,8 +939,22 @@ class FootageWindow:
         ttk.Label(controls, textvariable=self.when).grid(
             row=0, column=1, sticky="w", padx=(8, 0)
         )
+        sound = ttk.Frame(self.window)
+        sound.grid(row=3, column=0, sticky="ew", padx=8, pady=(4, 0))
+        sound.columnconfigure(1, weight=1)
+        ttk.Label(sound, textvariable=self.sound, width=12).grid(
+            row=0, column=0, sticky="w"
+        )
+        scale = ttk.Scale(
+            sound,
+            from_=0,
+            to=100,
+            variable=self.volume,
+            command=self._on_sound,
+        )
+        scale.grid(row=0, column=1, sticky="ew", padx=(8, 0))
         ttk.Label(self.window, textvariable=self.status).grid(
-            row=3, column=0, sticky="w", padx=8, pady=(4, 8)
+            row=4, column=0, sticky="w", padx=8, pady=(4, 8)
         )
         self._clips: tuple[Clip, ...] = ()
         self._segments = SegmentList((), False)
@@ -657,6 +970,9 @@ class FootageWindow:
         self._hovering = False
         self._hover_x = 0
         self._clock_job: str | None = None
+        self._card_gen = 0
+        self._pending: tuple[int, SegmentList] | None = None
+        self._card_job: str | None = None
         self._lock = threading.Lock()
         self._latest: tuple[bytes, int, int] | None = None
         self._paint_due = False
@@ -669,78 +985,125 @@ class FootageWindow:
             self.window.deiconify()
 
     def refresh(self) -> None:
-        self._clips = saved_clips(self.folder)
+        self._clips = ()
         self._segments = SegmentList((), False)
+        self._redraw()
+        if not self._hovering:
+            self.when.set("")
+        if self.session is None or not hasattr(self.session, "record_spans"):
+            self._card_gen += 1
+            self._pending = None
+            self._cancel_card()
+            self.status.set("Connect first")
+            return
+        self.status.set("Loading the SD card")
+        self._card_gen += 1
+        generation = self._card_gen
+        self._pending = None
+        self._schedule_card()
+        threading.Thread(
+            target=self._load_card, args=(generation,), daemon=True
+        ).start()
+
+    def show_segments(self, segments: SegmentList) -> None:
+        self._segments = segments
+        self._clips = card_clips(segments)
         if self._clips and not self._alive:
             self._cursor = self._clips[0].start
         self._redraw()
         if not self._hovering:
             self.when.set(self._now_text())
-        if not self._clips:
-            self.status.set("No saved footage")
-            return
-        self.status.set(
-            "Motion marks are not available. Blue is saved footage."
-        )
-        if self.session is None or not hasattr(self.session, "record_spans"):
-            return
-        threading.Thread(target=self._load_marks, daemon=True).start()
-
-    def show_segments(self, segments: SegmentList) -> None:
-        self._segments = segments
-        self._redraw()
         self.status.set(self._status_line())
 
     def close(self) -> None:
         self._play_gen += 1
+        self._card_gen += 1
         self._alive = False
         self._run.set()
         self._stop_clock(None)
+        self._cancel_card()
+        self._stop_audio()
+        had = False
         with self._lock:
             player = self._player
             self._player = None
+            had = player is not None or self._opened
         if player is not None:
             stop_player(player)
+        if had and self._hold is not None:
+            self._hold()
+        if self._yielded and self._end is not None:
+            self._yielded = False
+            self._end()
         self.window.destroy()
 
-    def _status_line(self) -> str:
-        if not self._clips:
-            return "No saved footage"
-        if not self._segments.flag_known:
-            return (
-                "Motion marks are not available. "
-                "Blue is saved footage."
-            )
-        return "Orange is motion. Blue is saved footage."
-
-    def _load_marks(self) -> None:
-        clips = self._clips
-        if not clips or self.session is None:
+    def _on_sound(self, _value: str) -> None:
+        try:
+            level = int(float(self.volume.get()))
+        except (tk.TclError, ValueError):
             return
-        start = min(clip.start for clip in clips)
-        end = max(clip.end for clip in clips)
-        if end - start > SPAN_LIMIT_S:
-            start = end - SPAN_LIMIT_S
+        if level < 0:
+            level = 0
+        if level > 100:
+            level = 100
+        self._level = level
+        self.sound.set(f"Sound {level}%")
+
+    def _status_line(self) -> str:
+        if self.session is None or not hasattr(self.session, "record_spans"):
+            return "Connect first"
+        if not self._clips:
+            return "No video on the SD card"
+        if not self._segments.flag_known:
+            return "On the SD card"
+        return "On the SD card. Orange is motion."
+
+    def _schedule_card(self) -> None:
+        self._cancel_card()
+        try:
+            self._card_job = self.window.after(50, self._poll_card)
+        except tk.TclError:
+            self._card_job = None
+
+    def _cancel_card(self) -> None:
+        if self._card_job is None:
+            return
+        try:
+            self.window.after_cancel(self._card_job)
+        except tk.TclError:
+            pass
+        self._card_job = None
+
+    def _poll_card(self) -> None:
+        self._card_job = None
+        try:
+            if not self.window.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        item = self._pending
+        if item is None or item[0] != self._card_gen:
+            self._schedule_card()
+            return
+        self._pending = None
+        self.show_segments(item[1])
+
+    def _load_card(self, generation: int) -> None:
+        if self.session is None:
+            return
+        end = time.time()
+        start = end - SPAN_LIMIT_S
         parsed: SegmentList | None
         try:
             payload = self.session.record_spans(start, end)
             parsed = parse_box_segments(payload)
         except Exception:
             parsed = None
+        if generation != self._card_gen:
+            return
         if parsed is None:
             parsed = SegmentList((), False)
-        try:
-            self.window.after(0, lambda found=parsed: self._apply(found))
-        except tk.TclError:
-            return
-
-    def _apply(self, segments: SegmentList) -> None:
-        try:
-            if not self.window.winfo_exists():
-                return
-        except tk.TclError:
-            return
-        self.show_segments(segments)
+        self._pending = (generation, parsed)
 
     def _redraw(self) -> None:
         self.bar.delete("all")
@@ -860,6 +1223,8 @@ class FootageWindow:
     def _stop_clock(self, event: tk.Event | None) -> None:
         if event is not None and event.widget is not self.window:
             return
+        self._card_gen += 1
+        self._cancel_card()
         job = self._clock_job
         self._clock_job = None
         if job is None:
@@ -899,10 +1264,10 @@ class FootageWindow:
     def _start_at_cursor(self) -> None:
         target = self._seek_target(self._cursor)
         if target is None:
-            self.status.set("No saved footage")
+            self.status.set(self._status_line())
             return
-        clip, offset = target
-        self._play(clip, offset)
+        clip, _offset = target
+        self._play(clip, 0.0)
 
     def _seek_target(self, moment: float) -> tuple[Clip, float] | None:
         for clip in self._clips:
@@ -926,44 +1291,120 @@ class FootageWindow:
         moment = self._origin + (event.x / width) * self._span
         for clip in self._clips:
             if clip.start <= moment <= clip.end:
-                self._play(clip, moment - clip.start)
+                self._play(clip, 0.0)
                 return
 
+    def _stop_audio(self) -> None:
+        with self._lock:
+            audio = self._audio
+            self._audio = None
+        if audio is not None:
+            audio.stop()
+
     def _play(self, clip: Clip, offset: float) -> None:
+        del offset
+        if clip.cid is None or clip.sid is None:
+            self.status.set("No video on the SD card")
+            return
         ffmpeg = find_ffmpeg()
         if ffmpeg is None:
             self.status.set("ffmpeg is not on PATH")
             return
-        try:
-            command = file_command(ffmpeg, clip.path, self.folder, offset)
-        except ValueError:
-            self.status.set("Playback stopped")
-            return
         self._play_gen += 1
         generation = self._play_gen
+        with self._lock:
+            previous = self._player
+            self._player = None
+        self._stop_audio()
+        if previous is not None:
+            stop_player(previous)
+            if self._hold is not None:
+                self._hold()
+        wait = 0.0
+        if self._begin is not None:
+            try:
+                wait = max(0.0, float(self._begin()))
+            except (TypeError, ValueError):
+                self.status.set("Playback stopped")
+                return
+            self._yielded = True
+        if wait > 0:
+            self._wait_play(generation, clip, ffmpeg, wait)
+            return
+        self._start_card(generation, clip, ffmpeg)
+
+    def _wait_play(
+        self, generation: int, clip: Clip, ffmpeg: str, seconds: float
+    ) -> None:
+        notice = None
+        if self._notice is not None:
+            notice = self._notice("Picture", "Loading...")
+        deadline = time.monotonic() + seconds
+
+        def step() -> None:
+            if generation != self._play_gen:
+                if notice is not None:
+                    notice.close()
+                return
+            if time.monotonic() < deadline:
+                try:
+                    self.window.after(100, step)
+                except tk.TclError:
+                    if notice is not None:
+                        notice.close()
+                return
+            if notice is not None:
+                notice.close()
+            self._start_card(generation, clip, ffmpeg)
+
+        self.status.set("Loading...")
+        try:
+            self.window.after(100, step)
+        except tk.TclError:
+            if notice is not None:
+                notice.close()
+
+    def _start_card(
+        self, generation: int, clip: Clip, ffmpeg: str
+    ) -> None:
+        if generation != self._play_gen:
+            return
         self._alive = True
-        self._cursor = clip.start + max(0.0, float(offset))
+        self._cursor = clip.start
         self._play_base = self._cursor
         self._play_started = time.monotonic()
         self._run.set()
         self.transport.set("Pause")
         self.status.set("Playing")
-        with self._lock:
-            previous = self._player
-            self._player = None
-        if previous is not None:
-            stop_player(previous)
+        pipe = f"\\\\.\\pipe\\mipc-replay-{os.getpid()}-{generation}"
         threading.Thread(
             target=self._play_loop,
-            args=(command, generation),
+            args=(generation, clip, ffmpeg, pipe),
             daemon=True,
         ).start()
 
-    def _play_loop(self, command: list[str], generation: int) -> None:
+    def _play_loop(
+        self,
+        generation: int,
+        clip: Clip,
+        ffmpeg: str,
+        pipe: str,
+    ) -> None:
         player = None
         natural = False
         incomplete = False
+        audio = CardAudio(pipe, lambda: self._level, self._run)
+        audio.start()
+        with self._lock:
+            if generation != self._play_gen:
+                audio.stop()
+                return
+            self._audio = audio
         try:
+            command = self._card_command(clip, ffmpeg, pipe)
+            if command is None or generation != self._play_gen:
+                return
+            self._opened = True
             player = open_player(command)
             with self._lock:
                 if generation != self._play_gen:
@@ -1012,14 +1453,28 @@ class FootageWindow:
             if generation == self._play_gen:
                 self._fail_later("Playback stopped")
         finally:
+            self._stop_audio()
             if player is not None:
                 stop_player(player)
                 if player.stdout is not None:
                     drain(player.stdout)
             if incomplete and generation == self._play_gen:
-                self._fail_later("This file is incomplete.")
+                self._fail_later("Playback stopped")
             elif natural and generation == self._play_gen:
                 self._finish_later(generation)
+
+    def _card_command(
+        self, clip: Clip, ffmpeg: str, pipe: str
+    ) -> list[str] | None:
+        if self.session is None or not hasattr(self.session, "replay_url"):
+            self._fail_later("Connect first")
+            return None
+        try:
+            url = self.session.replay_url(clip.cid, clip.sid)
+            return card_command(ffmpeg, url, pipe)
+        except Exception:
+            self._fail_later("Playback stopped")
+            return None
 
     def _fail_later(self, text: str) -> None:
         try:
