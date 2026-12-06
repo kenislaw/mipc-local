@@ -181,6 +181,12 @@ class SessionTests(unittest.TestCase):
             session.set_password("secret", "next-one")
         self.assertEqual(str(caught.exception), "accounts.pass.invalid")
         session._client.reason = ""
+        session._client.body = {
+            "data": {"ret": {"sub": "accounts.user.invalid"}}
+        }
+        with self.assertRaises(PasswordError) as nested:
+            session.set_password("secret", "next-one")
+        self.assertEqual(str(nested.exception), "accounts.user.invalid")
         session._client.body = {}
         with self.assertRaises(PasswordError) as missed:
             session.set_password("secret", "next-one")

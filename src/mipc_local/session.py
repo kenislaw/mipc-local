@@ -142,7 +142,14 @@ def _password_reason(parsed: dict) -> str:
         return result
     ret = data.get("ret")
     if isinstance(ret, dict):
-        return str(ret.get("reason") or ret.get("code") or "")
+        text = (
+            ret.get("result")
+            or ret.get("reason")
+            or ret.get("sub")
+            or ret.get("code")
+            or ""
+        )
+        return str(text)
     if result == "":
         return ""
     return "Camera did not confirm the password"
