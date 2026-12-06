@@ -3,6 +3,25 @@
 from urllib.parse import urlparse
 
 from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.hardware import (
+    HardwareError,
+    HardwareState,
+    ImageSetup,
+    MicSetup,
+    MiscSetup,
+    SpeakerSetup,
+    ack_error,
+    disk_set,
+    image_get,
+    image_set,
+    level as check_level,
+    mic_set,
+    misc_set,
+    parse_hardware,
+    sess,
+    speaker_get,
+    speaker_set,
+)
 
 JPEG_MAGIC = b"\xff\xd8"
 MAX_SNAPSHOT = 8 * 1024 * 1024
@@ -54,6 +73,7 @@ class Session:
         self._factory = client_factory
         self._resolver = resolver
         self._client = None
+        self._mic = None
 
     def __repr__(self):
         return f"Session(host={self.host!r}, username={self.username!r})"
@@ -131,6 +151,92 @@ class Session:
         reason = _password_reason(parsed)
         if reason:
             raise PasswordError(reason)
+
+    def read_hardware(self) -> HardwareState:
+        client = self._hardware_client()
+        nid = client.nid()
+        serial = client.get_device_sn()
+        image = self._hardware_rpc(
+            client, "ccm_img_get", image_get(nid, serial)
+        )
+        misc = self._hardware_rpc(client, "ccm_misc_get", sess(nid, serial))
+        speaker = self._hardware_rpc(
+            client, "ccm_speaker_get", speaker_get(nid, serial)
+        )
+        mic = self._hardware_rpc(client, "ccm_mic_get", sess(nid, serial))
+        disk = self._hardware_rpc(client, "ccm_disk_get", sess(nid, serial))
+        state = parse_hardware(image, misc, mic, speaker, disk)
+        self._mic = state.mic
+        return state
+
+    def set_image(self, image: ImageSetup) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_img_set",
+            image_set(client.nid(), client.get_device_sn(), image),
+        )
+
+    def set_misc(self, misc: MiscSetup) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_misc_set",
+            misc_set(client.nid(), client.get_device_sn(), misc),
+        )
+
+    def set_speaker(self, speaker: SpeakerSetup) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_speaker_set",
+            speaker_set(client.nid(), client.get_device_sn(), speaker),
+        )
+
+    def set_mic(self, level: int, silent: bool) -> None:
+        if self._mic is None:
+            self.read_hardware()
+        current = self._mic
+        if current is None:
+            raise HardwareError("Camera did not return a microphone")
+        updated = MicSetup(
+            level=check_level(level),
+            silent=1 if silent else 0,
+            name=current.name,
+            entity_token=current.entity_token,
+            uses=current.uses,
+            token=current.token,
+        )
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_mic_set",
+            mic_set(client.nid(), client.get_device_sn(), updated),
+        )
+        self._mic = updated
+
+    def set_record(self, enabled: bool) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_disk_ctl",
+            disk_set(client.nid(), client.get_device_sn(), enabled),
+        )
+
+    def _hardware_client(self):
+        if self._client is None:
+            raise HardwareError("Connect first")
+        return self._client
+
+    def _hardware_rpc(self, client, name: str, data: dict):
+        parsed = client.run_rpc(name, data)
+        reason = ack_error(parsed)
+        if reason:
+            raise HardwareError(reason)
+        data_out = parsed.get("data")
+        if not isinstance(data_out, dict):
+            raise HardwareError("Camera did not answer")
+        return data_out
 
 
 def _password_reason(parsed: dict) -> str:

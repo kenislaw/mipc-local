@@ -8,6 +8,16 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from mipc_local.config import config_path, load_config, save_config
+from mipc_local.hardware import (
+    ImageSetup,
+    MiscSetup,
+    SpeakerSetup,
+    disk_text,
+    flicker_label,
+    flicker_value,
+    level,
+    night_mode,
+)
 from mipc_local.session import Session
 
 # A failed frame waits this long, then Watch tries again.
@@ -63,6 +73,22 @@ class Viewer:
         self.new_password = tk.StringVar()
         self.confirm_password = tk.StringVar()
         self.watch = tk.BooleanVar(value=False)
+        self.night = tk.StringVar(value="auto")
+        self.flip = tk.BooleanVar(value=False)
+        self.flicker = tk.StringVar(value="50 Hz")
+        self.brightness = tk.IntVar(value=50)
+        self.contrast = tk.IntVar(value=60)
+        self.saturation = tk.IntVar(value=70)
+        self.sharpness = tk.IntVar(value=6)
+        self.mic_level = tk.IntVar(value=0)
+        self.mic_mute = tk.BooleanVar(value=False)
+        self.speaker_level = tk.IntVar(value=0)
+        self.record = tk.BooleanVar(value=False)
+        self.disk_label = tk.StringVar(value="No SD card")
+        self._hold = False
+        self._scale_job = None
+        self._scale_pending: set[str] = set()
+        self._record_button = None
         self.status = tk.StringVar(value="Enter the camera LAN address")
         self._build()
 
@@ -114,7 +140,6 @@ class Viewer:
         )
         self.stage.grid(row=1, column=0, sticky="nsew", padx=12, pady=12)
         self.stage.bind("<Configure>", self._on_stage)
-        self.root.geometry(DEFAULT_WINDOW)
         bottom = ttk.Frame(self.root, padding=(12, 0, 12, 0))
         bottom.grid(row=2, column=0, sticky="ew")
         bottom.columnconfigure(0, weight=1, uniform="pane")
@@ -127,9 +152,11 @@ class Viewer:
         ttk.Button(
             secret, text="Set password", command=self.change_password
         ).grid(row=2, column=1, sticky="ew", pady=(8, 0))
+        self._hardware_form(bottom)
         ttk.Label(
             self.root, textvariable=self.status, padding=(12, 8)
         ).grid(row=3, column=0, sticky="ew")
+        self.root.geometry(DEFAULT_WINDOW)
 
     def _field(
         self,
@@ -162,6 +189,222 @@ class Viewer:
             command=lambda x=tilt_x, y=tilt_y: self.nudge(x, y),
         ).grid(row=row, column=col, padx=2, pady=2, sticky="ew")
 
+    def _hardware_form(self, bottom: ttk.Frame) -> None:
+        form = ttk.LabelFrame(bottom, text="Hardware", padding=8)
+        form.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        form.columnconfigure(0, weight=1, uniform="hw")
+        form.columnconfigure(1, weight=1, uniform="hw")
+        left = ttk.Frame(form)
+        right = ttk.Frame(form)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        right.grid(row=0, column=1, sticky="nsew")
+        left.columnconfigure(1, weight=1)
+        right.columnconfigure(1, weight=1)
+        night = ttk.Frame(left)
+        night.grid(row=0, column=0, columnspan=2, sticky="ew")
+        ttk.Label(night, text="Night vision").grid(row=0, column=0, sticky="w")
+        choices = ttk.Frame(night)
+        choices.grid(row=1, column=0, sticky="w")
+        for column, (text, value) in enumerate(
+            (("Auto", "auto"), ("Off", "day"), ("On", "night"))
+        ):
+            ttk.Radiobutton(
+                choices,
+                text=text,
+                value=value,
+                variable=self.night,
+                command=self._apply_night,
+            ).grid(row=0, column=column, sticky="w", padx=(0, 6))
+        ttk.Checkbutton(
+            left,
+            text="Flip picture",
+            variable=self.flip,
+            command=self._apply_misc,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        power = ttk.Combobox(
+            left,
+            textvariable=self.flicker,
+            values=("60 Hz", "50 Hz"),
+            state="readonly",
+            width=8,
+        )
+        power.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        power.bind("<<ComboboxSelected>>", lambda _event: self._apply_misc())
+        self._scale(left, 3, "Microphone", self.mic_level, "mic")
+        ttk.Checkbutton(
+            left,
+            text="Mute",
+            variable=self.mic_mute,
+            command=self._apply_mic,
+        ).grid(row=4, column=0, columnspan=2, sticky="w")
+        self._scale(left, 5, "Speaker", self.speaker_level, "speaker")
+        ttk.Label(left, textvariable=self.disk_label).grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        )
+        self._record_button = ttk.Checkbutton(
+            left,
+            text="Record",
+            variable=self.record,
+            command=self._apply_record,
+        )
+        self._record_button.grid(
+            row=7, column=0, columnspan=2, sticky="w"
+        )
+        self._record_button.state(["disabled"])
+        self._scale(right, 0, "Brightness", self.brightness, "image")
+        self._scale(right, 1, "Contrast", self.contrast, "image")
+        self._scale(right, 2, "Color", self.saturation, "image")
+        self._scale(right, 3, "Sharpness", self.sharpness, "image")
+
+    def _scale(
+        self,
+        form: ttk.Frame,
+        row: int,
+        label: str,
+        variable: tk.IntVar,
+        kind: str,
+    ) -> None:
+        ttk.Label(form, text=label, anchor="w").grid(
+            row=row, column=0, sticky="w", pady=1
+        )
+        ttk.Scale(
+            form,
+            from_=0,
+            to=100,
+            variable=variable,
+            command=lambda _value, name=kind: self._scale_later(name),
+        ).grid(row=row, column=1, sticky="ew", padx=(6, 0), pady=1)
+
+    def _scale_later(self, kind: str) -> None:
+        if self._hold or self.session is None:
+            return
+        self._scale_pending.add(kind)
+        if self._scale_job is not None:
+            self.root.after_cancel(self._scale_job)
+        self._scale_job = self.root.after(400, self._apply_scales)
+
+    def _apply_scales(self) -> None:
+        self._scale_job = None
+        pending = set(self._scale_pending)
+        self._scale_pending.clear()
+        if "image" in pending:
+            self._apply_image("Picture saved")
+        if "mic" in pending:
+            self._apply_mic()
+        if "speaker" in pending:
+            self._apply_speaker()
+
+    def _image_setup(self) -> ImageSetup:
+        return ImageSetup(
+            mode=night_mode(self.night.get()),
+            brightness=level(self.brightness.get()),
+            contrast=level(self.contrast.get()),
+            saturation=level(self.saturation.get()),
+            sharpness=level(self.sharpness.get()),
+        )
+
+    def _apply_image(self, status: str) -> None:
+        setup = self._image_setup()
+        self._run_hardware(lambda: self.session.set_image(setup), status)
+
+    def _apply_night(self) -> None:
+        if self._hold:
+            return
+        names = {
+            "auto": "Night vision auto",
+            "day": "Night vision off",
+            "night": "Night vision on",
+        }
+        self._apply_image(names.get(self.night.get(), "Night vision auto"))
+
+    def _apply_misc(self) -> None:
+        if self._hold:
+            return
+        setup = MiscSetup(
+            flip=1 if self.flip.get() else 0,
+            power_freq=flicker_value(self.flicker.get()),
+        )
+        self._run_hardware(
+            lambda: self.session.set_misc(setup), "Picture saved"
+        )
+
+    def _apply_mic(self) -> None:
+        if self._hold:
+            return
+        level_now = self.mic_level.get()
+        silent = self.mic_mute.get()
+        self._run_hardware(
+            lambda: self.session.set_mic(level_now, silent),
+            "Microphone saved",
+        )
+
+    def _apply_speaker(self) -> None:
+        if self._hold:
+            return
+        heard = self.speaker_level.get()
+        setup = SpeakerSetup(level=level(heard))
+        self._run_hardware(
+            lambda: self.session.set_speaker(setup), "Speaker saved"
+        )
+
+    def _apply_record(self) -> None:
+        if self._hold:
+            return
+        enabled = bool(self.record.get())
+        text = "Recording on" if enabled else "Recording off"
+        self._run_hardware(lambda: self.session.set_record(enabled), text)
+
+    def _run_hardware(self, action, status: str) -> None:
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        try:
+            with self._camera:
+                action()
+        except Exception as exc:
+            self.status.set(_status_text(exc))
+            return
+        self.status.set(status)
+
+    def _load_hardware(self) -> str:
+        read = getattr(self.session, "read_hardware", None)
+        if read is None:
+            return ""
+        try:
+            with self._camera:
+                state = read()
+        except Exception as exc:
+            return _status_text(exc)
+        self._show_hardware(state)
+        return ""
+
+    def _show_hardware(self, state) -> None:
+        self._hold = True
+        try:
+            self.night.set(state.image.mode)
+            self.brightness.set(state.image.brightness)
+            self.contrast.set(state.image.contrast)
+            self.saturation.set(state.image.saturation)
+            self.sharpness.set(state.image.sharpness)
+            self.flip.set(bool(state.misc.flip))
+            self.flicker.set(flicker_label(state.misc.power_freq))
+            self.mic_level.set(state.mic.level)
+            self.mic_mute.set(bool(state.mic.silent))
+            self.speaker_level.set(state.speaker.level)
+            self.disk_label.set(disk_text(state.disk))
+            self.record.set(bool(state.disk.enabled))
+            if self._record_button is not None:
+                if state.disk.present:
+                    self._record_button.state(["!disabled"])
+                else:
+                    self._record_button.state(["disabled"])
+        finally:
+            self._hold = False
+            self._scale_pending.clear()
+            if self._scale_job is not None:
+                self.root.after_cancel(self._scale_job)
+                self._scale_job = None
+
     def connect(self) -> None:
         self._stop_watch()
         self.watch.set(False)
@@ -176,7 +419,8 @@ class Viewer:
             return
         self.session = session
         self._remember()
-        self.status.set("Connected")
+        note = self._load_hardware()
+        self.status.set(note or "Connected")
 
     def change_password(self) -> None:
         if self.session is None:

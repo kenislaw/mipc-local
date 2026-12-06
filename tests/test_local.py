@@ -369,6 +369,163 @@ class ConfigTests(unittest.TestCase):
                 load_config(path)
 
 
+class HardwareTests(unittest.TestCase):
+    def test_empty_mode_is_auto_and_levels_round_trip(self):
+        from mipc_local.hardware import (
+            ImageSetup,
+            disk_set,
+            disk_text,
+            flicker_label,
+            flicker_value,
+            image_set,
+            night_mode,
+            parse_disk,
+            parse_image,
+            parse_mic,
+        )
+
+        image = parse_image(
+            {
+                "conf": {
+                    "mode": "",
+                    "brightness": 50,
+                    "contrast": 60,
+                    "color_saturation": 70,
+                    "sharpness": 6,
+                }
+            }
+        )
+        self.assertEqual(image.mode, "auto")
+        self.assertEqual(image.sharpness, 6)
+        sent = image_set(
+            "nid",
+            "abc",
+            ImageSetup("night", 51, 60, 70, 6),
+        )
+        self.assertEqual(sent["dconf_mode"], "night")
+        self.assertEqual(sent["dconf_brightness"], 51)
+        self.assertEqual(sent["dreset"], 0)
+        self.assertEqual(sent["dsess_sn"], "abc")
+        self.assertNotIn("format", sent.values())
+        with self.assertRaises(Exception):
+            night_mode("on")
+        self.assertEqual(flicker_label(1), "50 Hz")
+        self.assertEqual(flicker_value("60 Hz"), 0)
+        mic = parse_mic(
+            {
+                "conf": [
+                    {
+                        "entity": {
+                            "name": "asc3",
+                            "token": "asc3",
+                            "use_counts": 0,
+                        },
+                        "token": "dev3",
+                        "level": 66,
+                        "silent": 0,
+                    }
+                ]
+            }
+        )
+        self.assertEqual(mic.name, "asc3")
+        self.assertEqual(mic.level, 66)
+        disk = parse_disk(
+            {
+                "disks": [
+                    {
+                        "stat": "mount",
+                        "size": 60902,
+                        "available_size": 358,
+                        "conf": {"enable": 1},
+                    }
+                ]
+            }
+        )
+        self.assertTrue(disk.present)
+        self.assertEqual(
+            disk_text(disk), "SD card: 358 MB free of 59.5 GB"
+        )
+        record = disk_set("nid", "abc", False)
+        self.assertEqual(record["dtype"], "")
+        self.assertEqual(record["dconf_enable"], 0)
+        self.assertNotIn("format", record.values())
+        self.assertEqual(parse_disk({"disks": []}).present, False)
+
+    def test_session_keeps_the_microphone_identity(self):
+        from mipc_local.hardware import HardwareError, ImageSetup
+
+        class Client:
+            def __init__(self, host):
+                self.calls = []
+
+            def login(self, username, password):
+                return None
+
+            def nid(self):
+                return "nid"
+
+            def get_device_sn(self):
+                return "abc"
+
+            def run_rpc(self, name, data):
+                self.calls.append((name, dict(data)))
+                bodies = {
+                    "ccm_img_get": {
+                        "conf": {
+                            "mode": "auto",
+                            "brightness": 50,
+                            "contrast": 60,
+                            "color_saturation": 70,
+                            "sharpness": 6,
+                        }
+                    },
+                    "ccm_misc_get": {"info": {"flip": 0, "power_freq": 1}},
+                    "ccm_speaker_get": {"conf": {"level": 50}},
+                    "ccm_mic_get": {
+                        "conf": [
+                            {
+                                "entity": {
+                                    "name": "asc3",
+                                    "token": "asc3",
+                                    "use_counts": 0,
+                                },
+                                "token": "dev3",
+                                "level": 66,
+                                "silent": 0,
+                            }
+                        ]
+                    },
+                    "ccm_disk_get": {"disks": []},
+                }
+                body = dict(bodies.get(name, {}))
+                body["ret"] = {"code": "", "reason": "", "sub": ""}
+                return {"data": body}
+
+        idle = Session(
+            "192.168.1.9", "admin", "secret", client_factory=Client
+        )
+        with self.assertRaises(HardwareError):
+            idle.read_hardware()
+        session = Session(
+            "192.168.1.9", "admin", "secret", client_factory=Client
+        )
+        session.connect()
+        state = session.read_hardware()
+        self.assertEqual(state.image.mode, "auto")
+        self.assertEqual(state.misc.power_freq, 1)
+        self.assertFalse(state.disk.present)
+        session.set_image(ImageSetup("night", 50, 60, 70, 6))
+        name, data = session._client.calls[-1]
+        self.assertEqual(name, "ccm_img_set")
+        self.assertEqual(data["dconf_mode"], "night")
+        session.set_mic(60, True)
+        name, data = session._client.calls[-1]
+        self.assertEqual(name, "ccm_mic_set")
+        self.assertEqual(data["dconf_entity_name"], "asc3")
+        self.assertEqual(data["dconf_silent"], 1)
+        self.assertEqual(data["dconf_level"], 60)
+
+
 class WindowTests(unittest.TestCase):
     def test_window_connects_without_network(self):
         import tkinter as tk
@@ -405,7 +562,13 @@ class WindowTests(unittest.TestCase):
 
                 walk(view.root)
                 self.assertEqual(
-                    titles, ["Camera", "Picture", "Change password"]
+                    titles,
+                    [
+                        "Camera",
+                        "Picture",
+                        "Change password",
+                        "Hardware",
+                    ],
                 )
                 view.watch.set(True)
                 view._toggle_watch()
