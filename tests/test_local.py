@@ -203,7 +203,7 @@ class SessionTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
-    def test_password_group_matches_camera_width(self):
+    def test_password_group_is_half_the_camera_width(self):
         import tkinter as tk
 
         from mipc_local.app import Viewer
@@ -223,10 +223,10 @@ class LayoutTests(unittest.TestCase):
                     walk(child)
 
             walk(root)
-            self.assertEqual(frames["Camera"], frames["Change password"])
-            self.assertLess(
-                frames["Change password"], root.winfo_width() * 0.6
-            )
+            password = frames["Change password"]
+            camera = frames["Camera"]
+            self.assertAlmostEqual(password * 2, camera, delta=40)
+            self.assertLess(password, root.winfo_width() * 0.4)
         finally:
             root.destroy()
 
@@ -400,7 +400,11 @@ class PlayTests(unittest.TestCase):
             command[command.index("-segment_time") + 1], "1800"
         )
         self.assertEqual(command[-1], pattern)
+        self.assertEqual(command[command.index("-c") + 1], "copy")
+        self.assertIn("frag_keyframe", " ".join(command))
+        self.assertNotIn("libx264", command)
         spec = tee_spec(pattern, 1800)
+        self.assertIn("frag_keyframe", spec)
         self.assertIn(r"D\:/clips/", spec)
         self.assertIn("|[f=mpegts]pipe:1", spec)
         tee = tee_command("ffmpeg", url, pattern, 1800)
@@ -441,6 +445,42 @@ class PlayTests(unittest.TestCase):
 
 
 class WatchPaceTests(unittest.TestCase):
+    def test_five_second_rate_and_ping_text(self):
+        from mipc_local.app import (
+            Pace,
+            parse_ping,
+            ping_once,
+            watch_status,
+        )
+
+        self.assertEqual(parse_ping("time=4ms TTL=64"), 4)
+        self.assertEqual(parse_ping("time<1ms"), 0)
+        self.assertIsNone(parse_ping("timed out"))
+        seen: list[str] = []
+
+        def runner(host: str) -> str:
+            seen.append(host)
+            return "time=3ms"
+
+        self.assertEqual(ping_once("192.168.1.9", runner), 3)
+        self.assertEqual(seen, ["192.168.1.9"])
+        self.assertIsNone(ping_once("8.8.8.8", runner))
+        self.assertEqual(seen, ["192.168.1.9"])
+        pace = Pace()
+        live = 0.0
+        average = 0.0
+        start = 1000.0
+        for index in range(76):
+            live, average = pace.add(start + index / 15)
+        self.assertAlmostEqual(average, 15.0, delta=0.2)
+        self.assertAlmostEqual(live, 15.0, delta=0.2)
+        text = watch_status(14.2, 14.8, 3, True)
+        self.assertIn("14.2 fps", text)
+        self.assertIn("5s 14.8", text)
+        self.assertIn("ping 3 ms", text)
+        self.assertIn("copy paused", text)
+        self.assertEqual(watch_status(0, 0, None, False), "Watching")
+
     def test_good_frame_does_not_wait(self):
         from mipc_local.app import watch_wait
 
@@ -877,6 +917,13 @@ class WindowTests(unittest.TestCase):
                         "Change password",
                         "Hardware",
                     ],
+                )
+                bottom = view.root.grid_slaves(row=2, column=0)[0]
+                self.assertEqual(
+                    int(bottom.grid_columnconfigure(0)["weight"]), 1
+                )
+                self.assertEqual(
+                    int(bottom.grid_columnconfigure(1)["weight"]), 3
                 )
                 view.watch.set(True)
                 view._toggle_watch()
