@@ -234,8 +234,8 @@ class Viewer:
         self.root.rowconfigure(1, weight=1)
         controls = ttk.Frame(self.root, padding=(12, 12, 12, 0))
         controls.grid(row=0, column=0, sticky="ew")
-        controls.columnconfigure(0, weight=1, uniform="pane")
-        controls.columnconfigure(1, weight=1, uniform="pane")
+        controls.columnconfigure(0, weight=1, uniform="side")
+        controls.columnconfigure(1, weight=3, uniform="side")
         camera = ttk.LabelFrame(controls, text="Camera", padding=8)
         camera.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         camera.columnconfigure(1, weight=1)
@@ -262,6 +262,9 @@ class Viewer:
             variable=self.watch,
             command=self._toggle_watch,
         ).grid(row=0, column=2, sticky="ew", padx=(4, 0))
+        ttk.Button(picture, text="Footage", command=self._open_footage).grid(
+            row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0)
+        )
         pad = ttk.Frame(picture)
         pad.grid(row=1, column=0, columnspan=3, pady=(8, 0))
         self._move(pad, 0, 1, "Up", 0, 20)
@@ -279,8 +282,8 @@ class Viewer:
         self.stage.bind("<Configure>", self._on_stage)
         bottom = ttk.Frame(self.root, padding=(12, 0, 12, 0))
         bottom.grid(row=2, column=0, sticky="ew")
-        bottom.columnconfigure(0, weight=1)
-        bottom.columnconfigure(1, weight=3)
+        bottom.columnconfigure(0, weight=1, uniform="side")
+        bottom.columnconfigure(1, weight=3, uniform="side")
         secret = ttk.LabelFrame(bottom, text="Change password", padding=8)
         secret.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         secret.columnconfigure(1, weight=1)
@@ -300,6 +303,19 @@ class Viewer:
             self.root.geometry(f"{size[0]}x{size[1]}")
         self.root.bind("<Configure>", self._window_later)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
+
+    def _open_footage(self) -> None:
+        from mipc_local.review import FootageWindow
+
+        current = getattr(self, "_footage", None)
+        if current is not None:
+            try:
+                if current.window.winfo_exists():
+                    current.window.lift()
+                    return
+            except tk.TclError:
+                pass
+        self._footage = FootageWindow(self.root, self.session)
 
     def _field(
         self,
@@ -437,13 +453,8 @@ class Viewer:
         self._scale(
             right, 7, "Night sensitivity", self.motion_night, "motion"
         )
-        ttk.Label(
-            right,
-            text="Not on/off. Higher catches smaller motion.",
-            wraplength=260,
-        ).grid(row=8, column=0, columnspan=2, sticky="w")
         flags = ttk.Frame(right)
-        flags.grid(row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        flags.grid(row=8, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Checkbutton(
             flags,
             text="Track",
@@ -469,7 +480,7 @@ class Viewer:
                 "Alarm is the camera switch."
             ),
             wraplength=260,
-        ).grid(row=10, column=0, columnspan=2, sticky="w")
+        ).grid(row=9, column=0, columnspan=2, sticky="w")
 
     def _scale(
         self,
@@ -489,6 +500,18 @@ class Viewer:
             variable=variable,
             command=lambda _value, name=kind: self._scale_later(name),
         ).grid(row=row, column=1, sticky="ew", padx=(6, 0), pady=1)
+        percent = tk.StringVar(value=f"{int(variable.get())}%")
+
+        def refresh(*_args: object) -> None:
+            percent.set(f"{int(variable.get())}%")
+
+        variable.trace_add("write", refresh)
+        ttk.Label(form, textvariable=percent, width=5, anchor="e").grid(
+            row=row, column=2, sticky="e", padx=(6, 0)
+        )
+        ttk.Label(form, text="0-100").grid(
+            row=row, column=3, sticky="w", padx=(4, 0)
+        )
 
     def _scale_later(self, kind: str) -> None:
         if self._hold or self.session is None:
