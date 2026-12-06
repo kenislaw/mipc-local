@@ -71,21 +71,20 @@ class Viewer:
         )
         form.columnconfigure(1, weight=1)
 
-    def connect(self):
+    def connect(self) -> None:
         self._stop_watch()
         try:
             session = self.session_factory(
                 self.host.get(), self.username.get(), self.password.get()
             )
-            serial = session.connect()
+            session.connect()
         except Exception as exc:
             self.session = None
             self.status.set(_status_text(exc))
             return
         self.session = session
         self._remember()
-        shown = serial or "unknown"
-        self.status.set(f"Connected. Serial {shown}")
+        self.status.set("Connected")
 
     def snapshot(self):
         if self.session is None:
