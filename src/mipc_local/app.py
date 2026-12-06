@@ -246,7 +246,7 @@ class Viewer:
         self._jpeg = data
         self._present(image)
 
-    def _present(self, image: object) -> None:
+    def _present(self, image: "Image.Image") -> None:
         self._picture = image
         self._draw()
 
