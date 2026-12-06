@@ -809,6 +809,14 @@ class _Speaker:
         if not self._ok or self._winmm is None:
             return
         self._winmm.waveOutReset(self._handle)
+        self._reap()
+        for _data, header in self._busy:
+            self._winmm.waveOutUnprepareHeader(
+                self._handle,
+                ctypes.byref(header),
+                ctypes.sizeof(header),
+            )
+        self._busy.clear()
         self._winmm.waveOutClose(self._handle)
         self._ok = False
 
@@ -1421,6 +1429,7 @@ class FootageWindow:
         player = None
         natural = False
         incomplete = False
+        reader: threading.Thread | None = None
         audio = CardAudio(pipe, lambda: self._level, self._run)
         audio.start()
         with self._lock:
@@ -1449,19 +1458,28 @@ class FootageWindow:
             ).start()
             packets: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
 
+            def offer(item: bytes | None) -> None:
+                while generation == self._play_gen:
+                    try:
+                        packets.put(item, timeout=0.2)
+                        return
+                    except queue.Full:
+                        continue
+
             def prime() -> None:
                 assert player.stdout is not None
                 try:
-                    while True:
+                    while generation == self._play_gen:
                         chunk = player.stdout.read(65536)
                         if not chunk:
-                            packets.put(None)
-                            return
-                        packets.put(chunk)
+                            break
+                        offer(chunk)
                 except OSError:
-                    packets.put(None)
+                    pass
+                offer(None)
 
-            threading.Thread(target=prime, daemon=True).start()
+            reader = threading.Thread(target=prime, daemon=True)
+            reader.start()
             deadline = time.monotonic() + 4
             while "size" not in found and time.monotonic() < deadline:
                 if generation != self._play_gen or player.poll() is not None:
@@ -1518,8 +1536,15 @@ class FootageWindow:
             self._stop_audio()
             if player is not None:
                 stop_player(player)
-                if player.stdout is not None:
-                    drain(player.stdout)
+            if reader is not None:
+                reader.join(timeout=1)
+            alive = reader is not None and reader.is_alive()
+            if (
+                player is not None
+                and player.stdout is not None
+                and not alive
+            ):
+                drain(player.stdout)
             if incomplete and generation == self._play_gen:
                 self._fail_later("Playback stopped")
             elif natural and generation == self._play_gen:
