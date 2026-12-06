@@ -55,9 +55,7 @@ The checks use a fake camera. They do not join Wi-Fi and they do not contact the
 
 The window reaches a camera only at a private LAN address, and only with that
 camera's own username and password. The camera this project was started for is
-on a private network in `192.168.0.0/16`. The handshake succeeds. The factory
-password is rejected with `accounts.pass.invalid`, so Connect cannot open a
-session until the current device password is known or the camera is factory
-reset.
+on a private network in `192.168.0.0/16`. After the owner restored factory
+settings, Connect opens a session.
 
 How changes are reviewed is in `AGENTS.md`.
