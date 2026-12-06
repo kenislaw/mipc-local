@@ -1,0 +1,177 @@
+"""Decode the camera H.264 stream with ffmpeg when it is on PATH.
+
+CUDA device 0 is the first NVIDIA GPU. Audio stays out.
+One decoded picture becomes one output frame.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Callable
+from typing import BinaryIO
+from urllib.parse import urlparse
+
+from mipc_local.guard import LanOnlyError, assert_lan_host
+
+CUDA_DEVICE = "0"
+PROBE_TIMEOUT_S = 4
+MIN_EDGE = 16
+MAX_EDGE = 4096
+
+
+def find_ffmpeg(
+    which: Callable[[str], str | None] = shutil.which,
+) -> str | None:
+    return which("ffmpeg")
+
+
+def _host(url: str) -> None:
+    host = urlparse(url).hostname
+    if not host:
+        raise LanOnlyError("Stream URL has no host")
+    assert_lan_host(host)
+
+
+def decode_command(ffmpeg: str, url: str) -> list[str]:
+    _host(url)
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-analyzeduration",
+        "1000000",
+        "-probesize",
+        "32768",
+        "-hwaccel",
+        "cuda",
+        "-hwaccel_device",
+        CUDA_DEVICE,
+        "-c:v",
+        "h264_cuvid",
+        "-i",
+        url,
+        "-an",
+        "-fps_mode",
+        "passthrough",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        "-",
+    ]
+
+
+def probe_command(ffmpeg: str, url: str) -> list[str]:
+    _host(url)
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "info",
+        "-nostdin",
+        "-analyzeduration",
+        "1000000",
+        "-probesize",
+        "32768",
+        "-i",
+        url,
+        "-an",
+        "-frames:v",
+        "1",
+        "-f",
+        "null",
+        "-",
+    ]
+
+
+def parse_video_size(text: str) -> tuple[int, int] | None:
+    match = re.search(r"Video:.*?(\d{2,4})x(\d{2,4})", text)
+    if match is None:
+        return None
+    return parse_size(f"{match.group(1)},{match.group(2)}")
+
+
+def parse_size(text: str) -> tuple[int, int] | None:
+    lines = text.strip().splitlines()
+    if not lines:
+        return None
+    parts = lines[-1].strip().replace("x", ",", 1).split(",")
+    if len(parts) != 2:
+        return None
+    try:
+        width = int(parts[0])
+        height = int(parts[1])
+    except ValueError:
+        return None
+    if width < MIN_EDGE or height < MIN_EDGE:
+        return None
+    if width > MAX_EDGE or height > MAX_EDGE:
+        return None
+    return width, height
+
+
+def frame_bytes(width: int, height: int) -> int:
+    size = parse_size(f"{width},{height}")
+    if size is None:
+        raise ValueError("bad frame size")
+    return size[0] * size[1] * 3
+
+
+def _no_window() -> int:
+    if os.name != "nt":
+        return 0
+    return subprocess.CREATE_NO_WINDOW
+
+
+def probe_size(ffmpeg: str, url: str) -> tuple[int, int] | None:
+    command = probe_command(ffmpeg, url)
+    try:
+        done = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=PROBE_TIMEOUT_S,
+            check=False,
+            creationflags=_no_window(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = done.stderr.decode("utf-8", "replace")
+    return parse_video_size(text)
+
+
+def open_player(command: list[str]) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=_no_window(),
+    )
+
+
+def terminate_player(player: subprocess.Popen[bytes]) -> None:
+    if player.poll() is None:
+        player.terminate()
+
+
+def stop_player(player: subprocess.Popen[bytes]) -> None:
+    terminate_player(player)
+    try:
+        player.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        player.kill()
+
+
+def read_frame(stream: BinaryIO, size: int) -> bytes | None:
+    chunks: list[bytes] = []
+    left = size
+    while left:
+        part = stream.read(left)
+        if not part:
+            return None
+        chunks.append(part)
+        left -= len(part)
+    return b"".join(chunks)

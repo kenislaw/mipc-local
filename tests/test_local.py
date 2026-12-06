@@ -223,6 +223,69 @@ class LayoutTests(unittest.TestCase):
             root.destroy()
 
 
+class PlayTests(unittest.TestCase):
+    def test_decode_uses_first_gpu_and_keeps_each_frame(self):
+        from mipc_local.play import decode_command, frame_bytes, probe_command
+
+        url = "rtmp://192.168.1.9/live"
+        command = decode_command("ffmpeg", url)
+        self.assertEqual(command[command.index("-hwaccel_device") + 1], "0")
+        self.assertEqual(command[command.index("-c:v") + 1], "h264_cuvid")
+        self.assertEqual(command[command.index("-i") + 1], url)
+        self.assertIn("-an", command)
+        mode = command[command.index("-fps_mode") + 1]
+        self.assertEqual(mode, "passthrough")
+        self.assertEqual(command[command.index("-pix_fmt") + 1], "rgb24")
+        self.assertEqual(command[-3:], ["-f", "rawvideo", "-"])
+        self.assertEqual(frame_bytes(1280, 720), 1280 * 720 * 3)
+        probe = probe_command("ffmpeg", url)
+        self.assertEqual(probe[probe.index("-frames:v") + 1], "1")
+        self.assertIn("-an", probe)
+
+    def test_public_stream_never_reaches_the_command(self):
+        from mipc_local.play import decode_command, probe_command
+
+        for build in (decode_command, probe_command):
+            with self.assertRaises(LanOnlyError) as caught:
+                build("ffmpeg", "rtmp://8.8.8.8/live/secret")
+            self.assertNotIn("secret", str(caught.exception))
+            self.assertNotIn("rtmp://", str(caught.exception))
+
+    def test_parse_size_and_short_read(self):
+        from io import BytesIO
+
+        from mipc_local.play import parse_size, parse_video_size, read_frame
+
+        self.assertEqual(parse_size("1280,720\n"), (1280, 720))
+        self.assertEqual(parse_size("640x360"), (640, 360))
+        self.assertIsNone(parse_size(""))
+        self.assertIsNone(parse_size("10,10"))
+        self.assertIsNone(parse_size("nope"))
+        banner = (
+            "Stream #0:0: Video: h264 (Main), yuv420p, 1280x720, 15 fps\n"
+            "Stream #0:1: Audio: aac, 16000 Hz, mono\n"
+        )
+        self.assertEqual(parse_video_size(banner), (1280, 720))
+        self.assertIsNone(parse_video_size("no video"))
+        self.assertEqual(read_frame(BytesIO(b"abcdef"), 4), b"abcd")
+        self.assertIsNone(read_frame(BytesIO(b"ab"), 4))
+
+    def test_status_hides_stream_url(self):
+        from mipc_local.app import _status_text
+
+        exc = RuntimeError("fail rtmp://192.168.1.9/live/secret")
+        text = _status_text(exc)
+        self.assertNotIn("rtmp://", text)
+        self.assertNotIn("secret", text)
+        self.assertIn("[camera]", text)
+
+    def test_missing_ffmpeg_is_none(self):
+        from mipc_local.play import find_ffmpeg
+
+        self.assertIsNone(find_ffmpeg(which=lambda _name: None))
+        self.assertEqual(find_ffmpeg(which=lambda _name: "ffmpeg"), "ffmpeg")
+
+
 class WatchPaceTests(unittest.TestCase):
     def test_good_frame_does_not_wait(self):
         from mipc_local.app import watch_wait
