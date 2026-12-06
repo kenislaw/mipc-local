@@ -17,13 +17,39 @@ This repository is the local Windows viewer for one MIPC camera. Work that is pu
 - `Closes #N` when the pull request finishes the issue, or `Part of #N` when it does not.
 - One type label (`bug`, `documentation`, or `enhancement`) and `needs review`.
 
-## Review
+## Labels
 
-- A review is a comment. Do not approve, and do not request changes, unless the owner asks for that verdict on that pull request.
-- Do not merge. A person merges.
-- Do not push to `main`, and do not force-push.
-- A finding on a line in the pull request is fixed on that branch, or answered. A defect outside those lines is a new issue, not a demand to expand the pull request.
-- After a review finding above a nit is fixed, push the new commit and put `needs review` back. Do not mark the pull request merge ready from your own review.
+Copied from the preservation Forgejo rules (`tools/forgejo/README.md`, "Labels"). This repository uses `bug`, `documentation`, `enhancement`, `needs review`, `needs work`, `needs testing`, and `merge ready`. Do not invent another label. `merge ready` and `needs review` are never on together. Never put `needs review` or `merge ready` on an issue.
+
+Findings are `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, or `NIT`. `MEDIUM` and above block. `LOW` and `NIT` do not.
+
+| Event | Labels after it |
+|:--|:--|
+| The author opens the pull request | a type, and `needs review`, `needs testing`, or both |
+| A review finds something above `LOW`, or `needs work` stays | add `needs work`, remove `merge ready` and `needs review` |
+| A review finds only `LOW` or `NIT`, and nothing holds it back | add `merge ready`, remove `needs review` |
+| A review leaves `needs testing` or another reviewer's `needs work` | remove `merge ready` and `needs review`; that label stays until a review settles it |
+| The author pushes after a review | add `needs review`, which removes `merge ready`. A merge of `main` alone, on a pull request that is already `merge ready`, whose own work is unchanged, keeps the labels |
+| The author answers a review that left `needs work`: fixes are pushed, then one reply names every finding | add `needs review` and remove `needs work` together |
+| Tests pass, the head is still the commit the latest review read, and that review left nothing above `LOW` and no `needs work` | remove `needs testing` and set `merge ready`, not `needs review`. A later push or a failed test puts `needs review` back |
+
+A pull request whose base is not `main` does not keep `merge ready`.
+
+Reviews are comments. The verdict is in the summary: "nothing blocking" or "changes needed". Do not approve, and do not request changes, unless the owner asks for that verdict on that pull request. Do not push to `main`, and do not force-push. A finding on a changed line is fixed on that branch, or answered. A defect outside those lines is a new issue.
+
+On 2026-12-06 the owner changed two Forgejo defaults for this repository. A review of the current head with no findings above `LOW` removes `needs review` and adds `merge ready`, including when the reviewer is the author. After the correctness check below passes, merge.
+
+## Correctness check
+
+Run this on the commit the latest review read, before the merge:
+
+1. That review found nothing above `LOW`, and `needs work` is off.
+2. The base is `main`, and the pull request is mergeable.
+3. `git diff --check` is clean, and the diff contains no conflict markers.
+4. `python -m unittest discover -s tests` passes.
+5. No commit was pushed after that review. A new head needs its own review first.
+
+If any step fails, leave `needs review` on and do not merge.
 
 ## Code
 
