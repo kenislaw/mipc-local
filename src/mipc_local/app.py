@@ -71,7 +71,7 @@ class Viewer:
         )
         form.columnconfigure(1, weight=1)
 
-    def connect(self):
+    def connect(self) -> None:
         self._stop_watch()
         try:
             session = self.session_factory(
