@@ -480,6 +480,8 @@ class WatchPaceTests(unittest.TestCase):
         self.assertIn("ping 3 ms", text)
         self.assertIn("copy paused", text)
         self.assertEqual(watch_status(0, 0, None, False), "Watching")
+        missed = watch_status(14.0, 14.0, None, False, True)
+        self.assertIn("ping --", missed)
 
     def test_good_frame_does_not_wait(self):
         from mipc_local.app import watch_wait

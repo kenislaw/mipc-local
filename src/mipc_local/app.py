@@ -142,12 +142,15 @@ def watch_status(
     average: float,
     ping_ms: int | None,
     copy_paused: bool,
+    ping_known: bool = False,
 ) -> str:
     if live <= 0 and average <= 0:
         text = "Watching"
     else:
         text = f"Watching {live:.1f} fps, 5s {average:.1f}"
-    if ping_ms is not None:
+    if ping_known and ping_ms is None:
+        text += ", ping --"
+    elif ping_ms is not None:
         text += f", ping {ping_ms} ms"
     if copy_paused:
         text += ", copy paused"
@@ -168,6 +171,7 @@ class Viewer:
         self._camera = threading.Lock()
         self._pace = Pace()
         self._ping_ms: int | None = None
+        self._ping_known = False
         self._ping_gen = 0
         self._player = None
         self._latest = None
@@ -651,6 +655,7 @@ class Viewer:
     def connect(self) -> None:
         self._ping_gen += 1
         self._ping_ms = None
+        self._ping_known = False
         self._stop_watch()
         self._stop_copy()
         self.watch.set(False)
@@ -846,8 +851,7 @@ class Viewer:
             if gen != self._ping_gen:
                 return
             self._ping_ms = ms
-            if gen != self._ping_gen:
-                return
+            self._ping_known = True
             time.sleep(2)
 
     def _toggle_watch(self) -> None:
@@ -1122,7 +1126,9 @@ class Viewer:
             return
         paused = bool(self.copy_pc.get() and not self._copy_live)
         self.status.set(
-            watch_status(live, average, self._ping_ms, paused)
+            watch_status(
+                live, average, self._ping_ms, paused, self._ping_known
+            )
         )
         with self._frame_lock:
             pending = self._latest is not None
@@ -1153,7 +1159,9 @@ class Viewer:
         live, average = self._pace.add(time.perf_counter())
         paused = bool(self.copy_pc.get() and not self._copy_live)
         self.status.set(
-            watch_status(live, average, self._ping_ms, paused)
+            watch_status(
+                live, average, self._ping_ms, paused, self._ping_known
+            )
         )
 
     def _stop_watch(self) -> None:
