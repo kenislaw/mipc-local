@@ -23,7 +23,9 @@ SEGMENT_FLAGS = "movflags=+frag_keyframe+empty_moov+default_base_moof"
 
 def segment_seconds(minutes: int) -> int:
     if isinstance(minutes, bool) or minutes not in SEGMENT_MINUTES:
-        raise ValueError("File length must be 5, 15, 30, or 60 minutes")
+        raise ValueError(
+            "File length must be 5, 15, 30, 45, or 60 minutes"
+        )
     return minutes * 60
 
 

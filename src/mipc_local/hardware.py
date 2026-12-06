@@ -217,6 +217,21 @@ def disk_set(nid: str, serial: str, enabled: bool) -> dict[str, object]:
     }
 
 
+def disk_action(
+    nid: str, serial: str, action: str, enabled: bool
+) -> dict[str, object]:
+    # The page sends these four types. Record on/off stays disk_set.
+    if action not in ("format", "repair", "mount", "umount"):
+        raise HardwareError("Unknown SD action")
+    return {
+        **sess(nid, serial),
+        "dtoken": "sd",
+        "dtype": action,
+        "dconf": 1,
+        "dconf_enable": 1 if enabled else 0,
+    }
+
+
 def _io_mode(value: str) -> str:
     if value not in IO_MODES:
         raise HardwareError("Camera did not return an input mode")

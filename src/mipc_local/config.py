@@ -1,6 +1,7 @@
 """Remember the camera IP, username, window, and copy choice.
 
-Never the password.
+Never the password. Slider values, the copy folder, and the picture
+size are kept only when they are valid.
 """
 
 import json
@@ -10,8 +11,29 @@ from pathlib import Path
 MIN_WINDOW_W = 880
 MIN_WINDOW_H = 640
 MAX_WINDOW = 8192
-SEGMENT_MINUTES = (5, 15, 30, 60)
+SEGMENT_MINUTES = (5, 15, 30, 45, 60)
 DEFAULT_SEGMENT = 30
+PICTURE_SIZES = ("main", "small")
+SLIDER_KEYS = (
+    "brightness",
+    "contrast",
+    "color",
+    "sharpness",
+    "microphone",
+    "speaker",
+    "day_sensitivity",
+    "night_sensitivity",
+)
+DEFAULT_SLIDERS = {
+    "brightness": 50,
+    "contrast": 60,
+    "color": 55,
+    "sharpness": 40,
+    "microphone": 60,
+    "speaker": 0,
+    "day_sensitivity": 90,
+    "night_sensitivity": 90,
+}
 
 
 def config_path() -> Path:
@@ -59,6 +81,41 @@ def segment_choice(data: dict) -> int:
     return int(value)
 
 
+def default_sliders() -> dict[str, int]:
+    return dict(DEFAULT_SLIDERS)
+
+
+def slider_values(data: dict) -> dict[str, int] | None:
+    raw = data.get("sliders")
+    if not isinstance(raw, dict):
+        return None
+    found: dict[str, int] = {}
+    for key in SLIDER_KEYS:
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        if value < 0 or value > 100:
+            return None
+        found[key] = value
+    return found
+
+
+def footage_choice(data: dict) -> str | None:
+    value = data.get("footage_dir")
+    if not isinstance(value, str) or not value or "://" in value:
+        return None
+    if not Path(value).is_absolute():
+        return None
+    return str(Path(value))
+
+
+def picture_choice(data: dict) -> str | None:
+    value = data.get("picture_size")
+    if value not in PICTURE_SIZES:
+        return None
+    return str(value)
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -74,6 +131,15 @@ def load_config(path) -> dict:
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
+    sliders = slider_values(data)
+    if sliders is not None:
+        loaded["sliders"] = sliders
+    folder = footage_choice(data)
+    if folder is not None:
+        loaded["footage_dir"] = folder
+    size_name = picture_choice(data)
+    if size_name is not None:
+        loaded["picture_size"] = size_name
     return loaded
 
 
@@ -85,6 +151,9 @@ def save_config(
     height=None,
     segment=None,
     copy=None,
+    sliders: dict[str, int] | None = None,
+    footage_dir: str | None = None,
+    picture_size: str | None = None,
 ) -> None:
     file = Path(path)
     previous = _read(file)
@@ -108,6 +177,24 @@ def save_config(
             payload["copy_to_pc"] = previous["copy_to_pc"]
     elif isinstance(copy, bool):
         payload["copy_to_pc"] = copy
+    if sliders is None:
+        kept = slider_values(previous)
+    else:
+        kept = slider_values({"sliders": sliders})
+    if kept is not None:
+        payload["sliders"] = kept
+    if footage_dir is None:
+        folder = footage_choice(previous)
+    else:
+        folder = footage_choice({"footage_dir": footage_dir})
+    if folder is not None:
+        payload["footage_dir"] = folder
+    if picture_size is None:
+        chosen = picture_choice(previous)
+    else:
+        chosen = picture_choice({"picture_size": picture_size})
+    if chosen is not None:
+        payload["picture_size"] = chosen
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(
         json.dumps(payload, indent=2) + "\n", encoding="utf-8"

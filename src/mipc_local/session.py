@@ -14,6 +14,7 @@ from mipc_local.hardware import (
     MotionSetup,
     ack_error,
     alarm_set,
+    disk_action,
     disk_set,
     image_get,
     image_set,
@@ -102,10 +103,12 @@ class Session:
             raise SnapshotError("Connect first")
         return _jpeg(self._client.get_image())
 
-    def stream_url(self):
+    def stream_url(self, token: str = "p0"):
         if self._client is None:
             raise StreamError("Connect first")
-        url = self._client.get_rtmp_stream()
+        if token not in ("p0", "p1"):
+            raise StreamError("Picture size must be main or smaller")
+        url = self._client.get_rtmp_stream(token)
         if not isinstance(url, str) or not url:
             raise StreamError("Camera did not return a stream URL")
         host = urlparse(url).hostname
@@ -284,6 +287,19 @@ class Session:
             client,
             "ccm_record_task_set",
             record_task_set(nid, serial, enabled),
+        )
+
+    def set_disk(self, action: str, enabled: bool) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_disk_ctl",
+            disk_action(
+                client.nid(),
+                client.get_device_sn(),
+                action,
+                enabled,
+            ),
         )
 
     def record_spans(
