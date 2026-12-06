@@ -7,7 +7,12 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from mipc_local.config import config_path, load_config, save_config
+from mipc_local.config import (
+    config_path,
+    load_config,
+    save_config,
+    window_size,
+)
 from mipc_local.hardware import (
     ImageSetup,
     MiscSetup,
@@ -89,6 +94,8 @@ class Viewer:
         self._scale_job = None
         self._scale_pending: set[str] = set()
         self._record_button = None
+        self._window_job = None
+        self._restored = window_size(stored)
         self.status = tk.StringVar(value="Enter the camera LAN address")
         self._build()
 
@@ -156,7 +163,13 @@ class Viewer:
         ttk.Label(
             self.root, textvariable=self.status, padding=(12, 8)
         ).grid(row=3, column=0, sticky="ew")
-        self.root.geometry(DEFAULT_WINDOW)
+        size = self._restored
+        if size is None:
+            self.root.geometry(DEFAULT_WINDOW)
+        else:
+            self.root.geometry(f"{size[0]}x{size[1]}")
+        self.root.bind("<Configure>", self._window_later)
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
 
     def _field(
         self,
@@ -531,9 +544,46 @@ class Viewer:
 
     def _remember(self):
         try:
-            save_config(self.config_file, self.host.get().strip(), self.username.get().strip())
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+            )
         except OSError as exc:
             self.status.set(_status_text(exc))
+
+    def _window_later(self, event: tk.Event) -> None:
+        if event.widget is not self.root:
+            return
+        if self._window_job is not None:
+            self.root.after_cancel(self._window_job)
+        self._window_job = self.root.after(800, self._store_window)
+
+    def _store_window(self) -> None:
+        self._window_job = None
+        size = window_size(
+            {
+                "window_width": self.root.winfo_width(),
+                "window_height": self.root.winfo_height(),
+            }
+        )
+        if size is None:
+            return
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                width=size[0],
+                height=size[1],
+            )
+        except (OSError, ValueError):
+            return
+
+    def _close(self) -> None:
+        self._stop_watch()
+        self._store_window()
+        self.root.destroy()
 
     def _toggle_watch(self) -> None:
         if self.watch.get():

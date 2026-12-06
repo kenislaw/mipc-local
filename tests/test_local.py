@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from mipc_local.config import load_config, save_config
+from mipc_local.config import load_config, save_config, window_size
 from mipc_local.guard import LanOnlyError, assert_lan_host
 from mipc_local.session import (
     REQUEST_TIMEOUT,
@@ -210,7 +210,8 @@ class LayoutTests(unittest.TestCase):
         root = tk.Tk()
         root.geometry("1000x700")
         try:
-            Viewer(root)
+            with tempfile.TemporaryDirectory() as folder:
+                Viewer(root, config_file=Path(folder) / "config.json")
             root.update()
             frames = {}
 
@@ -236,7 +237,8 @@ class LayoutTests(unittest.TestCase):
         jpeg = tiny_jpeg_at(1280, 720)
         root = tk.Tk()
         try:
-            view = Viewer(root)
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "config.json")
             root.update()
             self.assertTrue(root.geometry().startswith("1000x700"))
             opened = (root.winfo_width(), root.winfo_height())
@@ -263,6 +265,34 @@ class LayoutTests(unittest.TestCase):
             self.assertLessEqual(
                 view._photo.width(), view.stage.winfo_width()
             )
+        finally:
+            root.destroy()
+
+    def test_restores_the_saved_window(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        root = tk.Tk()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "config.json"
+                save_config(
+                    path, "192.168.1.20", "admin", width=1100, height=760
+                )
+                Viewer(root, config_file=path)
+                root.update()
+                self.assertTrue(root.geometry().startswith("1100x760"))
+                save_config(
+                    path, "192.168.1.20", "admin", width=100, height=100
+                )
+                fresh = tk.Tk()
+                try:
+                    Viewer(fresh, config_file=path)
+                    fresh.update()
+                    self.assertTrue(fresh.geometry().startswith("1000x700"))
+                finally:
+                    fresh.destroy()
         finally:
             root.destroy()
 
@@ -364,7 +394,35 @@ class ConfigTests(unittest.TestCase):
             raw = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(set(raw), {"host", "username"})
             self.assertEqual(load_config(path), {"host": "192.168.1.20", "username": "admin"})
-            path.write_text('{"host":"10.0.0.1","password":"no"}\n', encoding="utf-8")
+            path.write_text(
+                '{"host":"10.0.0.1","password":"no"}\n', encoding="utf-8"
+            )
+            with self.assertRaises(ValueError):
+                load_config(path)
+
+    def test_window_size_is_kept_and_password_still_blocks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            save_config(path, "192.168.1.20", "admin", width=1100, height=720)
+            loaded = load_config(path)
+            self.assertEqual(loaded["window_width"], 1100)
+            self.assertEqual(loaded["window_height"], 720)
+            self.assertNotIn("password", loaded)
+            save_config(path, "10.0.0.5", "admin")
+            kept = load_config(path)
+            self.assertEqual(kept["host"], "10.0.0.5")
+            self.assertEqual(kept["window_width"], 1100)
+            self.assertIsNone(
+                window_size({"window_width": 100, "window_height": 100})
+            )
+            self.assertIsNone(
+                window_size({"window_width": True, "window_height": 800})
+            )
+            path.write_text(
+                '{"host":"10.0.0.1","window_width":1100,'
+                '"window_height":720,"password":"no"}\n',
+                encoding="utf-8",
+            )
             with self.assertRaises(ValueError):
                 load_config(path)
 
