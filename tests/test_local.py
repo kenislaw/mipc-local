@@ -242,6 +242,18 @@ class WindowTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as folder:
                 view = Viewer(root, session_factory=Fake, config_file=Path(folder) / "config.json")
+                titles = []
+
+                def walk(widget):
+                    if widget.winfo_class() == "TLabelframe":
+                        titles.append(widget.cget("text"))
+                    for child in widget.winfo_children():
+                        walk(child)
+
+                walk(view.root)
+                self.assertEqual(
+                    titles, ["Camera", "Picture", "Change password"]
+                )
                 view.watch.set(True)
                 view._toggle_watch()
                 self.assertFalse(view.watch.get())
