@@ -30,8 +30,10 @@ from mipc_local.session import Session
 # A failed frame waits this long, then Watch tries again.
 # A good frame does not wait. The camera, not this gap, sets the pace.
 WATCH_RETRY_S = 0.4
-# One missed open must not stay on snapshots. Those run near 2 fps.
-STREAM_RETRY_S = 0.5
+# The camera keeps a stream after the reader exits. A new open at 12
+# seconds was refused. Fifteen quiet seconds worked. A refused open
+# can extend the wait, so Watch does not open again during this gap.
+STREAM_HOLD_S = 15
 DEFAULT_WINDOW = "1000x700"
 STAGE_W = 960
 STAGE_H = 540
@@ -50,12 +52,11 @@ def watch_wait(failed: bool) -> float:
     return 0.0
 
 
-def stream_orders(copying: bool) -> tuple[bool, ...]:
-    # True writes files from that same open. A miss uses the direct
-    # decoder. Snapshots are not an order.
-    if copying:
-        return (True, False)
-    return (False,)
+def use_copy(asked: bool, copy_failed: bool) -> bool:
+    # A failed file split must not open another reader in the same breath.
+    if copy_failed:
+        return False
+    return asked
 
 
 class Viewer:
@@ -112,6 +113,7 @@ class Viewer:
         self._copy_player = None
         self._decode = None
         self._copy_live = False
+        self._stream_free_at = 0.0
         self._hold = False
         self._scale_job = None
         self._scale_pending: set[str] = set()
@@ -670,17 +672,36 @@ class Viewer:
         from mipc_local.play import find_ffmpeg
 
         if find_ffmpeg() is None:
-            self.root.after(0, self._missing_ffmpeg)
-            self._jpeg_loop(gen)
+            self._jpeg_loop(gen, "ffmpeg is not on PATH")
             return
+        copy_failed = False
         while gen == self._watch_gen and not self._watch_stop.is_set():
-            if self._stream_loop(gen):
+            if self._wait_for_stream(gen):
                 return
             if gen != self._watch_gen or self._watch_stop.is_set():
                 return
-            self._one_snapshot(gen)
-            if self._watch_stop.wait(STREAM_RETRY_S):
+            asked = bool(self.copy_pc.get())
+            copying = use_copy(asked, copy_failed)
+            if self._stream_loop(gen, copying):
                 return
+            copy_failed = copying
+            self._hold_stream()
+            self._one_snapshot(gen)
+
+    def _hold_stream(self) -> None:
+        self._stream_free_at = time.monotonic() + STREAM_HOLD_S
+
+    def _wait_for_stream(self, gen: int) -> bool:
+        while time.monotonic() < self._stream_free_at:
+            if gen != self._watch_gen or self._watch_stop.is_set():
+                return True
+            self._one_snapshot(gen)
+            remain = self._stream_free_at - time.monotonic()
+            if remain <= 0:
+                break
+            if self._watch_stop.wait(min(1.0, remain)):
+                return True
+        return gen != self._watch_gen or self._watch_stop.is_set()
 
     def _one_snapshot(self, gen: int) -> None:
         try:
@@ -701,7 +722,7 @@ class Viewer:
         self._show(data)
         self.status.set("Reconnecting stream")
 
-    def _jpeg_loop(self, gen: int) -> None:
+    def _jpeg_loop(self, gen: int, note: str | None = None) -> None:
         while gen == self._watch_gen:
             failed = False
             try:
@@ -716,12 +737,15 @@ class Viewer:
                 )
             else:
                 self.root.after(
-                    0, lambda d=data, g=gen: self._watch_frame(d, g)
+                    0,
+                    lambda d=data, g=gen, n=note: self._watch_frame(
+                        d, g, n
+                    ),
                 )
             if self._watch_stop.wait(watch_wait(failed)):
                 return
 
-    def _stream_loop(self, gen: int) -> bool:
+    def _stream_loop(self, gen: int, copying: bool) -> bool:
         from mipc_local.play import find_ffmpeg
 
         ffmpeg = find_ffmpeg()
@@ -736,13 +760,7 @@ class Viewer:
                 url = self.session.stream_url()
         except Exception:
             return False
-        asked = bool(self.copy_pc.get())
-        for copying in stream_orders(asked):
-            if gen != self._watch_gen or self._watch_stop.is_set():
-                return True
-            if self._decode_stream(gen, ffmpeg, url, copying):
-                return True
-        return False
+        return self._decode_stream(gen, ffmpeg, url, copying)
 
     def _decode_stream(
         self,
@@ -924,10 +942,16 @@ class Viewer:
             return
         self.status.set(_status_text(exc))
 
-    def _watch_frame(self, data: bytes, gen: int) -> None:
+    def _watch_frame(
+        self, data: bytes, gen: int, note: str | None = None
+    ) -> None:
         if gen != self._watch_gen:
             return
         self._show(data)
+        if note:
+            self.status.set(note)
+            self._frame_at = time.perf_counter()
+            return
         now = time.perf_counter()
         if self._frame_at:
             gap = max(now - self._frame_at, 0.001)
@@ -950,6 +974,8 @@ class Viewer:
             terminate_player(decode)
         if player is not None:
             terminate_player(player)
+        if decode is not None or player is not None:
+            self._hold_stream()
 
 
     def _minutes(self) -> int:
@@ -1017,6 +1043,7 @@ class Viewer:
         self._copy_thread = None
         if player is not None:
             terminate_player(player)
+            self._hold_stream()
 
     def _copy_loop(self, gen: int) -> None:
         from mipc_local.archive import (
