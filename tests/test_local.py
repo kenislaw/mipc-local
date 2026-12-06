@@ -195,6 +195,34 @@ class SessionTests(unittest.TestCase):
         )
 
 
+class LayoutTests(unittest.TestCase):
+    def test_password_group_matches_camera_width(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        root = tk.Tk()
+        root.geometry("1000x700")
+        try:
+            Viewer(root)
+            root.update()
+            frames = {}
+
+            def walk(widget):
+                if widget.winfo_class() == "TLabelframe":
+                    frames[widget.cget("text")] = widget.winfo_width()
+                for child in widget.winfo_children():
+                    walk(child)
+
+            walk(root)
+            self.assertEqual(frames["Camera"], frames["Change password"])
+            self.assertLess(
+                frames["Change password"], root.winfo_width() * 0.6
+            )
+        finally:
+            root.destroy()
+
+
 class WatchPaceTests(unittest.TestCase):
     def test_good_frame_does_not_wait(self):
         from mipc_local.app import watch_wait
