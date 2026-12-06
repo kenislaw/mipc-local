@@ -345,13 +345,15 @@ class Viewer:
 
     def _stream_loop(self, gen: int) -> bool:
         from mipc_local.play import (
+            START_TIMEOUT_S,
             decode_command,
             find_ffmpeg,
             frame_bytes,
+            next_frame,
             open_player,
-            probe_size,
-            read_frame,
             stop_player,
+            terminate_player,
+            watch_stderr,
         )
 
         ffmpeg = find_ffmpeg()
@@ -367,31 +369,47 @@ class Viewer:
         except Exception:
             return False
         try:
-            size = probe_size(ffmpeg, url)
-        except (OSError, ValueError):
-            return False
-        if size is None:
-            return False
-        if gen != self._watch_gen or self._watch_stop.is_set():
-            return True
-        width, height = size
-        try:
             player = open_player(decode_command(ffmpeg, url))
         except (OSError, ValueError):
             return False
-        if player.stdout is None:
+        if player.stdout is None or player.stderr is None:
             stop_player(player)
             return False
-        needed = frame_bytes(width, height)
-        decoded = 0
-        window = time.perf_counter()
-        rate = 0.0
+        found: dict[str, tuple[int, int]] = {}
+        threading.Thread(
+            target=watch_stderr,
+            args=(player.stderr, found),
+            name="mipc-stream",
+            daemon=True,
+        ).start()
+
+        def give_up() -> None:
+            if "size" not in found:
+                terminate_player(player)
+
+        timer = threading.Timer(START_TIMEOUT_S, give_up)
+        timer.daemon = True
+        timer.start()
+        pending = bytearray()
         try:
             self._player = player
+            while "size" not in found:
+                if gen != self._watch_gen or self._watch_stop.is_set():
+                    return True
+                chunk = player.stdout.read(65536)
+                if not chunk:
+                    return False
+                pending.extend(chunk)
+            timer.cancel()
             if gen != self._watch_gen or self._watch_stop.is_set():
                 return True
+            width, height = found["size"]
+            needed = frame_bytes(width, height)
+            decoded = 0
+            window = time.perf_counter()
+            rate = 0.0
             while gen == self._watch_gen and not self._watch_stop.is_set():
-                payload = read_frame(player.stdout, needed)
+                payload = next_frame(pending, player.stdout, needed)
                 if payload is None:
                     return False
                 decoded += 1
@@ -405,6 +423,7 @@ class Viewer:
                 self._offer_frame(payload, width, height, gen, rate)
             return True
         finally:
+            timer.cancel()
             if self._player is player:
                 self._player = None
             stop_player(player)

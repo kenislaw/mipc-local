@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from mipc_local.guard import LanOnlyError, assert_lan_host
 
 CUDA_DEVICE = "0"
-PROBE_TIMEOUT_S = 4
+START_TIMEOUT_S = 4
 MIN_EDGE = 16
 MAX_EDGE = 4096
 
@@ -39,7 +39,7 @@ def decode_command(ffmpeg: str, url: str) -> list[str]:
         ffmpeg,
         "-hide_banner",
         "-loglevel",
-        "error",
+        "info",
         "-nostdin",
         "-analyzeduration",
         "1000000",
@@ -60,29 +60,6 @@ def decode_command(ffmpeg: str, url: str) -> list[str]:
         "rgb24",
         "-f",
         "rawvideo",
-        "-",
-    ]
-
-
-def probe_command(ffmpeg: str, url: str) -> list[str]:
-    _host(url)
-    return [
-        ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "info",
-        "-nostdin",
-        "-analyzeduration",
-        "1000000",
-        "-probesize",
-        "32768",
-        "-i",
-        url,
-        "-an",
-        "-frames:v",
-        "1",
-        "-f",
-        "null",
         "-",
     ]
 
@@ -126,20 +103,29 @@ def _no_window() -> int:
     return subprocess.CREATE_NO_WINDOW
 
 
-def probe_size(ffmpeg: str, url: str) -> tuple[int, int] | None:
-    command = probe_command(ffmpeg, url)
-    try:
-        done = subprocess.run(
-            command,
-            capture_output=True,
-            timeout=PROBE_TIMEOUT_S,
-            check=False,
-            creationflags=_no_window(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    text = done.stderr.decode("utf-8", "replace")
-    return parse_video_size(text)
+def watch_stderr(
+    stream: BinaryIO, found: dict[str, tuple[int, int]]
+) -> None:
+    """Read until the process closes stderr. Keep only the picture size."""
+    for raw in iter(stream.readline, b""):
+        if "size" in found:
+            continue
+        size = parse_video_size(raw.decode("utf-8", "replace"))
+        if size is not None:
+            found["size"] = size
+
+
+def next_frame(
+    pending: bytearray, stream: BinaryIO, size: int
+) -> bytes | None:
+    while len(pending) < size:
+        chunk = stream.read(size - len(pending))
+        if not chunk:
+            return None
+        pending.extend(chunk)
+    payload = bytes(pending[:size])
+    del pending[:size]
+    return payload
 
 
 def open_player(command: list[str]) -> subprocess.Popen[bytes]:
@@ -147,7 +133,7 @@ def open_player(command: list[str]) -> subprocess.Popen[bytes]:
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         creationflags=_no_window(),
     )
 

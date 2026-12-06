@@ -269,7 +269,7 @@ class LayoutTests(unittest.TestCase):
 
 class PlayTests(unittest.TestCase):
     def test_decode_uses_first_gpu_and_keeps_each_frame(self):
-        from mipc_local.play import decode_command, frame_bytes, probe_command
+        from mipc_local.play import decode_command, frame_bytes
 
         url = "rtmp://192.168.1.9/live"
         command = decode_command("ffmpeg", url)
@@ -282,23 +282,26 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(command[command.index("-pix_fmt") + 1], "rgb24")
         self.assertEqual(command[-3:], ["-f", "rawvideo", "-"])
         self.assertEqual(frame_bytes(1280, 720), 1280 * 720 * 3)
-        probe = probe_command("ffmpeg", url)
-        self.assertEqual(probe[probe.index("-frames:v") + 1], "1")
-        self.assertIn("-an", probe)
+        self.assertEqual(command[command.index("-loglevel") + 1], "info")
 
     def test_public_stream_never_reaches_the_command(self):
-        from mipc_local.play import decode_command, probe_command
+        from mipc_local.play import decode_command
 
-        for build in (decode_command, probe_command):
-            with self.assertRaises(LanOnlyError) as caught:
-                build("ffmpeg", "rtmp://8.8.8.8/live/secret")
-            self.assertNotIn("secret", str(caught.exception))
-            self.assertNotIn("rtmp://", str(caught.exception))
+        with self.assertRaises(LanOnlyError) as caught:
+            decode_command("ffmpeg", "rtmp://8.8.8.8/live/secret")
+        self.assertNotIn("secret", str(caught.exception))
+        self.assertNotIn("rtmp://", str(caught.exception))
 
     def test_parse_size_and_short_read(self):
         from io import BytesIO
 
-        from mipc_local.play import parse_size, parse_video_size, read_frame
+        from mipc_local.play import (
+            next_frame,
+            parse_size,
+            parse_video_size,
+            read_frame,
+            watch_stderr,
+        )
 
         self.assertEqual(parse_size("1280,720\n"), (1280, 720))
         self.assertEqual(parse_size("640x360"), (640, 360))
@@ -311,6 +314,21 @@ class PlayTests(unittest.TestCase):
         )
         self.assertEqual(parse_video_size(banner), (1280, 720))
         self.assertIsNone(parse_video_size("no video"))
+        found: dict[str, tuple[int, int]] = {}
+        extra = b"rtmp://192.168.1.9/live/secret\n"
+        log = BytesIO(banner.encode("ascii") + extra)
+        watch_stderr(log, found)
+        self.assertEqual(found["size"], (1280, 720))
+        self.assertNotIn("secret", str(found))
+        stream = BytesIO(b"cdef")
+        pending = bytearray(b"ab")
+        self.assertEqual(next_frame(pending, stream, 4), b"abcd")
+        self.assertEqual(bytes(pending), b"")
+        self.assertEqual(stream.read(), b"ef")
+        held = bytearray(b"abcdef")
+        self.assertEqual(next_frame(held, BytesIO(b""), 4), b"abcd")
+        self.assertEqual(bytes(held), b"ef")
+        self.assertIsNone(next_frame(bytearray(b"ab"), BytesIO(b""), 4))
         self.assertEqual(read_frame(BytesIO(b"abcdef"), 4), b"abcd")
         self.assertIsNone(read_frame(BytesIO(b"ab"), 4))
 
