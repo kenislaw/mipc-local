@@ -17,6 +17,10 @@ class StreamError(ValueError):
     pass
 
 
+class PasswordError(ValueError):
+    pass
+
+
 def _limit_timeout(client, seconds):
     session = getattr(client, "_r", None)
     request = getattr(session, "request", None)
@@ -87,3 +91,65 @@ class Session:
         if self._client is None:
             raise SnapshotError("Connect first")
         self._client.control_ptz(tilt_x, tilt_y)
+
+    def set_password(self, old_password: str, new_password: str) -> None:
+        if self._client is None:
+            raise PasswordError("Connect first")
+        if not old_password or not new_password:
+            raise PasswordError(
+                "Enter the current password and a new password"
+            )
+        if len(new_password) < 6 or len(new_password) > 32:
+            raise PasswordError("New password must be 6 to 32 characters")
+        from mipc_camera_client.crypto_helpers import (
+            des_encrypt_password_hash,
+            hash_password,
+        )
+
+        secret = str(self._client.shared_secret)
+        serial = self._client.get_device_sn()
+        old_hash = des_encrypt_password_hash(
+            hash_password(old_password), secret
+        )
+        new_hash = des_encrypt_password_hash(
+            hash_password(new_password), secret
+        )
+        parsed = self._client.run_rpc(
+            "ccm_pwd_set",
+            {
+                "dsess": 1,
+                "dsess_nid": self._client.nid(),
+                "dsess_sn": serial,
+                "duser": 1,
+                "duser_username": serial,
+                "duser_old_pwd": old_hash,
+                "duser_pwd": new_hash,
+                "duser_level": "",
+                "duser_guest": 0,
+            },
+        )
+        reason = _password_reason(parsed)
+        if reason:
+            raise PasswordError(reason)
+
+
+def _password_reason(parsed: dict) -> str:
+    data = parsed.get("data")
+    if not isinstance(data, dict):
+        return "Camera did not confirm the password"
+    result = data.get("result")
+    if isinstance(result, str) and result:
+        return result
+    ret = data.get("ret")
+    if isinstance(ret, dict):
+        text = (
+            ret.get("result")
+            or ret.get("reason")
+            or ret.get("sub")
+            or ret.get("code")
+            or ""
+        )
+        return str(text)
+    if result == "":
+        return ""
+    return "Camera did not confirm the password"

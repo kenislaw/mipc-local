@@ -10,7 +10,12 @@ from PIL import Image
 
 from mipc_local.config import load_config, save_config
 from mipc_local.guard import LanOnlyError, assert_lan_host
-from mipc_local.session import REQUEST_TIMEOUT, Session, SnapshotError
+from mipc_local.session import (
+    REQUEST_TIMEOUT,
+    PasswordError,
+    Session,
+    SnapshotError,
+)
 
 
 def tiny_jpeg():
@@ -95,6 +100,31 @@ class ImageClient:
         self.moved = (tilt_x, tilt_y)
 
 
+class PasswordClient:
+    def __init__(self, host):
+        self.host = host
+        self.shared_secret = "1"
+        self.calls = []
+        self.reason = ""
+        self.body = None
+
+    def login(self, username, password):
+        return None
+
+    def get_device_sn(self):
+        return "abc"
+
+    def nid(self):
+        return "nid"
+
+    def run_rpc(self, msg, data):
+        self.calls.append((msg, data))
+        if self.body is not None:
+            return self.body
+        ret = {"code": "", "reason": self.reason, "sub": "", "desc": ""}
+        return {"data": {"ret": ret}}
+
+
 class SessionTests(unittest.TestCase):
     def test_connect_sets_timeout_and_hides_password(self):
         session = Session("192.168.1.9", "admin", "secret", client_factory=TimeoutClient)
@@ -122,6 +152,47 @@ class SessionTests(unittest.TestCase):
         session = Session("192.168.0.2", "admin", "secret", client_factory=ImageClient)
         with self.assertRaises(SnapshotError):
             session.snapshot()
+
+    def test_set_password_sends_hashes_not_plaintext(self):
+        session = Session(
+            "192.168.1.9", "admin", "secret", client_factory=PasswordClient
+        )
+        with self.assertRaises(PasswordError):
+            session.set_password("secret", "next-one")
+        session.connect()
+        with self.assertRaises(PasswordError):
+            session.set_password("", "next-one")
+        with self.assertRaises(PasswordError):
+            session.set_password("secret", "short")
+        session.set_password("secret", "next-one")
+        msg, data = session._client.calls[-1]
+        self.assertEqual(msg, "ccm_pwd_set")
+        self.assertEqual(data["duser_username"], "abc")
+        self.assertEqual(data["dsess_nid"], "nid")
+        self.assertEqual(data["dsess_sn"], "abc")
+        self.assertEqual(data["duser_guest"], 0)
+        self.assertEqual(data["duser_level"], "")
+        self.assertNotIn("secret", data.values())
+        self.assertNotIn("next-one", data.values())
+        self.assertNotEqual(data["duser_old_pwd"], data["duser_pwd"])
+        self.assertEqual(len(data["duser_old_pwd"]), 32)
+        session._client.reason = "accounts.pass.invalid"
+        with self.assertRaises(PasswordError) as caught:
+            session.set_password("secret", "next-one")
+        self.assertEqual(str(caught.exception), "accounts.pass.invalid")
+        session._client.reason = ""
+        session._client.body = {
+            "data": {"ret": {"sub": "accounts.user.invalid"}}
+        }
+        with self.assertRaises(PasswordError) as nested:
+            session.set_password("secret", "next-one")
+        self.assertEqual(str(nested.exception), "accounts.user.invalid")
+        session._client.body = {}
+        with self.assertRaises(PasswordError) as missed:
+            session.set_password("secret", "next-one")
+        self.assertEqual(
+            str(missed.exception), "Camera did not confirm the password"
+        )
 
 
 class ConfigTests(unittest.TestCase):
@@ -172,6 +243,24 @@ class WindowTests(unittest.TestCase):
                 self.assertNotIn("password", saved)
                 view.snapshot()
                 self.assertTrue(view._jpeg.startswith(b"\xff\xd8"))
+                view.new_password.set("next-one")
+                view.confirm_password.set("other")
+                view.change_password()
+                self.assertEqual(
+                    view.status.get(), "New password does not match"
+                )
+                view.confirm_password.set("next-one")
+                view.session.set_password = lambda old, new: setattr(
+                    view, "_set", (old, new)
+                )
+                view.change_password()
+                self.assertEqual(view._set, ("secret", "next-one"))
+                self.assertEqual(view.password.get(), "next-one")
+                self.assertEqual(view.new_password.get(), "")
+                saved = json.loads(
+                    (Path(folder) / "config.json").read_text(encoding="utf-8")
+                )
+                self.assertNotIn("password", saved)
         finally:
             root.destroy()
 
