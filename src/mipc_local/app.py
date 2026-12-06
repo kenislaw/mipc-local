@@ -6,14 +6,20 @@ import threading
 import time
 import tkinter as tk
 from collections.abc import Callable
-from tkinter import filedialog, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 
+from mipc_local.archive import FOOTAGE
 from mipc_local.config import (
     config_path,
     copy_enabled,
+    default_sliders,
+    footage_choice,
     load_config,
+    picture_choice,
     save_config,
     segment_choice,
+    slider_values,
     window_size,
 )
 from mipc_local.hardware import (
@@ -38,6 +44,30 @@ STREAM_HOLD_S = 15
 DEFAULT_WINDOW = "1000x700"
 STAGE_W = 960
 STAGE_H = 540
+SD_HELP = (
+    "Record replaces the oldest video when full. Format erases "
+    "the card and cannot be undone. Repair keeps the video. "
+    "Format and Repair may restart the camera. Unmount stops "
+    "the card until Mount, which uses the card again."
+)
+
+
+def _picture_label(name: str) -> str:
+    if name == "small":
+        return "Smaller"
+    return "Main 1280x720"
+
+
+def _picture_name(label: str) -> str:
+    if label == "Smaller":
+        return "small"
+    return "main"
+
+
+def _picture_token(label: str) -> str:
+    if label == "Smaller":
+        return "p1"
+    return "p0"
 
 
 def _status_text(exc: BaseException) -> str:
@@ -211,16 +241,18 @@ class Viewer:
         self.night = tk.StringVar(value="auto")
         self.flip = tk.BooleanVar(value=False)
         self.flicker = tk.StringVar(value="50 Hz")
-        self.brightness = tk.IntVar(value=50)
-        self.contrast = tk.IntVar(value=60)
-        self.saturation = tk.IntVar(value=70)
-        self.sharpness = tk.IntVar(value=6)
-        self.mic_level = tk.IntVar(value=0)
+        levels = slider_values(stored) or default_sliders()
+        self._pending_sliders = slider_values(stored)
+        self.brightness = tk.IntVar(value=levels["brightness"])
+        self.contrast = tk.IntVar(value=levels["contrast"])
+        self.saturation = tk.IntVar(value=levels["color"])
+        self.sharpness = tk.IntVar(value=levels["sharpness"])
+        self.mic_level = tk.IntVar(value=levels["microphone"])
         self.mic_mute = tk.BooleanVar(value=False)
-        self.speaker_level = tk.IntVar(value=0)
+        self.speaker_level = tk.IntVar(value=levels["speaker"])
         self.record = tk.BooleanVar(value=False)
-        self.motion_day = tk.IntVar(value=0)
-        self.motion_night = tk.IntVar(value=0)
+        self.motion_day = tk.IntVar(value=levels["day_sensitivity"])
+        self.motion_night = tk.IntVar(value=levels["night_sensitivity"])
         self.motion_track = tk.BooleanVar(value=False)
         self.motion_face = tk.BooleanVar(value=False)
         self.alarm = tk.BooleanVar(value=False)
@@ -228,7 +260,14 @@ class Viewer:
         self.segment = tk.StringVar(
             value=f"{segment_choice(stored)} min"
         )
+        saved_folder = footage_choice(stored)
+        self.footage_dir = tk.StringVar(
+            value=saved_folder if saved_folder else str(FOOTAGE)
+        )
+        picked = picture_choice(stored) or "main"
+        self.picture = tk.StringVar(value=_picture_label(picked))
         self.disk_label = tk.StringVar(value="No SD card")
+        self._sd_buttons: list[ttk.Button] = []
         self._copy_gen = 0
         self._copy_stop = threading.Event()
         self._copy_thread = None
@@ -279,8 +318,24 @@ class Viewer:
             command=self._toggle_watch,
         ).grid(row=0, column=2, sticky="ew", padx=(4, 0))
         ttk.Button(picture, text="Footage", command=self._open_footage).grid(
-            row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0)
+            row=2, column=0, sticky="ew", pady=(8, 0)
         )
+        size = ttk.Combobox(
+            picture,
+            textvariable=self.picture,
+            values=("Main 1280x720", "Smaller"),
+            state="readonly",
+            width=16,
+        )
+        size.grid(row=2, column=1, sticky="ew", padx=4, pady=(8, 0))
+        size.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self._apply_picture(),
+        )
+        ttk.Label(
+            picture,
+            text="Smaller is the second stream.",
+        ).grid(row=2, column=2, sticky="w", pady=(8, 0))
         pad = ttk.Frame(picture)
         pad.grid(row=1, column=0, columnspan=3, pady=(8, 0))
         self._move(pad, 0, 1, "Up", 0, 20)
@@ -294,7 +349,7 @@ class Viewer:
             highlightthickness=0,
             background=self.root.cget("background"),
         )
-        self.stage.grid(row=1, column=0, sticky="nsew", padx=12, pady=12)
+        self.stage.grid(row=1, column=0, sticky="nsew", padx=12, pady=4)
         self.stage.bind("<Configure>", self._on_stage)
         bottom = ttk.Frame(self.root, padding=(12, 0, 12, 0))
         bottom.grid(row=2, column=0, sticky="ew")
@@ -331,7 +386,9 @@ class Viewer:
                     return
             except tk.TclError:
                 pass
-        self._footage = FootageWindow(self.root, _SpanSource(self))
+        self._footage = FootageWindow(
+            self.root, _SpanSource(self), folder=self._footage_path()
+        )
 
     def _field(
         self,
@@ -365,7 +422,7 @@ class Viewer:
         ).grid(row=row, column=col, padx=2, pady=2, sticky="ew")
 
     def _hardware_form(self, bottom: ttk.Frame) -> None:
-        form = ttk.LabelFrame(bottom, text="Hardware", padding=8)
+        form = ttk.LabelFrame(bottom, text="Hardware", padding=4)
         form.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
         form.columnconfigure(0, weight=1, uniform="hw")
         form.columnconfigure(1, weight=1, uniform="hw")
@@ -373,6 +430,9 @@ class Viewer:
         right = ttk.Frame(form)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         right.grid(row=0, column=1, sticky="nsew")
+        ttk.Label(form, text=SD_HELP, wraplength=720).grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
+        )
         left.columnconfigure(1, weight=1)
         right.columnconfigure(1, weight=1)
         night = ttk.Frame(left)
@@ -436,35 +496,66 @@ class Viewer:
             row=7, column=0, columnspan=2, sticky="w"
         )
         self._record_button.state(["disabled"])
+        actions = ttk.Frame(left)
+        actions.grid(
+            row=8, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+        )
+        self._sd_buttons = []
+        for column, (text, action) in enumerate(
+            (
+                ("Format", "format"),
+                ("Repair", "repair"),
+                ("Mount", "mount"),
+                ("Unmount", "umount"),
+            )
+        ):
+            button = ttk.Button(
+                actions,
+                text=text,
+                command=lambda name=action: self._disk_action(name),
+            )
+            button.grid(row=0, column=column, sticky="ew", padx=(0, 4))
+            button.state(["disabled"])
+            self._sd_buttons.append(button)
         self._scale(right, 0, "Brightness", self.brightness, "image")
         self._scale(right, 1, "Contrast", self.contrast, "image")
         self._scale(right, 2, "Color", self.saturation, "image")
         self._scale(right, 3, "Sharpness", self.sharpness, "image")
         copy_row = ttk.Frame(right)
-        copy_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        copy_row.columnconfigure(1, weight=1)
+        copy_row.grid(
+            row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0)
+        )
         ttk.Checkbutton(
             copy_row,
             text="Copy to this PC",
             variable=self.copy_pc,
             command=self._apply_copy,
         ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            copy_row, text="Folder", command=self._choose_folder
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(copy_row, text="Increment").grid(
+            row=0, column=2, sticky="w", padx=(8, 0)
+        )
         length = ttk.Combobox(
             copy_row,
             textvariable=self.segment,
-            values=("5 min", "15 min", "30 min", "60 min"),
+            values=("5 min", "15 min", "30 min", "45 min", "60 min"),
             state="readonly",
             width=8,
         )
-        length.grid(row=0, column=1, sticky="e")
+        length.grid(row=0, column=3, sticky="w", padx=(8, 0))
         length.bind(
             "<<ComboboxSelected>>", lambda _event: self._apply_copy()
         )
+        kept = ttk.Frame(right)
+        kept.grid(row=5, column=0, columnspan=2, sticky="ew")
+        ttk.Label(kept, textvariable=self.footage_dir).grid(
+            row=0, column=0, sticky="w"
+        )
         ttk.Label(
-            right,
-            text="Keeps 30 days. The file is the camera picture.",
-            wraplength=260,
-        ).grid(row=5, column=0, columnspan=2, sticky="w")
+            kept, text="Keeps 30 days. The file is the camera picture."
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
         self._scale(right, 6, "Day sensitivity", self.motion_day, "motion")
         self._scale(
             right, 7, "Night sensitivity", self.motion_night, "motion"
@@ -489,6 +580,9 @@ class Viewer:
             variable=self.alarm,
             command=self._apply_alarm,
         ).grid(row=0, column=2, sticky="w")
+        ttk.Button(
+            flags, text="Defaults", command=self._apply_defaults
+        ).grid(row=0, column=3, sticky="w", padx=(8, 0))
         ttk.Label(
             right,
             text=(
@@ -525,12 +619,9 @@ class Viewer:
         ttk.Label(form, textvariable=percent, width=5, anchor="e").grid(
             row=row, column=2, sticky="e", padx=(6, 0)
         )
-        ttk.Label(form, text="0-100").grid(
-            row=row, column=3, sticky="w", padx=(4, 0)
-        )
 
     def _scale_later(self, kind: str) -> None:
-        if self._hold or self.session is None:
+        if self._hold:
             return
         self._scale_pending.add(kind)
         if self._scale_job is not None:
@@ -541,6 +632,9 @@ class Viewer:
         self._scale_job = None
         pending = set(self._scale_pending)
         self._scale_pending.clear()
+        self._save_sliders()
+        if self.session is None:
+            return
         if "image" in pending:
             self._apply_image("Picture saved")
         if "mic" in pending:
@@ -641,6 +735,224 @@ class Viewer:
             return
         self.status.set(status)
 
+    def _slider_map(self) -> dict[str, tk.IntVar]:
+        return {
+            "brightness": self.brightness,
+            "contrast": self.contrast,
+            "color": self.saturation,
+            "sharpness": self.sharpness,
+            "microphone": self.mic_level,
+            "speaker": self.speaker_level,
+            "day_sensitivity": self.motion_day,
+            "night_sensitivity": self.motion_night,
+        }
+
+    def _slider_payload(self) -> dict[str, int]:
+        return {
+            key: int(var.get()) for key, var in self._slider_map().items()
+        }
+
+    def _save_sliders(self) -> None:
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                sliders=self._slider_payload(),
+            )
+        except (OSError, ValueError):
+            return
+        self._pending_sliders = self._slider_payload()
+
+    def _sliders_match(self, state: object, chosen: dict[str, int]) -> bool:
+        image = getattr(state, "image")
+        mic = getattr(state, "mic")
+        speaker = getattr(state, "speaker")
+        motion = getattr(state, "motion")
+        return (
+            chosen["brightness"] == image.brightness
+            and chosen["contrast"] == image.contrast
+            and chosen["color"] == image.saturation
+            and chosen["sharpness"] == image.sharpness
+            and chosen["microphone"] == mic.level
+            and chosen["speaker"] == speaker.level
+            and chosen["day_sensitivity"] == motion.day
+            and chosen["night_sensitivity"] == motion.night
+        )
+
+    def _push_sliders(self) -> str:
+        if self.session is None:
+            return ""
+        image = self._image_setup()
+        mic_now = self.mic_level.get()
+        mute = bool(self.mic_mute.get())
+        speaker = SpeakerSetup(level=level(self.speaker_level.get()))
+        day = self.motion_day.get()
+        night = self.motion_night.get()
+        track = bool(self.motion_track.get())
+        face = bool(self.motion_face.get())
+
+        def send_image() -> None:
+            self.session.set_image(image)
+
+        def send_mic() -> None:
+            self.session.set_mic(mic_now, mute)
+
+        def send_speaker() -> None:
+            self.session.set_speaker(speaker)
+
+        def send_motion() -> None:
+            self.session.set_motion(day, night, track, face)
+
+        for action in (send_image, send_mic, send_speaker, send_motion):
+            try:
+                with self._camera:
+                    action()
+            except Exception as exc:
+                return _status_text(exc)
+        return ""
+
+    def _restore_sliders(self, state: object) -> str:
+        chosen = (
+            self._pending_sliders
+            if self._pending_sliders is not None
+            else default_sliders()
+        )
+        self._hold = True
+        try:
+            for key, value in chosen.items():
+                self._slider_map()[key].set(value)
+        finally:
+            self._hold = False
+            self._scale_pending.clear()
+            if self._scale_job is not None:
+                self.root.after_cancel(self._scale_job)
+                self._scale_job = None
+        if self._pending_sliders is None:
+            self._save_sliders()
+        if self._sliders_match(state, chosen):
+            return ""
+        return self._push_sliders()
+
+    def _apply_defaults(self) -> None:
+        self._hold = True
+        try:
+            for key, value in default_sliders().items():
+                self._slider_map()[key].set(value)
+        finally:
+            self._hold = False
+            self._scale_pending.clear()
+            if self._scale_job is not None:
+                self.root.after_cancel(self._scale_job)
+                self._scale_job = None
+        self._save_sliders()
+        if self.session is None:
+            self.status.set("Defaults saved")
+            return
+        note = self._push_sliders()
+        self.status.set(note or "Defaults saved")
+
+    def _footage_path(self) -> Path:
+        text = self.footage_dir.get().strip()
+        if "://" in text:
+            return FOOTAGE
+        path = Path(text)
+        if not path.is_absolute():
+            return FOOTAGE
+        return path
+
+    def _choose_folder(self) -> None:
+        current = self._footage_path()
+        initial = current if current.is_dir() else current.parent
+        chosen = filedialog.askdirectory(
+            parent=self.root, initialdir=str(initial)
+        )
+        if not chosen:
+            return
+        if "://" in chosen or not Path(chosen).is_absolute():
+            self.status.set("Choose a folder on this PC")
+            return
+        self.footage_dir.set(str(Path(chosen)))
+        self._save_folder()
+        self._retarget_footage()
+        self.status.set("Folder saved. The next copy uses it.")
+
+    def _save_folder(self) -> None:
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                footage_dir=self.footage_dir.get(),
+            )
+        except (OSError, ValueError):
+            return
+
+    def _retarget_footage(self) -> None:
+        current = getattr(self, "_footage", None)
+        if current is None:
+            return
+        try:
+            if current.window.winfo_exists():
+                current.folder = self._footage_path()
+                current.refresh()
+        except tk.TclError:
+            return
+
+    def _apply_picture(self) -> None:
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                picture_size=_picture_name(self.picture.get()),
+            )
+        except (OSError, ValueError):
+            return
+        self.watch.set(False)
+        self._stop_watch()
+        self._stop_copy()
+        self.status.set(
+            "Picture size saved. Turn Watch on again after "
+            "the camera lets go of the stream."
+        )
+
+    def _disk_action(self, action: str) -> None:
+        if self.session is None or not hasattr(self.session, "set_disk"):
+            self.status.set("Connect first")
+            return
+        prompts = {
+            "format": (
+                "Format erases the SD card. This cannot be undone. "
+                "The camera may restart. Continue?"
+            ),
+            "repair": (
+                "Repair checks the card and keeps the video. "
+                "The camera may restart. Continue?"
+            ),
+            "umount": (
+                "Unmount stops the card. Recording to the card "
+                "stops until Mount. Continue?"
+            ),
+        }
+        if action in prompts:
+            allowed = messagebox.askokcancel(
+                "SD card", prompts[action], parent=self.root
+            )
+            if not allowed:
+                return
+        enabled = bool(self.record.get())
+        names = {
+            "format": "Format sent",
+            "repair": "Repair sent",
+            "mount": "Mount sent",
+            "umount": "Unmount sent",
+        }
+        self._run_hardware(
+            lambda: self.session.set_disk(action, enabled),
+            names.get(action, "SD card command sent"),
+        )
+
     def _load_hardware(self) -> str:
         read = getattr(self.session, "read_hardware", None)
         if read is None:
@@ -651,13 +963,14 @@ class Viewer:
         except Exception as exc:
             return _status_text(exc)
         self._show_hardware(state)
+        note = self._restore_sliders(state)
         if state.disk.present and state.disk.enabled:
             try:
                 with self._camera:
                     self.session.set_record(True)
             except Exception as exc:
-                return _status_text(exc)
-        return ""
+                return note or _status_text(exc)
+        return note
 
     def _show_hardware(self, state) -> None:
         self._hold = True
@@ -679,11 +992,11 @@ class Viewer:
             self.motion_track.set(bool(state.motion.track))
             self.motion_face.set(bool(state.motion.face))
             self.alarm.set(bool(state.alarm.enabled))
+            card = ["!disabled"] if state.disk.present else ["disabled"]
             if self._record_button is not None:
-                if state.disk.present:
-                    self._record_button.state(["!disabled"])
-                else:
-                    self._record_button.state(["disabled"])
+                self._record_button.state(card)
+            for button in self._sd_buttons:
+                button.state(card)
         finally:
             self._hold = False
             self._scale_pending.clear()
@@ -1009,7 +1322,9 @@ class Viewer:
             with self._camera:
                 if gen != self._watch_gen or self.session is None:
                     return True
-                url = self.session.stream_url()
+                url = self.session.stream_url(
+                    _picture_token(self.picture.get())
+                )
         except Exception:
             return False
         return self._decode_stream(gen, ffmpeg, url, copying)
@@ -1044,7 +1359,7 @@ class Viewer:
         decode = None
         try:
             if copying:
-                folder = prepare_folder()
+                folder = prepare_folder(self._footage_path())
                 prune(folder)
                 seconds = segment_seconds(self._minutes())
                 player = open_player(
@@ -1310,13 +1625,15 @@ class Viewer:
         if gen != self._copy_gen or self.watch.get():
             return
         try:
-            folder = prepare_folder()
+            folder = prepare_folder(self._footage_path())
             prune(folder)
             seconds = segment_seconds(self._minutes())
             with self._camera:
                 if gen != self._copy_gen or self.session is None:
                     return
-                url = self.session.stream_url()
+                url = self.session.stream_url(
+                    _picture_token(self.picture.get())
+                )
             player = open_player(
                 copy_command(
                     ffmpeg, url, segment_pattern(folder), seconds
@@ -1365,7 +1682,7 @@ class Viewer:
         if failed:
             self.status.set("Copy stopped")
             return
-        self.status.set("Copying to D:\\mipc-footage")
+        self.status.set("Copying to " + str(self._footage_path()))
 
 
 def main():

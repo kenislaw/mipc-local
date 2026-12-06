@@ -16,6 +16,7 @@ from mipc_local.session import (
     PasswordError,
     Session,
     SnapshotError,
+    StreamError,
 )
 
 
@@ -100,7 +101,8 @@ class ImageClient:
     def get_image(self):
         return tiny_jpeg()
 
-    def get_rtmp_stream(self):
+    def get_rtmp_stream(self, token="p0"):
+        self.token = token
         return "rtmp://8.8.8.8/live"
 
     def control_ptz(self, tilt_x, tilt_y, speed_x=48, speed_y=16):
@@ -148,8 +150,21 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(data.startswith(b"\xff\xd8"))
         with self.assertRaises(LanOnlyError):
             session.stream_url()
-        session._client.get_rtmp_stream = lambda: "rtmp://192.168.1.9/live"
+        session._client.get_rtmp_stream = (
+            lambda token="p0": "rtmp://192.168.1.9/live"
+        )
         self.assertEqual(session.stream_url(), "rtmp://192.168.1.9/live")
+        seen: dict[str, str] = {}
+
+        def grab(token: str = "p0") -> str:
+            seen["token"] = token
+            return "rtmp://192.168.1.9/live"
+
+        session._client.get_rtmp_stream = grab
+        self.assertEqual(session.stream_url("p1"), "rtmp://192.168.1.9/live")
+        self.assertEqual(seen["token"], "p1")
+        with self.assertRaises(StreamError):
+            session.stream_url("p2")
         session.nudge(1, -1)
         self.assertEqual(session._client.moved, (1, -1))
 
@@ -600,6 +615,47 @@ class ConfigTests(unittest.TestCase):
             self.assertFalse(kept["copy_to_pc"])
             save_config(path, "10.0.0.5", "admin", segment=7)
             self.assertNotIn("segment_minutes", load_config(path))
+            save_config(path, "10.0.0.5", "admin", segment=45)
+            self.assertEqual(load_config(path)["segment_minutes"], 45)
+
+    def test_sliders_folder_and_picture_skip_the_password(self):
+        from mipc_local.config import default_sliders
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            levels = default_sliders()
+            levels["brightness"] = 33
+            save_config(
+                path,
+                "192.168.1.20",
+                "admin",
+                sliders=levels,
+                footage_dir=str(Path(folder)),
+                picture_size="small",
+            )
+            loaded = load_config(path)
+            self.assertEqual(loaded["sliders"]["brightness"], 33)
+            self.assertEqual(loaded["sliders"]["sharpness"], 40)
+            self.assertEqual(loaded["footage_dir"], str(Path(folder)))
+            self.assertEqual(loaded["picture_size"], "small")
+            self.assertNotIn("password", loaded)
+            save_config(path, "10.0.0.5", "admin")
+            kept = load_config(path)
+            self.assertEqual(kept["sliders"]["brightness"], 33)
+            self.assertEqual(kept["picture_size"], "small")
+            save_config(
+                path,
+                "10.0.0.5",
+                "admin",
+                footage_dir="http://camera/no",
+                picture_size="huge",
+                sliders={"brightness": True},
+            )
+            dropped = load_config(path)
+            self.assertNotIn("footage_dir", dropped)
+            self.assertNotIn("picture_size", dropped)
+            self.assertNotIn("sliders", dropped)
+            self.assertNotIn("password", dropped)
 
 
 class HardwareTests(unittest.TestCase):
@@ -683,6 +739,15 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(record["dtype"], "")
         self.assertEqual(record["dconf_enable"], 0)
         self.assertNotIn("format", record.values())
+        from mipc_local.hardware import HardwareError, disk_action
+
+        body = disk_action("nid", "abc", "format", True)
+        self.assertEqual(body["dtoken"], "sd")
+        self.assertEqual(body["dtype"], "format")
+        self.assertEqual(body["dconf"], 1)
+        self.assertEqual(body["dconf_enable"], 1)
+        with self.assertRaises(HardwareError):
+            disk_action("nid", "abc", "wipe", True)
         self.assertEqual(parse_disk({"disks": []}).present, False)
         task = record_task_set("nid", "abc", True)
         self.assertEqual(task["dtask_sch_enable"], 1)
@@ -1063,18 +1128,33 @@ class WindowTests(unittest.TestCase):
                 shown = []
 
                 def walk(widget):
-                    if widget.winfo_class() == "TLabel":
+                    kind = widget.winfo_class()
+                    if kind == "TLabel":
                         variable = widget.cget("textvariable")
                         if variable:
                             shown.append(str(root.globalgetvar(variable)))
                         else:
                             shown.append(str(widget.cget("text")))
+                    elif kind == "TButton":
+                        shown.append(str(widget.cget("text")))
                     for child in widget.winfo_children():
                         walk(child)
 
                 walk(view.root)
                 self.assertIn("40%", shown)
-                self.assertEqual(shown.count("0-100"), 8)
+                self.assertNotIn("0-100", shown)
+                self.assertIn("Increment", shown)
+                self.assertIn("Defaults", shown)
+                self.assertIn("Folder", shown)
+                self.assertIn("Format", shown)
+                self.assertIn("Repair", shown)
+                self.assertIn("Mount", shown)
+                self.assertIn("Unmount", shown)
+                self.assertEqual(view.picture.get(), "Main 1280x720")
+                self.assertEqual(view.sharpness.get(), 40)
+                self.assertEqual(view.mic_level.get(), 60)
+                self.assertEqual(view.motion_day.get(), 90)
+                self.assertEqual(view.speaker_level.get(), 0)
                 self.assertNotIn(
                     "Not on/off. Higher catches smaller motion.",
                     shown,
@@ -1227,7 +1307,9 @@ class ReviewTests(unittest.TestCase):
             path = root / "clip.mp4"
             path.write_bytes(b"x")
             command = file_command("ffmpeg", path, root, 1.5)
-            self.assertLess(command.index("-ss"), command.index("-i"))
+            self.assertLess(command.index("-ss"), command.index("-re"))
+            self.assertLess(command.index("-re"), command.index("-i"))
+            self.assertEqual(command[command.index("-map") + 1], "0:v:0")
             self.assertIn(str(path.resolve()), command)
             text = " ".join(command).lower()
             self.assertNotIn("rtmp", text)
@@ -1263,6 +1345,18 @@ class ReviewTests(unittest.TestCase):
                 root.update()
                 self.assertTrue(window.bar.find_withtag("file"))
                 self.assertFalse(window.bar.find_withtag("motion"))
+                self.assertEqual(window.transport.get(), "Start")
+                self.assertTrue(window.bar.find_withtag("now"))
+                self.assertTrue(window.when.get().startswith("Now "))
+
+                class Pointer:
+                    x = 20
+
+                window._on_hover(Pointer())
+                self.assertTrue(window.when.get().startswith("At "))
+                self.assertTrue(window.bar.find_withtag("hover"))
+                window._on_leave(Pointer())
+                self.assertTrue(window.when.get().startswith("Now "))
                 self.assertIn("Blue is saved footage", window.status.get())
                 parsed = parse_box_segments(
                     {

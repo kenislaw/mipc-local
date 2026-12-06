@@ -29,12 +29,17 @@ from mipc_local.play import (
 EVENT_BIT = 8
 FILE_COLOR = "#3d7ea6"
 MOTION_COLOR = "#e07a1f"
+NOW_COLOR = "#ffe08a"
 MIN_BAR_PX = 3
 SPAN_LIMIT_S = 31 * 24 * 60 * 60
 _ALPHABET = (
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_."
 )
 _NAME = re.compile(r"^(\d{8})-(\d{6})\.mp4$")
+
+
+def _stamp(moment: float) -> str:
+    return datetime.fromtimestamp(moment).strftime("%Y-%m-%d %H:%M:%S")
 
 
 @dataclass(frozen=True)
@@ -576,8 +581,11 @@ def file_command(
         "-nostdin",
         "-ss",
         f"{float(offset):.3f}",
+        "-re",
         "-i",
         str(chosen),
+        "-map",
+        "0:v:0",
         "-an",
         "-pix_fmt",
         "rgb24",
@@ -599,10 +607,12 @@ class FootageWindow:
         self.window = tk.Toplevel(master)
         self.window.withdraw()
         self.window.title("Footage")
-        self.window.geometry("800x520")
+        self.window.geometry("800x560")
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(0, weight=1)
         self.status = tk.StringVar(value="No saved footage")
+        self.transport = tk.StringVar(value="Start")
+        self.when = tk.StringVar(value="")
         self.stage = tk.Canvas(
             self.window, background="#101010", highlightthickness=0
         )
@@ -616,9 +626,22 @@ class FootageWindow:
         )
         self.bar.grid(row=1, column=0, sticky="ew", padx=8)
         self.bar.bind("<Button-1>", self._on_bar)
+        self.bar.bind("<Motion>", self._on_hover)
+        self.bar.bind("<Leave>", self._on_leave)
         self.bar.bind("<Configure>", lambda _event: self._redraw())
+        controls = ttk.Frame(self.window)
+        controls.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 0))
+        ttk.Button(
+            controls,
+            textvariable=self.transport,
+            command=self._toggle,
+            width=8,
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(controls, textvariable=self.when).grid(
+            row=0, column=1, sticky="w", padx=(8, 0)
+        )
         ttk.Label(self.window, textvariable=self.status).grid(
-            row=2, column=0, sticky="w", padx=8, pady=(4, 8)
+            row=3, column=0, sticky="w", padx=8, pady=(4, 8)
         )
         self._clips: tuple[Clip, ...] = ()
         self._segments = SegmentList((), False)
@@ -626,19 +649,33 @@ class FootageWindow:
         self._span = 1.0
         self._play_gen = 0
         self._player = None
+        self._cursor = 0.0
+        self._play_base = 0.0
+        self._play_started = 0.0
+        self._alive = False
+        self._run = threading.Event()
+        self._hovering = False
+        self._hover_x = 0
+        self._clock_job: str | None = None
         self._lock = threading.Lock()
         self._latest: tuple[bytes, int, int] | None = None
         self._paint_due = False
         self._photo = None
         self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Destroy>", self._stop_clock, add="+")
         self.refresh()
+        self._arm_clock()
         if master.winfo_viewable():
             self.window.deiconify()
 
     def refresh(self) -> None:
         self._clips = saved_clips(self.folder)
         self._segments = SegmentList((), False)
+        if self._clips and not self._alive:
+            self._cursor = self._clips[0].start
         self._redraw()
+        if not self._hovering:
+            self.when.set(self._now_text())
         if not self._clips:
             self.status.set("No saved footage")
             return
@@ -656,6 +693,9 @@ class FootageWindow:
 
     def close(self) -> None:
         self._play_gen += 1
+        self._alive = False
+        self._run.set()
+        self._stop_clock(None)
         with self._lock:
             player = self._player
             self._player = None
@@ -729,6 +769,153 @@ class FootageWindow:
                 outline="",
                 tags=(piece.kind,),
             )
+        self._draw_now()
+        if self._hovering:
+            self._draw_hover()
+
+    def _now_text(self) -> str:
+        if not self._clips:
+            return ""
+        return "Now " + _stamp(self._cursor)
+
+    def _bar_width(self) -> int:
+        width = self.bar.winfo_width()
+        if width < 10:
+            return 640
+        return width
+
+    def _moment_at(self, x: int) -> float:
+        width = self._bar_width()
+        span = self._span if self._span > 0 else 1.0
+        return self._origin + (x / width) * span
+
+    def _x_of(self, moment: float) -> float:
+        width = self._bar_width()
+        span = self._span if self._span > 0 else 1.0
+        x = (moment - self._origin) / span * width
+        if x < 0:
+            return 0
+        if x > width - 1:
+            return float(width - 1)
+        return x
+
+    def _draw_now(self) -> None:
+        self.bar.delete("now")
+        if not self._clips:
+            return
+        x = self._x_of(self._cursor)
+        self.bar.create_rectangle(
+            x - 1,
+            0,
+            x + 2,
+            28,
+            fill=NOW_COLOR,
+            outline="",
+            tags=("now",),
+        )
+
+    def _draw_hover(self) -> None:
+        self.bar.delete("hover")
+        if not self._hovering or not self._clips:
+            return
+        x = self._x_of(self._moment_at(self._hover_x))
+        self.bar.create_rectangle(
+            x, 0, x + 1, 28, fill="#d0d0d0", outline="", tags=("hover",)
+        )
+
+    def _on_hover(self, event: tk.Event) -> None:
+        if not self._clips:
+            return
+        self._hovering = True
+        self._hover_x = int(event.x)
+        self.when.set("At " + _stamp(self._moment_at(self._hover_x)))
+        self._draw_hover()
+
+    def _on_leave(self, _event: tk.Event) -> None:
+        self._hovering = False
+        self.bar.delete("hover")
+        self.when.set(self._now_text())
+
+    def _arm_clock(self) -> None:
+        try:
+            self._clock_job = self.window.after(200, self._clock)
+        except tk.TclError:
+            self._clock_job = None
+
+    def _clock(self) -> None:
+        try:
+            if not self.window.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if self._alive and self._run.is_set():
+            self._cursor = (
+                self._play_base + time.monotonic() - self._play_started
+            )
+        self._draw_now()
+        if not self._hovering:
+            self.when.set(self._now_text())
+        self._arm_clock()
+
+    def _stop_clock(self, event: tk.Event | None) -> None:
+        if event is not None and event.widget is not self.window:
+            return
+        job = self._clock_job
+        self._clock_job = None
+        if job is None:
+            return
+        try:
+            self.window.after_cancel(job)
+        except tk.TclError:
+            return
+
+    def _toggle(self) -> None:
+        if self._alive and self._run.is_set():
+            self._pause()
+            return
+        if self._alive:
+            self._resume()
+            return
+        self._start_at_cursor()
+
+    def _pause(self) -> None:
+        if self._run.is_set():
+            self._cursor = (
+                self._play_base + time.monotonic() - self._play_started
+            )
+        self._run.clear()
+        self.transport.set("Start")
+        self.status.set("Paused")
+        if not self._hovering:
+            self.when.set(self._now_text())
+
+    def _resume(self) -> None:
+        self._play_base = self._cursor
+        self._play_started = time.monotonic()
+        self._run.set()
+        self.transport.set("Pause")
+        self.status.set("Playing")
+
+    def _start_at_cursor(self) -> None:
+        target = self._seek_target(self._cursor)
+        if target is None:
+            self.status.set("No saved footage")
+            return
+        clip, offset = target
+        self._play(clip, offset)
+
+    def _seek_target(self, moment: float) -> tuple[Clip, float] | None:
+        for clip in self._clips:
+            end = clip.end if clip.end >= clip.start else clip.start
+            if clip.start <= moment <= end:
+                return clip, max(0.0, moment - clip.start)
+        later = [clip for clip in self._clips if clip.start > moment]
+        if later:
+            return later[0], 0.0
+        if not self._clips:
+            return None
+        last = self._clips[-1]
+        return last, max(0.0, last.end - last.start)
 
     def _on_bar(self, event: tk.Event) -> None:
         if not self._clips or self._span <= 0:
@@ -754,6 +941,13 @@ class FootageWindow:
             return
         self._play_gen += 1
         generation = self._play_gen
+        self._alive = True
+        self._cursor = clip.start + max(0.0, float(offset))
+        self._play_base = self._cursor
+        self._play_started = time.monotonic()
+        self._run.set()
+        self.transport.set("Pause")
+        self.status.set("Playing")
         with self._lock:
             previous = self._player
             self._player = None
@@ -767,6 +961,8 @@ class FootageWindow:
 
     def _play_loop(self, command: list[str], generation: int) -> None:
         player = None
+        natural = False
+        incomplete = False
         try:
             player = open_player(command)
             with self._lock:
@@ -775,6 +971,7 @@ class FootageWindow:
                 self._player = player
             found: dict[str, tuple[int, int]] = {}
             if player.stderr is None or player.stdout is None:
+                incomplete = True
                 return
             threading.Thread(
                 target=watch_stderr,
@@ -788,14 +985,20 @@ class FootageWindow:
                 time.sleep(0.05)
             size = found.get("size")
             if size is None or generation != self._play_gen:
-                self._fail_later()
+                if generation == self._play_gen and size is None:
+                    incomplete = True
                 return
             width, height = size
             need = frame_bytes(width, height)
             pending = bytearray()
             while generation == self._play_gen:
+                if not self._run.wait(0.2):
+                    continue
+                if generation != self._play_gen:
+                    break
                 payload = next_frame(pending, player.stdout, need)
                 if payload is None:
+                    natural = True
                     break
                 with self._lock:
                     self._latest = (payload, width, height)
@@ -804,21 +1007,47 @@ class FootageWindow:
                     self._paint_due = True
                 self.window.after(0, lambda g=generation: self._paint(g))
         except Exception:
-            self._fail_later()
+            natural = False
+            incomplete = False
+            if generation == self._play_gen:
+                self._fail_later("Playback stopped")
         finally:
             if player is not None:
                 stop_player(player)
                 if player.stdout is not None:
                     drain(player.stdout)
+            if incomplete and generation == self._play_gen:
+                self._fail_later("This file is incomplete.")
+            elif natural and generation == self._play_gen:
+                self._finish_later(generation)
 
-    def _fail_later(self) -> None:
+    def _fail_later(self, text: str) -> None:
         try:
-            self.window.after(0, self._play_failed)
+            self.window.after(
+                0, lambda note=text: self._play_failed(note)
+            )
         except tk.TclError:
             return
 
-    def _play_failed(self) -> None:
-        self.status.set("Playback stopped")
+    def _play_failed(self, text: str) -> None:
+        self._alive = False
+        self._run.clear()
+        self.transport.set("Start")
+        self.status.set(text)
+
+    def _finish_later(self, generation: int) -> None:
+        try:
+            self.window.after(0, lambda g=generation: self._finished(g))
+        except tk.TclError:
+            return
+
+    def _finished(self, generation: int) -> None:
+        if generation != self._play_gen:
+            return
+        self._alive = False
+        self._run.clear()
+        self.transport.set("Start")
+        self.status.set("Playback finished")
 
     def _paint(self, generation: int) -> None:
         if generation != self._play_gen:
