@@ -203,7 +203,7 @@ class SessionTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
-    def test_password_group_is_half_the_camera_width(self):
+    def test_camera_group_matches_password_width(self):
         import tkinter as tk
 
         from mipc_local.app import Viewer
@@ -212,7 +212,9 @@ class LayoutTests(unittest.TestCase):
         root.geometry("1000x700")
         try:
             with tempfile.TemporaryDirectory() as folder:
-                Viewer(root, config_file=Path(folder) / "config.json")
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
             root.update()
             frames = {}
 
@@ -225,8 +227,15 @@ class LayoutTests(unittest.TestCase):
             walk(root)
             password = frames["Change password"]
             camera = frames["Camera"]
-            self.assertAlmostEqual(password * 2, camera, delta=40)
-            self.assertLess(password, root.winfo_width() * 0.4)
+            self.assertAlmostEqual(camera, password, delta=40)
+            self.assertLess(camera, root.winfo_width() * 0.4)
+            controls = view.root.grid_slaves(row=0, column=0)[0]
+            self.assertEqual(
+                int(controls.grid_columnconfigure(0)["weight"]), 1
+            )
+            self.assertEqual(
+                int(controls.grid_columnconfigure(1)["weight"]), 3
+            )
         finally:
             root.destroy()
 
@@ -875,6 +884,45 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(data["dactions_name"], "motion_alert")
         self.assertEqual(data["dactions_1_name"], "io_alert")
 
+    def test_record_spans_reads_the_camera_list(self):
+        from mipc_local.hardware import HardwareError
+
+        class BoxClient:
+            def __init__(self, host):
+                self.calls = []
+
+            def login(self, username, password):
+                return None
+
+            def nid(self):
+                return "nid"
+
+            def get_device_sn(self):
+                return "abc"
+
+            def run_rpc(self, name, data):
+                self.calls.append((name, dict(data)))
+                return {
+                    "data": {"ret": {"code": "", "reason": "", "sub": ""}}
+                }
+
+        session = Session(
+            "192.168.1.9", "admin", "secret", client_factory=BoxClient
+        )
+        session.connect()
+        with self.assertRaises(HardwareError):
+            session.record_spans(20, 10)
+        session.record_spans(1_700_000_000, 1_700_000_060)
+        name, data = session._client.calls[-1]
+        self.assertEqual(name, "ccm_box_get")
+        self.assertEqual(data["dflag"], 8)
+        self.assertEqual(data["dstart_time"], 1_700_000_000_000)
+        self.assertEqual(data["dend_time"], 1_700_000_060_000)
+        self.assertEqual(data["dsn"], "abc")
+        names = [call[0] for call in session._client.calls]
+        self.assertNotIn("ccm_replay", names)
+        self.assertNotIn("ccm_play", names)
+
 
 class WindowTests(unittest.TestCase):
     def test_window_connects_without_network(self):
@@ -995,6 +1043,241 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(
                     blocked.read_text(encoding="utf-8"), "x"
                 )
+        finally:
+            root.destroy()
+
+    def test_scales_show_percent_and_range(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+                view.brightness.set(40)
+                root.update()
+                shown = []
+
+                def walk(widget):
+                    if widget.winfo_class() == "TLabel":
+                        variable = widget.cget("textvariable")
+                        if variable:
+                            shown.append(str(root.globalgetvar(variable)))
+                        else:
+                            shown.append(str(widget.cget("text")))
+                    for child in widget.winfo_children():
+                        walk(child)
+
+                walk(view.root)
+                self.assertIn("40%", shown)
+                self.assertEqual(shown.count("0-100"), 8)
+                self.assertNotIn(
+                    "Not on/off. Higher catches smaller motion.",
+                    shown,
+                )
+        finally:
+            root.destroy()
+
+    def test_footage_button_opens_one_window(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+                view._open_footage()
+                root.update()
+                self.assertEqual(view._footage.window.title(), "Footage")
+                view._open_footage()
+                root.update()
+                titled = [
+                    child
+                    for child in root.winfo_children()
+                    if child.winfo_class() == "Toplevel"
+                    and child.title() == "Footage"
+                ]
+                self.assertEqual(len(titled), 1)
+        finally:
+            root.destroy()
+
+    def test_footage_list_uses_the_camera_lock(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer, _SpanSource
+
+        class Listed:
+            def __init__(self):
+                self.held = False
+
+            def record_spans(self, start_seconds, end_seconds):
+                self.held = view._camera.locked()
+                return {"segs_sdc": {"stm": [], "etm": []}}
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+                source = _SpanSource(view)
+                with self.assertRaises(RuntimeError):
+                    source.record_spans(1, 2)
+                listed = Listed()
+                view.session = listed
+                source.record_spans(1_700_000_000, 1_700_000_010)
+                self.assertTrue(listed.held)
+        finally:
+            root.destroy()
+
+
+class ReviewTests(unittest.TestCase):
+    def test_unpack_matches_the_page_samples(self):
+        from mipc_local.review import unpack_values
+
+        self.assertEqual(unpack_values("AA--", 1), [0])
+        self.assertEqual(unpack_values("EA--", 1), [1])
+        self.assertEqual(unpack_values("AAAAAAEQ", 2), [0, 1])
+        self.assertEqual(unpack_values("gA--", 1), [8])
+
+    def test_event_bit_eight_is_the_only_motion_mark(self):
+        from mipc_local.review import (
+            Clip,
+            motion_intervals,
+            parse_box_segments,
+        )
+
+        start = 1_700_000_000_000
+        end = start + 5_000
+        moment = start / 1000.0
+
+        def parsed(flag):
+            return parse_box_segments(
+                {
+                    "data": {
+                        "segs_sdc": {
+                            "record_num": 1,
+                            "stm": [start],
+                            "etm": [end],
+                            "f": flag,
+                        }
+                    }
+                }
+            )
+
+        motion = parsed("gA--")
+        self.assertTrue(motion.flag_known)
+        self.assertTrue(motion.marks[0].motion)
+        quiet = parsed("AA--")
+        self.assertFalse(quiet.marks[0].motion)
+        listed = parsed([8])
+        self.assertTrue(listed.marks[0].motion)
+        missing = parsed("")
+        self.assertFalse(missing.flag_known)
+        clip = Clip(Path("clip.mp4"), moment, moment + 5)
+        self.assertEqual(len(motion_intervals((clip,), motion)), 1)
+        self.assertEqual(motion_intervals((clip,), quiet), ())
+        self.assertEqual(motion_intervals((clip,), missing), ())
+        self.assertEqual(
+            motion_intervals(
+                (Clip(Path("clip.mp4"), moment + 30, moment + 40),),
+                motion,
+            ),
+            (),
+        )
+
+    def test_tick_stays_visible_and_local_only(self):
+        from mipc_local.review import (
+            Clip,
+            Mark,
+            SegmentList,
+            bar_pieces,
+            motion_intervals,
+        )
+
+        files = (Clip(Path("a.mp4"), 1_700_000_000.0, 1_700_000_100.0),)
+        tick = SegmentList(
+            (Mark(1_700_000_010.0, 1_700_000_010.0, True),), True
+        )
+        found = motion_intervals(files, tick)
+        self.assertEqual(found[0].start, found[0].end)
+        outside = SegmentList((Mark(10.0, 10.0, True),), True)
+        self.assertEqual(motion_intervals(files, outside), ())
+        pieces = bar_pieces(
+            files, found, 200, files[0].start, 100.0
+        )
+        motion = [piece for piece in pieces if piece.kind == "motion"]
+        self.assertEqual(motion[0].width, 3)
+        self.assertEqual(motion[0].color, "#e07a1f")
+
+    def test_file_command_reads_a_local_mp4(self):
+        from mipc_local.review import file_command
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "clip.mp4"
+            path.write_bytes(b"x")
+            command = file_command("ffmpeg", path, root, 1.5)
+            self.assertLess(command.index("-ss"), command.index("-i"))
+            self.assertIn(str(path.resolve()), command)
+            text = " ".join(command).lower()
+            self.assertNotIn("rtmp", text)
+            self.assertNotIn("http", text)
+            self.assertNotIn("cuvid", text)
+            other = root.parent / "mipc-local-outside.mp4"
+            other.write_bytes(b"x")
+            try:
+                with self.assertRaises(ValueError):
+                    file_command("ffmpeg", other, root, 0)
+            finally:
+                other.unlink(missing_ok=True)
+
+    def test_bar_marks_a_saved_file_without_inventing_motion(self):
+        import os
+        import tkinter as tk
+        from datetime import datetime
+
+        from mipc_local.review import FootageWindow, parse_box_segments
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                base = Path(folder)
+                path = base / "20261206-120000.mp4"
+                path.write_bytes(b"x")
+                start = datetime.strptime(
+                    "20261206120000", "%Y%m%d%H%M%S"
+                ).timestamp()
+                os.utime(path, (start + 60, start + 60))
+                window = FootageWindow(root, session=None, folder=base)
+                root.update()
+                self.assertTrue(window.bar.find_withtag("file"))
+                self.assertFalse(window.bar.find_withtag("motion"))
+                self.assertIn("Blue is saved footage", window.status.get())
+                parsed = parse_box_segments(
+                    {
+                        "segs_sdc": {
+                            "record_num": 1,
+                            "stm": [int(start * 1000)],
+                            "etm": [int((start + 10) * 1000)],
+                            "f": [8],
+                        }
+                    }
+                )
+                window.show_segments(parsed)
+                root.update()
+                self.assertTrue(window.bar.find_withtag("motion"))
+                self.assertIn("Orange is motion", window.status.get())
         finally:
             root.destroy()
 

@@ -286,6 +286,27 @@ class Session:
             record_task_set(nid, serial, enabled),
         )
 
+    def record_spans(
+        self, start_seconds: float, end_seconds: float
+    ) -> dict[str, object]:
+        """Read the camera's own record list. Do not open playback."""
+        if end_seconds < start_seconds:
+            raise HardwareError("Record range is reversed")
+        client = self._hardware_client()
+        serial = client.get_device_sn()
+        data = self._hardware_rpc(
+            client,
+            "ccm_box_get",
+            {
+                **sess(client.nid(), serial),
+                "dsn": serial,
+                "dflag": 8,
+                "dstart_time": int(start_seconds * 1000),
+                "dend_time": int(end_seconds * 1000),
+            },
+        )
+        return data
+
     def _hardware_client(self):
         if self._client is None:
             raise HardwareError("Connect first")
