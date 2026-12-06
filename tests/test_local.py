@@ -24,6 +24,12 @@ def tiny_jpeg():
     return buf.getvalue()
 
 
+def tiny_jpeg_at(width, height):
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), "red").save(buf, "JPEG")
+    return buf.getvalue()
+
+
 class GuardTests(unittest.TestCase):
     def test_private_and_port(self):
         self.assertEqual(assert_lan_host("192.168.1.20"), "192.168.1.20")
@@ -218,6 +224,44 @@ class LayoutTests(unittest.TestCase):
             self.assertEqual(frames["Camera"], frames["Change password"])
             self.assertLess(
                 frames["Change password"], root.winfo_width() * 0.6
+            )
+        finally:
+            root.destroy()
+
+    def test_picture_does_not_resize_the_window(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        jpeg = tiny_jpeg_at(1280, 720)
+        root = tk.Tk()
+        try:
+            view = Viewer(root)
+            root.update()
+            self.assertTrue(root.geometry().startswith("1000x700"))
+            opened = (root.winfo_width(), root.winfo_height())
+            view._show(jpeg)
+            root.update()
+            view._show(jpeg)
+            root.update()
+            self.assertEqual(
+                (root.winfo_width(), root.winfo_height()), opened
+            )
+            self.assertLessEqual(
+                view._photo.width(), view.stage.winfo_width()
+            )
+            self.assertLessEqual(
+                view._photo.height(), view.stage.winfo_height()
+            )
+            root.geometry("1200x800")
+            root.update()
+            view._show(jpeg)
+            root.update()
+            self.assertEqual(root.winfo_width(), 1200)
+            self.assertEqual(root.winfo_height(), 800)
+            self.assertGreater(view._photo.width(), 0)
+            self.assertLessEqual(
+                view._photo.width(), view.stage.winfo_width()
             )
         finally:
             root.destroy()

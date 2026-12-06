@@ -13,6 +13,9 @@ from mipc_local.session import Session
 # A failed frame waits this long, then Watch tries again.
 # A good frame does not wait. The camera, not this gap, sets the pace.
 WATCH_RETRY_S = 0.4
+DEFAULT_WINDOW = "1000x700"
+STAGE_W = 960
+STAGE_H = 540
 
 
 def _status_text(exc: BaseException) -> str:
@@ -45,6 +48,8 @@ class Viewer:
         self._latest = None
         self._paint_due = False
         self._frame_lock = threading.Lock()
+        self._picture = None
+        self._drawn = (0, 0)
         root.title("MIPC local")
         root.minsize(880, 640)
         stored = {"host": "", "username": ""}
@@ -102,10 +107,14 @@ class Viewer:
         self._move(pad, 2, 1, "Down", 0, -20)
         for column in range(3):
             pad.columnconfigure(column, minsize=88, uniform="move")
-        self.stage = ttk.Frame(self.root, padding=12)
-        self.stage.grid(row=1, column=0, sticky="nsew")
-        self.image = ttk.Label(self.stage, anchor="center")
-        self.image.pack(fill="both", expand=True)
+        self.stage = tk.Canvas(
+            self.root,
+            highlightthickness=0,
+            background=self.root.cget("background"),
+        )
+        self.stage.grid(row=1, column=0, sticky="nsew", padx=12, pady=12)
+        self.stage.bind("<Configure>", self._on_stage)
+        self.root.geometry(DEFAULT_WINDOW)
         bottom = ttk.Frame(self.root, padding=(12, 0, 12, 0))
         bottom.grid(row=2, column=0, sticky="ew")
         bottom.columnconfigure(0, weight=1, uniform="pane")
@@ -230,17 +239,51 @@ class Viewer:
         self.status.set("Moved")
 
     def _show(self, data: bytes) -> None:
-        from PIL import Image, ImageTk
+        from PIL import Image
 
-        image = Image.open(io.BytesIO(data))
+        with Image.open(io.BytesIO(data)) as source:
+            image = source.convert("RGB")
+        self._jpeg = data
+        self._present(image)
+
+    def _present(self, image: object) -> None:
+        self._picture = image
+        self._draw()
+
+    def _on_stage(self, event: tk.Event) -> None:
+        if event.widget is not self.stage or self._picture is None:
+            return
+        if (event.width, event.height) == self._drawn:
+            return
+        self._draw()
+
+    def _box(self) -> tuple[int, int]:
         width = self.stage.winfo_width()
         height = self.stage.winfo_height()
         if width < 100 or height < 100:
-            width, height = 960, 540
-        image.thumbnail((width, height))
-        self._photo = ImageTk.PhotoImage(image)
-        self._jpeg = data
-        self.image.configure(image=self._photo)
+            return STAGE_W, STAGE_H
+        return width, height
+
+    def _draw(self) -> None:
+        from PIL import ImageTk
+
+        if self._picture is None:
+            return
+        width, height = self._box()
+        frame = self._picture.copy()
+        frame.thumbnail((width, height))
+        self._photo = ImageTk.PhotoImage(frame)
+        center_x = max(self.stage.winfo_width(), 1) // 2
+        center_y = max(self.stage.winfo_height(), 1) // 2
+        self.stage.delete("pic")
+        self.stage.create_image(
+            center_x,
+            center_y,
+            image=self._photo,
+            anchor="center",
+            tags="pic",
+        )
+        self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
 
     def _remember(self):
         try:
@@ -406,16 +449,9 @@ class Viewer:
             self.root.after(0, lambda g=gen: self._paint_latest(g))
 
     def _show_rgb(self, data: bytes, width: int, height: int) -> None:
-        from PIL import Image, ImageTk
+        from PIL import Image
 
-        image = Image.frombytes("RGB", (width, height), data)
-        box_w = self.stage.winfo_width()
-        box_h = self.stage.winfo_height()
-        if box_w < 100 or box_h < 100:
-            box_w, box_h = 960, 540
-        image.thumbnail((box_w, box_h))
-        self._photo = ImageTk.PhotoImage(image)
-        self.image.configure(image=self._photo)
+        self._present(Image.frombytes("RGB", (width, height), data))
 
     def _watch_error(self, exc: BaseException, gen: int) -> None:
         if gen != self._watch_gen:
