@@ -10,13 +10,17 @@ from mipc_local.hardware import (
     MicSetup,
     MiscSetup,
     SpeakerSetup,
+    AlarmSetup,
+    MotionSetup,
     ack_error,
+    alarm_set,
     disk_set,
     image_get,
     image_set,
     level as check_level,
     mic_set,
     misc_set,
+    motion_set,
     parse_hardware,
     record_task_set,
     sess,
@@ -75,6 +79,8 @@ class Session:
         self._resolver = resolver
         self._client = None
         self._mic = None
+        self._motion = None
+        self._alarm = None
 
     def __repr__(self):
         return f"Session(host={self.host!r}, username={self.username!r})"
@@ -166,8 +172,18 @@ class Session:
         )
         mic = self._hardware_rpc(client, "ccm_mic_get", sess(nid, serial))
         disk = self._hardware_rpc(client, "ccm_disk_get", sess(nid, serial))
-        state = parse_hardware(image, misc, mic, speaker, disk)
+        motion = self._hardware_rpc(
+            client, "ccm_alert_dev_get", sess(nid, serial)
+        )
+        alarm = self._hardware_rpc(
+            client, "ccm_alert_action_get", sess(nid, serial)
+        )
+        state = parse_hardware(
+            image, misc, mic, speaker, disk, motion, alarm
+        )
         self._mic = state.mic
+        self._motion = state.motion
+        self._alarm = state.alarm
         return state
 
     def set_image(self, image: ImageSetup) -> None:
@@ -215,6 +231,47 @@ class Session:
             mic_set(client.nid(), client.get_device_sn(), updated),
         )
         self._mic = updated
+
+    def set_motion(
+        self, day: int, night: int, track: bool, face: bool
+    ) -> None:
+        if self._motion is None:
+            self.read_hardware()
+        current = self._motion
+        if not isinstance(current, MotionSetup):
+            raise HardwareError("Camera did not return motion")
+        updated = MotionSetup(
+            day=check_level(day),
+            night=check_level(night),
+            track=1 if track else 0,
+            face=1 if face else 0,
+            io_in=current.io_in,
+            io_out=current.io_out,
+        )
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_alert_dev_set",
+            motion_set(client.nid(), client.get_device_sn(), updated),
+        )
+        self._motion = updated
+
+    def set_alarm(self, enabled: bool) -> None:
+        if self._alarm is None:
+            self.read_hardware()
+        current = self._alarm
+        if not isinstance(current, AlarmSetup) or not current.actions:
+            raise HardwareError("Camera did not return an alarm")
+        updated = AlarmSetup(
+            enabled=1 if enabled else 0, actions=current.actions
+        )
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_alert_action_set",
+            alarm_set(client.nid(), client.get_device_sn(), updated),
+        )
+        self._alarm = updated
 
     def set_record(self, enabled: bool) -> None:
         client = self._hardware_client()

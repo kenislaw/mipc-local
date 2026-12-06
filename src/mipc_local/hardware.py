@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 LEVEL_MAX = 100
 NIGHT_MODES = ("auto", "day", "night")
+IO_MODES = ("Open", "Close")
 
 
 class HardwareError(ValueError):
@@ -53,12 +54,30 @@ class DiskSetup:
 
 
 @dataclass(frozen=True)
+class MotionSetup:
+    day: int
+    night: int
+    track: int
+    face: int
+    io_in: str
+    io_out: str
+
+
+@dataclass(frozen=True)
+class AlarmSetup:
+    enabled: int
+    actions: tuple[dict[str, object], ...]
+
+
+@dataclass(frozen=True)
 class HardwareState:
     image: ImageSetup
     misc: MiscSetup
     mic: MicSetup
     speaker: SpeakerSetup
     disk: DiskSetup
+    motion: MotionSetup
+    alarm: AlarmSetup
 
 
 def night_mode(value: str) -> str:
@@ -198,6 +217,70 @@ def disk_set(nid: str, serial: str, enabled: bool) -> dict[str, object]:
     }
 
 
+def _io_mode(value: str) -> str:
+    if value not in IO_MODES:
+        raise HardwareError("Camera did not return an input mode")
+    return value
+
+
+def motion_set(
+    nid: str, serial: str, motion: MotionSetup
+) -> dict[str, object]:
+    # Debounce, PIR, and sound level do not change on this camera.
+    if motion.track not in (0, 1) or motion.face not in (0, 1):
+        raise HardwareError("Tracking and face detection must be on or off")
+    return {
+        **sess(nid, serial),
+        "dconf": 1,
+        "dconf_io_in_mode": _io_mode(motion.io_in),
+        "dconf_io_out_mode": _io_mode(motion.io_out),
+        "dconf_motion_level": level(motion.day),
+        "dconf_motion_level_night": level(motion.night),
+        "dconf_motion_track_switch": motion.track,
+        "dconf_face_detect_switch": motion.face,
+    }
+
+
+def _flatten(obj: object, prefix: str = "") -> list[tuple[str, object]]:
+    parts: list[tuple[str, object]] = []
+    if isinstance(obj, list):
+        parts.append((prefix + "__x_countz_", len(obj)))
+    items = (
+        list(obj.items())
+        if isinstance(obj, dict)
+        else list(enumerate(obj))
+    )
+    for key, value in items:
+        name = str(key)
+        zero = name == "0"
+        if prefix == "":
+            path = "" if zero else "d" + name
+        else:
+            path = prefix if zero else prefix + "_" + name
+        if isinstance(value, (dict, list)):
+            if not isinstance(value, list):
+                parts.append((path, 1))
+            parts.extend(_flatten(value, path))
+        else:
+            parts.append((path, value))
+    return parts
+
+
+def alarm_set(
+    nid: str, serial: str, alarm: AlarmSetup
+) -> dict[str, object]:
+    if alarm.enabled not in (0, 1):
+        raise HardwareError("Alarm must be on or off")
+    if not alarm.actions:
+        raise HardwareError("Camera did not return an alarm")
+    nested: dict[str, object] = {
+        "sess": {"nid": nid, "sn": serial},
+        "enable": alarm.enabled,
+        "actions": [dict(item) for item in alarm.actions],
+    }
+    return dict(_flatten(nested))
+
+
 def ack_error(parsed: object) -> str:
     if not isinstance(parsed, dict):
         return "Camera did not answer"
@@ -285,12 +368,66 @@ def parse_disk(data: object) -> DiskSetup:
     return DiskSetup(True, enabled, max(0, size), max(0, free))
 
 
+def _shown_io(value: object) -> str:
+    text = str(value or "")
+    if text not in IO_MODES:
+        raise HardwareError("Camera did not return an input mode")
+    return text
+
+
+def parse_motion(data: object) -> MotionSetup:
+    conf = data.get("conf") if isinstance(data, dict) else None
+    if not isinstance(conf, dict):
+        raise HardwareError("Camera did not return motion")
+    return MotionSetup(
+        day=_shown_level(conf.get("motion_level")),
+        night=_shown_level(conf.get("motion_level_night")),
+        track=_bit(conf.get("motion_track_switch")),
+        face=_bit(conf.get("face_detect_switch")),
+        io_in=_shown_io(conf.get("io_in_mode")),
+        io_out=_shown_io(conf.get("io_out_mode")),
+    )
+
+
+def _plain(value: object) -> object:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    raise HardwareError("Camera did not return an alarm")
+
+
+def parse_alarm(data: object) -> AlarmSetup:
+    if not isinstance(data, dict):
+        raise HardwareError("Camera did not return an alarm")
+    raw = data.get("actions")
+    if not isinstance(raw, list) or not raw:
+        raise HardwareError("Camera did not return an alarm")
+    actions: list[dict[str, object]] = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("name"):
+            raise HardwareError("Camera did not return an alarm")
+        copied = _plain(item)
+        if not isinstance(copied, dict):
+            raise HardwareError("Camera did not return an alarm")
+        actions.append(copied)
+    return AlarmSetup(
+        enabled=_bit(data.get("enable")), actions=tuple(actions)
+    )
+
+
 def parse_hardware(
     image: object,
     misc: object,
     mic: object,
     speaker: object,
     disk: object,
+    motion: object,
+    alarm: object,
 ) -> HardwareState:
     return HardwareState(
         image=parse_image(image),
@@ -298,6 +435,8 @@ def parse_hardware(
         mic=parse_mic(mic),
         speaker=parse_speaker(speaker),
         disk=parse_disk(disk),
+        motion=parse_motion(motion),
+        alarm=parse_alarm(alarm),
     )
 
 
