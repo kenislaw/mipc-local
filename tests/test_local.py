@@ -638,6 +638,71 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(task["dtask_sch_full_time"], 1)
         self.assertNotIn("dtype", task)
 
+    def test_motion_sends_only_fields_that_read_back(self):
+        from mipc_local.hardware import (
+            AlarmSetup,
+            MotionSetup,
+            alarm_set,
+            motion_set,
+            parse_alarm,
+            parse_motion,
+        )
+
+        motion = parse_motion(
+            {
+                "conf": {
+                    "io_in_mode": "Open",
+                    "io_out_mode": "Close",
+                    "motion_level": 90,
+                    "motion_level_night": 80,
+                    "motion_track_switch": 1,
+                    "face_detect_switch": 0,
+                    "audio_level": 60,
+                    "motion_debounce_time": 8000,
+                    "pir_debounce_time": 8000,
+                }
+            }
+        )
+        self.assertEqual(motion.track, 1)
+        self.assertEqual(motion.face, 0)
+        self.assertEqual(motion.io_out, "Close")
+        sent = motion_set("nid", "abc", motion)
+        self.assertEqual(sent["dconf_motion_level"], 90)
+        self.assertEqual(sent["dconf_motion_level_night"], 80)
+        self.assertEqual(sent["dconf_motion_track_switch"], 1)
+        self.assertNotIn("dconf_audio_level", sent)
+        self.assertNotIn("dconf_motion_debounce_time", sent)
+        self.assertNotIn("dconf_pir_debounce_time", sent)
+        with self.assertRaises(Exception):
+            motion_set(
+                "nid",
+                "abc",
+                MotionSetup(90, 90, 2, 0, "Open", "Open"),
+            )
+        with self.assertRaises(Exception):
+            parse_motion({"conf": {"io_in_mode": "Colse"}})
+        alarm = parse_alarm(
+            {
+                "enable": 0,
+                "sch": {"enable": 0, "full_time": 0},
+                "actions": [
+                    {
+                        "name": "motion_alert",
+                        "enable": 1,
+                        "srcs": [{"devs": ["motion"]}],
+                    }
+                ],
+            }
+        )
+        body = alarm_set(
+            "nid", "abc", AlarmSetup(0, alarm.actions)
+        )
+        self.assertEqual(body["denable"], 0)
+        self.assertEqual(body["dactions_name"], "motion_alert")
+        self.assertEqual(body["dactions_srcs_devs"], "motion")
+        self.assertNotIn("dsch", body)
+        self.assertNotIn("dsch_enable", body)
+
     def test_session_keeps_the_microphone_identity(self):
         from mipc_local.hardware import HardwareError, ImageSetup
 
@@ -683,6 +748,33 @@ class HardwareTests(unittest.TestCase):
                         ]
                     },
                     "ccm_disk_get": {"disks": []},
+                    "ccm_alert_dev_get": {
+                        "conf": {
+                            "io_in_mode": "Open",
+                            "io_out_mode": "Open",
+                            "motion_level": 90,
+                            "motion_level_night": 90,
+                            "motion_track_switch": 0,
+                            "face_detect_switch": 0,
+                        }
+                    },
+                    "ccm_alert_action_get": {
+                        "enable": 0,
+                        "actions": [
+                            {
+                                "name": "motion_alert",
+                                "token": "motion_alert",
+                                "enable": 1,
+                                "srcs": [{"devs": ["motion"]}],
+                            },
+                            {
+                                "name": "io_alert",
+                                "token": "io_alert",
+                                "enable": 1,
+                                "srcs": [{"devs": ["io"]}],
+                            },
+                        ],
+                    },
                 }
                 body = dict(bodies.get(name, {}))
                 body["ret"] = {"code": "", "reason": "", "sub": ""}
@@ -701,6 +793,9 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(state.image.mode, "auto")
         self.assertEqual(state.misc.power_freq, 1)
         self.assertFalse(state.disk.present)
+        self.assertEqual(state.motion.day, 90)
+        self.assertEqual(state.motion.track, 0)
+        self.assertEqual(state.alarm.enabled, 0)
         session.set_image(ImageSetup("night", 50, 60, 70, 6))
         name, data = session._client.calls[-1]
         self.assertEqual(name, "ccm_img_set")
@@ -721,6 +816,22 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(disk_body["dtype"], "")
         self.assertEqual(task_body["dtask_sch_full_time"], 1)
         self.assertEqual(task_body["dtask_sch_enable"], 1)
+        session.set_motion(80, 70, True, False)
+        name, data = session._client.calls[-1]
+        self.assertEqual(name, "ccm_alert_dev_set")
+        self.assertEqual(data["dconf_motion_level"], 80)
+        self.assertEqual(data["dconf_motion_level_night"], 70)
+        self.assertEqual(data["dconf_motion_track_switch"], 1)
+        self.assertEqual(data["dconf_face_detect_switch"], 0)
+        self.assertEqual(data["dconf_io_in_mode"], "Open")
+        self.assertEqual(data["dconf_io_out_mode"], "Open")
+        self.assertNotIn("dconf_audio_level", data)
+        session.set_alarm(True)
+        name, data = session._client.calls[-1]
+        self.assertEqual(name, "ccm_alert_action_set")
+        self.assertEqual(data["denable"], 1)
+        self.assertEqual(data["dactions_name"], "motion_alert")
+        self.assertEqual(data["dactions_1_name"], "io_alert")
 
 
 class WindowTests(unittest.TestCase):

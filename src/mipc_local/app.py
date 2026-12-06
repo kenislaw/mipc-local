@@ -102,6 +102,11 @@ class Viewer:
         self.mic_mute = tk.BooleanVar(value=False)
         self.speaker_level = tk.IntVar(value=0)
         self.record = tk.BooleanVar(value=False)
+        self.motion_day = tk.IntVar(value=0)
+        self.motion_night = tk.IntVar(value=0)
+        self.motion_track = tk.BooleanVar(value=False)
+        self.motion_face = tk.BooleanVar(value=False)
+        self.alarm = tk.BooleanVar(value=False)
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.segment = tk.StringVar(
             value=f"{segment_choice(stored)} min"
@@ -315,6 +320,28 @@ class Viewer:
         ttk.Label(right, text="Keeps 30 days").grid(
             row=5, column=0, columnspan=2, sticky="w"
         )
+        self._scale(right, 6, "Day motion", self.motion_day, "motion")
+        self._scale(right, 7, "Night motion", self.motion_night, "motion")
+        flags = ttk.Frame(right)
+        flags.grid(row=8, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(
+            flags,
+            text="Track",
+            variable=self.motion_track,
+            command=self._apply_motion,
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Checkbutton(
+            flags,
+            text="Face",
+            variable=self.motion_face,
+            command=self._apply_motion,
+        ).grid(row=0, column=1, sticky="w", padx=(0, 8))
+        ttk.Checkbutton(
+            flags,
+            text="Alarm",
+            variable=self.alarm,
+            command=self._apply_alarm,
+        ).grid(row=0, column=2, sticky="w")
 
     def _scale(
         self,
@@ -353,6 +380,8 @@ class Viewer:
             self._apply_mic()
         if "speaker" in pending:
             self._apply_speaker()
+        if "motion" in pending:
+            self._apply_motion()
 
     def _image_setup(self) -> ImageSetup:
         return ImageSetup(
@@ -414,6 +443,25 @@ class Viewer:
         text = "Recording on" if enabled else "Recording off"
         self._run_hardware(lambda: self.session.set_record(enabled), text)
 
+    def _apply_motion(self) -> None:
+        if self._hold:
+            return
+        day = self.motion_day.get()
+        night = self.motion_night.get()
+        track = bool(self.motion_track.get())
+        face = bool(self.motion_face.get())
+        self._run_hardware(
+            lambda: self.session.set_motion(day, night, track, face),
+            "Motion saved",
+        )
+
+    def _apply_alarm(self) -> None:
+        if self._hold:
+            return
+        enabled = bool(self.alarm.get())
+        text = "Alarm on" if enabled else "Alarm off"
+        self._run_hardware(lambda: self.session.set_alarm(enabled), text)
+
     def _run_hardware(self, action, status: str) -> None:
         if self.session is None:
             self.status.set("Connect first")
@@ -459,6 +507,11 @@ class Viewer:
             self.speaker_level.set(state.speaker.level)
             self.disk_label.set(disk_text(state.disk))
             self.record.set(bool(state.disk.enabled))
+            self.motion_day.set(state.motion.day)
+            self.motion_night.set(state.motion.night)
+            self.motion_track.set(bool(state.motion.track))
+            self.motion_face.set(bool(state.motion.face))
+            self.alarm.set(bool(state.alarm.enabled))
             if self._record_button is not None:
                 if state.disk.present:
                     self._record_button.state(["!disabled"])
