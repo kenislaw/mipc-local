@@ -2,19 +2,29 @@
 
 import io
 import re
+import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 from mipc_local.config import config_path, load_config, save_config
 from mipc_local.session import Session
 
-WATCH_MS = 2000
+# A failed frame waits this long, then Watch tries again.
+# A good frame does not wait. The camera, not this gap, sets the pace.
+WATCH_RETRY_S = 0.4
 
 
-def _status_text(exc):
+def _status_text(exc: BaseException) -> str:
     text = str(exc).replace("\n", " ")
     text = re.sub(r"https?://\S+", "[camera]", text)
     return text[:300]
+
+
+def watch_wait(failed: bool) -> float:
+    if failed:
+        return WATCH_RETRY_S
+    return 0.0
 
 
 class Viewer:
@@ -25,7 +35,11 @@ class Viewer:
         self.session = None
         self._photo = None
         self._jpeg = None
-        self._watch_job = None
+        self._watch_thread = None
+        self._watch_gen = 0
+        self._watch_stop = threading.Event()
+        self._camera = threading.Lock()
+        self._frame_at = 0.0
         root.title("MIPC local")
         root.minsize(720, 520)
         stored = {"host": "", "username": ""}
@@ -67,8 +81,10 @@ class Viewer:
         ttk.Button(pad, text="Up", command=lambda: self.nudge(0, 20)).pack(side="left", padx=4)
         ttk.Button(pad, text="Down", command=lambda: self.nudge(0, -20)).pack(side="left")
         ttk.Button(pad, text="Right", command=lambda: self.nudge(20, 0)).pack(side="left", padx=4)
-        self.image = ttk.Label(self.root)
-        self.image.pack(fill="both", expand=True, padx=8, pady=4)
+        self.stage = ttk.Frame(self.root)
+        self.stage.pack(fill="both", expand=True, padx=8, pady=4)
+        self.image = ttk.Label(self.stage)
+        self.image.pack(fill="both", expand=True)
         ttk.Label(self.root, textvariable=self.status, padding=8).pack(fill="x")
 
     def _row(self, form, row, label, variable, secret):
@@ -80,6 +96,7 @@ class Viewer:
 
     def connect(self) -> None:
         self._stop_watch()
+        self.watch.set(False)
         try:
             session = self.session_factory(
                 self.host.get(), self.username.get(), self.password.get()
@@ -102,7 +119,8 @@ class Viewer:
             self.status.set("New password does not match")
             return
         try:
-            self.session.set_password(self.password.get(), new)
+            with self._camera:
+                self.session.set_password(self.password.get(), new)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
@@ -111,20 +129,18 @@ class Viewer:
         self.confirm_password.set("")
         self.status.set("Password set")
 
-    def snapshot(self):
+    def snapshot(self) -> None:
         if self.session is None:
             self.status.set("Connect first")
             return
         try:
-            data = self.session.snapshot()
-            self._show(data)
+            with self._camera:
+                data = self.session.snapshot()
         except Exception as exc:
-            self._stop_watch()
             self.status.set(_status_text(exc))
             return
+        self._show(data)
         self.status.set(f"Snapshot {len(data)} bytes")
-        if self.watch.get():
-            self._schedule()
 
     def save(self):
         if not self._jpeg:
@@ -147,17 +163,22 @@ class Viewer:
             self.status.set("Connect first")
             return
         try:
-            self.session.nudge(tilt_x, tilt_y)
+            with self._camera:
+                self.session.nudge(tilt_x, tilt_y)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
         self.status.set("Moved")
 
-    def _show(self, data):
+    def _show(self, data: bytes) -> None:
         from PIL import Image, ImageTk
 
         image = Image.open(io.BytesIO(data))
-        image.thumbnail((960, 540))
+        width = self.stage.winfo_width()
+        height = self.stage.winfo_height()
+        if width < 100 or height < 100:
+            width, height = 960, 540
+        image.thumbnail((width, height))
         self._photo = ImageTk.PhotoImage(image)
         self._jpeg = data
         self.image.configure(image=self._photo)
@@ -168,20 +189,72 @@ class Viewer:
         except OSError as exc:
             self.status.set(_status_text(exc))
 
-    def _toggle_watch(self):
+    def _toggle_watch(self) -> None:
         if self.watch.get():
-            self.snapshot()
-        else:
-            self._stop_watch()
-
-    def _schedule(self):
+            if self.session is None:
+                self.watch.set(False)
+                self.status.set("Connect first")
+                return
+            self._start_watch()
+            return
         self._stop_watch()
-        self._watch_job = self.root.after(WATCH_MS, self.snapshot)
 
-    def _stop_watch(self):
-        if self._watch_job is not None:
-            self.root.after_cancel(self._watch_job)
-            self._watch_job = None
+    def _start_watch(self) -> None:
+        self._stop_watch()
+        self._watch_stop.clear()
+        self._watch_gen += 1
+        gen = self._watch_gen
+        self._frame_at = 0.0
+        thread = threading.Thread(
+            target=self._watch_loop,
+            args=(gen,),
+            name="mipc-watch",
+            daemon=True,
+        )
+        self._watch_thread = thread
+        thread.start()
+
+    def _watch_loop(self, gen: int) -> None:
+        while gen == self._watch_gen:
+            failed = False
+            try:
+                with self._camera:
+                    if gen != self._watch_gen or self.session is None:
+                        return
+                    data = self.session.snapshot()
+            except Exception as exc:
+                failed = True
+                self.root.after(
+                    0, lambda e=exc, g=gen: self._watch_error(e, g)
+                )
+            else:
+                self.root.after(
+                    0, lambda d=data, g=gen: self._watch_frame(d, g)
+                )
+            if self._watch_stop.wait(watch_wait(failed)):
+                return
+
+    def _watch_error(self, exc: BaseException, gen: int) -> None:
+        if gen != self._watch_gen:
+            return
+        self.status.set(_status_text(exc))
+
+    def _watch_frame(self, data: bytes, gen: int) -> None:
+        if gen != self._watch_gen:
+            return
+        self._show(data)
+        now = time.perf_counter()
+        if self._frame_at:
+            gap = max(now - self._frame_at, 0.001)
+            self.status.set(f"Watching {1 / gap:.1f} fps")
+        else:
+            self.status.set("Watching")
+        self._frame_at = now
+
+    def _stop_watch(self) -> None:
+        self._watch_gen += 1
+        self._watch_stop.set()
+        self._watch_thread = None
 
 
 def main():
