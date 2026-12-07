@@ -736,6 +736,52 @@ class WatchPaceTests(unittest.TestCase):
             play.find_ffmpeg = previous
             root.destroy()
 
+    def test_a_dropped_copy_that_ran_copies_again(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        previous = play.find_ffmpeg
+        play.find_ffmpeg = lambda *_args, **_kw: "ffmpeg"
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            view.copy_pc.set(True)
+            log: list[bool] = []
+
+            def stream(_gen: int, copying: bool) -> bool:
+                log.append(copying)
+                if len(log) == 3:
+                    view._watch_stop.set()
+                    return True
+                # The first stream shows a picture, then drops.
+                view._stream_went_live = len(log) == 1
+                return False
+
+            view._stream_loop = stream
+            view._hold_stream = lambda: None
+            view._one_snapshot = lambda _gen: None
+            view._watch_gen = 1
+            view._watch_loop(1)
+            # Ran then dropped: copy again. Never live: one direct try.
+            self.assertEqual(log, [True, True, False])
+        finally:
+            play.find_ffmpeg = previous
+            root.destroy()
+
+    def test_stream_commands_time_out_a_silent_camera(self) -> None:
+        from mipc_local.archive import copy_command, tee_command
+        from mipc_local.play import READ_TIMEOUT_US, decode_command
+
+        self.assertEqual(READ_TIMEOUT_US, "10000000")
+        url = "rtmp://192.168.1.9/live"
+        for command in (
+            decode_command("ffmpeg", url),
+            copy_command("ffmpeg", url, "a.mp4", 1800),
+            tee_command("ffmpeg", url, "a.mp4", 1800),
+        ):
+            at = command.index("-rw_timeout")
+            self.assertEqual(command[at + 1], READ_TIMEOUT_US)
+            self.assertLess(at, command.index("-i"))
+
     def test_a_stopped_watch_does_not_extend_the_gap(self) -> None:
         root = tk.Tk()
         root.withdraw()
