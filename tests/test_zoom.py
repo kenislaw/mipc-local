@@ -81,18 +81,20 @@ class ViewerZoomTests(unittest.TestCase):
         self.assertEqual(coords, [left, top, left + shown_w, top + shown_h])
 
     def test_magnification_is_exact_on_a_big_stage(self) -> None:
-        # 1x never scales the picture up; 2x must then be twice that.
+        # 1x fills the stage; 2x must then be twice that.
         with mock.patch.object(self.viewer, "_box", return_value=(1920, 1080)):
             self.viewer._draw()
-            self.assertEqual(self.viewer._placed[2:4], (1280, 720))
+            self.assertEqual(self.viewer._placed[2:4], (1920, 1080))
             self.viewer._zoom = 2.0
             self.viewer._draw()
-            self.assertEqual(self.viewer._placed[2:4], (1280, 720))
+            self.assertEqual(self.viewer._placed[2:4], (1920, 1080))
             crop = self.viewer._placed[4]
             self.assertEqual(crop[2] - crop[0], 640)
 
     def test_a_wide_stage_keeps_the_shape(self) -> None:
         with mock.patch.object(self.viewer, "_box", return_value=(1600, 600)):
+            self.viewer._draw()
+            self.assertEqual(self.viewer._placed[2:4], (1066, 600))
             self.viewer._zoom = 2.0
             self.viewer._draw()
             self.assertEqual(self.viewer._placed[2:4], (1066, 600))

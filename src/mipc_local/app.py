@@ -1732,23 +1732,25 @@ class Viewer:
         width, height = self._box()
         source_w, source_h = self._picture.size
         crop = (0, 0, source_w, source_h)
+        # The picture fits the stage, larger or smaller than the camera
+        # size, so Picture only and full screen fill the screen. A zoomed
+        # view has that same size, so "2x" is exactly twice the 1x view.
+        # Bilinear is the preview. The saved file keeps the camera
+        # picture. At twice the camera size or more, nearest is pixel
+        # doubling: the same look at about half the cost (#113).
+        base = min(width / source_w, height / source_h)
+        size = (max(1, int(source_w * base)), max(1, int(source_h * base)))
+        upscale = base * self._zoom
+        method = Image.NEAREST if upscale >= 2 else Image.BILINEAR
         if self._zoom > 1:
             crop = zoom_box(
                 source_w, source_h, self._zoom, *self._focus
             )
-            # The zoomed view has the size the whole picture has at 1x,
-            # which never scales up, so "2x" is exactly twice and a
-            # zoomed frame costs what a 1x frame costs.
-            base = min(1.0, width / source_w, height / source_h)
-            frame = self._picture.crop(crop).resize(
-                (max(1, int(source_w * base)), max(1, int(source_h * base))),
-                Image.BILINEAR,
-            )
+            frame = self._picture.crop(crop).resize(size, method)
+        elif size == self._picture.size:
+            frame = self._picture
         else:
-            frame = self._picture.copy()
-            # Bilinear is the preview. The saved file keeps the camera
-            # picture.
-            frame.thumbnail((width, height), Image.BILINEAR)
+            frame = self._picture.resize(size, method, reducing_gap=2.0)
         self._photo = ImageTk.PhotoImage(frame)
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
