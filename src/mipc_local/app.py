@@ -454,6 +454,9 @@ class Viewer:
         ttk.Button(camera, text="Connect", command=self.connect).grid(
             row=3, column=1, sticky="sew", pady=(8, 0)
         )
+        ttk.Button(
+            camera, text="Settings", command=self._open_settings
+        ).grid(row=3, column=0, sticky="sew", pady=(8, 0), padx=(0, 8))
         ttk.Checkbutton(
             camera,
             text="Browser page for other devices (plain HTTP)",
@@ -568,6 +571,26 @@ class Viewer:
             end=self._end_card,
             notice=self._open_notice,
         )
+
+    def _open_settings(self) -> None:
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        from mipc_local.settings import SettingsWindow
+
+        current = getattr(self, "_settings", None)
+        if current is not None:
+            try:
+                alive = bool(current.window.winfo_exists())
+            except tk.TclError:
+                alive = False
+            if alive:
+                current.window.lift()
+                return
+        # Kept before the first read, which keeps the window taking
+        # input: a second click then finds this window.
+        self._settings = SettingsWindow(self.root, self)
+        self._settings.refresh()
 
     def _field(
         self,
