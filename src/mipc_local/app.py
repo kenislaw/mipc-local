@@ -1463,7 +1463,13 @@ class Viewer:
         self._end_browser_sessions()
         save_error = self._remember()
         note = self._load_hardware()
+        if getattr(self, "_destroyed", False):
+            # Closed during the read: _close already stopped the workers,
+            # and nothing may start them again.
+            return
         self._load_positions()
+        if getattr(self, "_destroyed", False):
+            return
         self.status.set(save_error or note or "Connected")
         if (
             self.watch.get()

@@ -41,6 +41,45 @@ class WindowCloseTests(unittest.TestCase):
         self.assertEqual(viewer.status.get(), "The window closed")
 
 
+    def test_closing_during_connect_starts_nothing(self) -> None:
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk unavailable: {exc}")
+        done: list[str] = []
+
+        class Slow:
+            def __init__(self, *_args: object) -> None:
+                pass
+
+            def connect(self) -> str:
+                return ""
+
+            def read_hardware(self) -> object:
+                time.sleep(0.3)
+                raise RuntimeError("not reached in time")
+
+            def read_patrol(self) -> bool:
+                done.append("read_patrol")
+                return False
+
+            def stream_url(self) -> str:
+                return ""
+
+        with tempfile.TemporaryDirectory() as folder:
+            viewer = Viewer(
+                root,
+                session_factory=Slow,
+                config_file=Path(folder) / "config.json",
+            )
+            for name in ("_start_watch", "_sync_copy", "_start_ping"):
+                setattr(viewer, name, lambda name=name: done.append(name))
+            root.update()
+            root.after(100, viewer._close)
+            viewer.connect()
+        self.assertEqual(done, [])
+
+
 class StaleReadTests(unittest.TestCase):
     def setUp(self) -> None:
         try:

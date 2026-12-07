@@ -355,6 +355,18 @@ def _own_copies(folder: Path) -> list[tuple[float, Path]]:
     return found
 
 
+def _recorded_at(path: Path) -> float | None:
+    """Start time from the dated name, in local time.
+
+    The modified time is not the recording time: finalize_closed
+    rewrites each copy after it closes.
+    """
+    try:
+        return time.mktime(time.strptime(path.stem, "%Y%m%d-%H%M%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def prune(
     folder: Path,
     now: float | None = None,
@@ -379,8 +391,11 @@ def prune(
     if free_bytes is None:
         free_bytes = lambda root: shutil.disk_usage(root).free
     newest_kept = moment - RESERVE_KEEPS_S
+    # Dated names sort in recording order.
+    kept.sort(key=lambda path: path.name)
     while kept and free_bytes(folder) < reserve:
-        if kept[0].stat().st_mtime >= newest_kept:
+        started = _recorded_at(kept[0])
+        if started is None or started >= newest_kept:
             break
         oldest = kept.pop(0)
         try:
