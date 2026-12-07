@@ -1084,6 +1084,8 @@ class Viewer:
                 and not self._card
             ):
                 self._start_watch()
+            else:
+                self._sync_copy()
             self.status.set("Picture size saved.")
         finally:
             notice.close()
@@ -1371,6 +1373,7 @@ class Viewer:
         with Image.open(io.BytesIO(data)) as source:
             image = source.convert("RGB")
         self._jpeg = data
+        self._motion_box = None
         self._present(image)
 
     def _present(self, image: "Image.Image") -> None:
@@ -1588,6 +1591,8 @@ class Viewer:
             copying = use_copy(asked, copy_failed)
             if self._stream_loop(gen, copying):
                 return
+            if gen != self._watch_gen or self._watch_stop.is_set():
+                return
             copy_failed = copying
             self._hold_stream()
             self._one_snapshot(gen)
@@ -1710,6 +1715,9 @@ class Viewer:
                 player = open_player(decode_command(ffmpeg, url))
         except (OSError, ValueError):
             return False
+        if gen != self._watch_gen or self._watch_stop.is_set():
+            stop_player(player)
+            return True
         if player.stdout is None or player.stderr is None:
             stop_player(player)
             return False
@@ -1754,6 +1762,8 @@ class Viewer:
         timer.start()
         pending = bytearray()
         try:
+            if gen != self._watch_gen or self._watch_stop.is_set():
+                return True
             self._player = player
             self._decode = decode
             while "size" not in found:
@@ -1874,6 +1884,7 @@ class Viewer:
         self._watch_stop.set()
         player = self._player
         decode = self._decode
+        thread = self._watch_thread
         self._player = None
         self._decode = None
         self._watch_thread = None
@@ -1882,6 +1893,9 @@ class Viewer:
         if player is not None:
             terminate_player(player)
         if decode is not None or player is not None:
+            self._hold_stream()
+            return
+        if thread is not None and thread.is_alive():
             self._hold_stream()
 
 
@@ -1948,11 +1962,34 @@ class Viewer:
         self._copy_gen += 1
         self._copy_stop.set()
         player = self._copy_player
+        thread = self._copy_thread
         self._copy_player = None
         self._copy_thread = None
         if player is not None:
             terminate_player(player)
             self._hold_stream()
+            return
+        if thread is not None and thread.is_alive():
+            self._hold_stream()
+
+    def _wait_for_copy(self, gen: int) -> bool:
+        while time.monotonic() < self._stream_free_at:
+            if (
+                gen != self._copy_gen
+                or self._copy_stop.is_set()
+                or self.watch.get()
+            ):
+                return True
+            remain = self._stream_free_at - time.monotonic()
+            if remain <= 0:
+                break
+            if self._copy_stop.wait(min(1.0, remain)):
+                return True
+        return (
+            gen != self._copy_gen
+            or self._copy_stop.is_set()
+            or self.watch.get()
+        )
 
     def _copy_loop(self, gen: int) -> None:
         from mipc_local.archive import (
@@ -1973,56 +2010,86 @@ class Viewer:
         if ffmpeg is None or self.session is None:
             self.root.after(0, self._missing_ffmpeg)
             return
+        while gen == self._copy_gen and not self._copy_stop.is_set():
+            if self.watch.get() or self._wait_for_copy(gen):
+                return
+            player = None
+            try:
+                folder = prepare_folder(self._footage_path())
+                prune(folder)
+                seconds = segment_seconds(self._minutes())
+                with self._camera:
+                    if (
+                        gen != self._copy_gen
+                        or self.session is None
+                        or self.watch.get()
+                    ):
+                        return
+                    url = self.session.stream_url(
+                        _picture_token(self.picture.get())
+                    )
+                player = open_player(
+                    copy_command(
+                        ffmpeg, url, segment_pattern(folder), seconds
+                    )
+                )
+            except Exception as exc:
+                if gen != self._copy_gen or self._copy_stop.is_set():
+                    return
+                self._hold_stream()
+                self.root.after(
+                    0, lambda e=exc, g=gen: self._copy_fail(g, e)
+                )
+                continue
+            if (
+                gen != self._copy_gen
+                or self._copy_stop.is_set()
+                or self.watch.get()
+            ):
+                stop_player(player)
+                return
+            if player.stderr is None:
+                stop_player(player)
+                self._hold_stream()
+                continue
+            threading.Thread(
+                target=drain,
+                args=(player.stderr,),
+                name="mipc-archive-log",
+                daemon=True,
+            ).start()
+            self._copy_player = player
+            self.root.after(0, lambda g=gen: self._copy_note(g, False))
+            try:
+                while (
+                    gen == self._copy_gen and not self._copy_stop.is_set()
+                ):
+                    if player.poll() is not None:
+                        break
+                    if self._copy_stop.wait(30):
+                        return
+                    try:
+                        prune(folder)
+                    except OSError:
+                        return
+            finally:
+                if self._copy_player is player:
+                    self._copy_player = None
+                stop_player(player)
+            if gen != self._copy_gen or self._copy_stop.is_set():
+                return
+            self._hold_stream()
+            self.root.after(0, lambda g=gen: self._copy_wait(g))
+
+    def _copy_fail(self, gen: int, exc: BaseException) -> None:
         if gen != self._copy_gen or self.watch.get():
             return
-        try:
-            folder = prepare_folder(self._footage_path())
-            prune(folder)
-            seconds = segment_seconds(self._minutes())
-            with self._camera:
-                if gen != self._copy_gen or self.session is None:
-                    return
-                url = self.session.stream_url(
-                    _picture_token(self.picture.get())
-                )
-            player = open_player(
-                copy_command(
-                    ffmpeg, url, segment_pattern(folder), seconds
-                )
-            )
-        except Exception as exc:
-            self.root.after(
-                0, lambda e=exc: self.status.set(_status_text(e))
-            )
+        self.status.set(_status_text(exc))
+
+    def _copy_wait(self, gen: int) -> None:
+        if gen != self._copy_gen or self.watch.get():
             return
-        if player.stderr is None:
-            stop_player(player)
-            return
-        threading.Thread(
-            target=drain,
-            args=(player.stderr,),
-            name="mipc-archive-log",
-            daemon=True,
-        ).start()
-        self._copy_player = player
-        self.root.after(0, lambda g=gen: self._copy_note(g, False))
-        try:
-            while gen == self._copy_gen and not self._copy_stop.is_set():
-                if player.poll() is not None:
-                    self.root.after(
-                        0, lambda g=gen: self._copy_note(g, True)
-                    )
-                    return
-                if self._copy_stop.wait(30):
-                    return
-                try:
-                    prune(folder)
-                except OSError:
-                    return
-        finally:
-            if self._copy_player is player:
-                self._copy_player = None
-            stop_player(player)
+        self.status.set("Copy waiting")
 
     def _missing_ffmpeg(self) -> None:
         self.status.set("ffmpeg is not on PATH")
