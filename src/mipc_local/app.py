@@ -455,6 +455,7 @@ class Viewer:
         self._connecting = False
         self._scale_job = None
         self._scale_pending: set[str] = set()
+        self._hardware_sent = 0
         self._record_button = None
         self._window_job = None
         self._restored = window_size(stored)
@@ -609,6 +610,7 @@ class Viewer:
         close = root.destroy
 
         def destroy() -> None:
+            self._destroyed = True
             self._cancel_window_timer()
             close()
 
@@ -1004,6 +1006,8 @@ class Viewer:
             self.status.set("Connect first")
             return
         session = self.session
+        # A change sent while a hardware read waits makes that read old.
+        self._hardware_sent += 1
 
         def same_session() -> None:
             # A Connect can finish while this waits for the lock; the
@@ -1050,6 +1054,10 @@ class Viewer:
                 except tk.TclError:
                     pump = False
             thread.join(0.02)
+        if getattr(self, "_destroyed", False):
+            # The window closed while the request ran. Callers draw the
+            # answer next, and a destroyed window raises TclError.
+            raise RuntimeError("The window closed")
         error = box.get("error")
         if isinstance(error, BaseException):
             raise error
@@ -1337,10 +1345,17 @@ class Viewer:
         read = getattr(self.session, "read_hardware", None)
         if read is None:
             return ""
-        try:
-            state = self._camera_call(read)
-        except Exception as exc:
-            return _status_text(exc)
+        # A control used during the read is sent after it, because the
+        # read holds the camera. Read again so the window shows the
+        # camera as it is now, not as it was before that change.
+        for _attempt in range(3):
+            sent = self._hardware_sent
+            try:
+                state = self._camera_call(read)
+            except Exception as exc:
+                return _status_text(exc)
+            if sent == self._hardware_sent:
+                break
         self._show_hardware(state)
         note = self._restore_sliders(state)
         if state.disk.present and state.disk.enabled:
@@ -1448,7 +1463,13 @@ class Viewer:
         self._end_browser_sessions()
         save_error = self._remember()
         note = self._load_hardware()
+        if getattr(self, "_destroyed", False):
+            # Closed during the read: _close already stopped the workers,
+            # and nothing may start them again.
+            return
         self._load_positions()
+        if getattr(self, "_destroyed", False):
+            return
         self.status.set(save_error or note or "Connected")
         if (
             self.watch.get()

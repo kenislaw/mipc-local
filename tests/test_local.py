@@ -646,14 +646,19 @@ class PlayTests(unittest.TestCase):
             self.assertEqual(removed, 1)
             self.assertFalse(old.exists())
             self.assertTrue(new.exists())
-            gone = prune(
-                root,
-                now=new_time,
-                keep_days=30,
-                reserve=10,
-                free_bytes=lambda _path: 0,
-            )
-            self.assertEqual(gone, 1)
+            # Other files fill the drive: the last day of copies stays.
+            # The age comes from the name, 2033-01-01 00:00 local time.
+            started = time.mktime((2033, 1, 1, 0, 0, 0, 0, 0, -1))
+            hour = 60 * 60
+            for hours, expected in ((23, 0), (25, 1)):
+                gone = prune(
+                    root,
+                    now=started + hours * hour,
+                    keep_days=30,
+                    reserve=10,
+                    free_bytes=lambda _path: 0,
+                )
+                self.assertEqual(gone, expected, hours)
             self.assertFalse(new.exists())
             self.assertTrue(mine.exists())
 

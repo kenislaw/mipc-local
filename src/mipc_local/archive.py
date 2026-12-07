@@ -19,6 +19,10 @@ from mipc_local.play import READ_TIMEOUT_US, RTMP_BUFFER_MS
 FOOTAGE = Path("D:/mipc-footage")
 KEEP_DAYS = 30
 RESERVE_BYTES = 20 * 1024 * 1024 * 1024
+# Free space is measured on the whole drive, so other files can keep it
+# under the reserve. The reserve pass then stops at the last day of
+# footage instead of deleting every copy.
+RESERVE_KEEPS_S = 24 * 60 * 60
 # The header is written first, so a player can open the file while it
 # is still recording. The picture bytes stay a copy of the camera.
 SEGMENT_FLAGS = "movflags=+frag_keyframe+empty_moov+default_base_moof"
@@ -351,6 +355,18 @@ def _own_copies(folder: Path) -> list[tuple[float, Path]]:
     return found
 
 
+def _recorded_at(path: Path) -> float | None:
+    """Start time from the dated name, in local time.
+
+    The modified time is not the recording time: finalize_closed
+    rewrites each copy after it closes.
+    """
+    try:
+        return time.mktime(time.strptime(path.stem, "%Y%m%d-%H%M%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def prune(
     folder: Path,
     now: float | None = None,
@@ -374,7 +390,13 @@ def prune(
             kept.append(path)
     if free_bytes is None:
         free_bytes = lambda root: shutil.disk_usage(root).free
+    newest_kept = moment - RESERVE_KEEPS_S
+    # Dated names sort in recording order.
+    kept.sort(key=lambda path: path.name)
     while kept and free_bytes(folder) < reserve:
+        started = _recorded_at(kept[0])
+        if started is None or started >= newest_kept:
+            break
         oldest = kept.pop(0)
         try:
             oldest.unlink()
