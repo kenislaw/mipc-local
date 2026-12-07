@@ -18,10 +18,10 @@ CUDA_DEVICE = "0"
 START_TIMEOUT_S = 4
 MIN_EDGE = 16
 MAX_EDGE = 4096
-# The RTMP client waits 3000 ms unless this is set. One second still
-# covers a short stall. Zero was not used: it reconnects and splits
-# the copy. The picture size stays the camera's main stream.
-RTMP_BUFFER_MS = "1000"
+# The RTMP client waits 3000 ms unless this is set. A quarter second
+# is the short wait. Zero was not used: it reconnects and splits the
+# copy. The picture size stays the camera's main stream.
+RTMP_BUFFER_MS = "250"
 
 
 def find_ffmpeg(
@@ -203,22 +203,105 @@ class MotionMeter:
         self.ref_at = 0.0
         self.peak = 0
         self.peak_at = 0.0
+        self.box: tuple[int, int, int, int] | None = None
 
     def reset(self) -> None:
         self.reference = None
         self.ref_at = 0.0
         self.peak = 0
         self.peak_at = 0.0
+        self.box = None
 
-    def read(self, frame: bytes, now: float) -> int:
-        percent = motion_percent(self.reference, frame)
+    def read(
+        self,
+        frame: bytes,
+        now: float,
+        width: int = 0,
+        height: int = 0,
+    ) -> int:
+        percent, box = motion_peak(self.reference, frame, width, height)
         if self.reference is None or now - self.ref_at >= REFERENCE_S:
             self.reference = frame
             self.ref_at = now
         if percent > self.peak or now - self.peak_at >= PEAK_S:
             self.peak = percent
             self.peak_at = now
+            if percent >= MOTION_MARK:
+                self.box = box
+            else:
+                self.box = None
         return self.peak
+
+
+def _cell_percent(
+    previous: bytes,
+    current: bytes,
+    width: int,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+) -> int:
+    total = 0
+    count = 0
+    y = y0
+    while y < y1:
+        x = x0
+        row = y * width
+        while x < x1:
+            index = (row + x) * 3
+            total += abs(current[index] - previous[index])
+            total += abs(current[index + 1] - previous[index + 1])
+            total += abs(current[index + 2] - previous[index + 2])
+            count += 3
+            x += 8
+        y += 8
+    if count == 0:
+        return 0
+    return min(100, (total * 100) // (count * 255))
+
+
+def motion_peak(
+    previous: bytes | None,
+    current: bytes,
+    width: int,
+    height: int,
+) -> tuple[int, tuple[int, int, int, int] | None]:
+    """Peak change in one 16-pixel cell, and the box around those cells."""
+    if (
+        previous is None
+        or len(previous) != len(current)
+        or width < 16
+        or height < 16
+        or len(current) != width * height * 3
+    ):
+        return motion_percent(previous, current), None
+    peak = 0
+    left = width
+    top = height
+    right = 0
+    bottom = 0
+    y0 = 0
+    while y0 < height:
+        y1 = min(height, y0 + 16)
+        x0 = 0
+        while x0 < width:
+            x1 = min(width, x0 + 16)
+            score = _cell_percent(
+                previous, current, width, x0, y0, x1, y1
+            )
+            if score > peak:
+                peak = score
+            if score >= MOTION_MARK:
+                left = min(left, x0)
+                top = min(top, y0)
+                right = max(right, x1)
+                bottom = max(bottom, y1)
+            x0 = x1
+        y0 = y1
+    if peak < MOTION_MARK or right <= left:
+        return peak, None
+    return peak, (left, top, right, bottom)
 
 
 def motion_percent(previous: bytes | None, current: bytes) -> int:

@@ -3,7 +3,6 @@
 import hmac
 import io
 import re
-import subprocess
 import threading
 import time
 import tkinter as tk
@@ -331,11 +330,12 @@ class Viewer:
         self._pace = Pace()
         self._motion = MotionMeter()
         self._motion_pct = 0
+        self._motion_box: tuple[int, int, int, int] | None = None
+        self._frame_size = (0, 0)
         self._ping_ms: int | None = None
         self._ping_known = False
         self._ping_gen = 0
         self._player = None
-        self._external: subprocess.Popen[bytes] | None = None
         self._latest = None
         self._paint_due = False
         self._frame_lock = threading.Lock()
@@ -501,61 +501,26 @@ class Viewer:
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
     def _open_footage(self) -> None:
-        from mipc_local.archive import saved_copies
-        from mipc_local.review import PLAY_VOLUME, playlist_command
+        from mipc_local.review import FootageWindow
 
-        folder = self._footage_path()
-        if not saved_copies(folder):
-            self.status.set("No saved footage")
-            return
-        found = self._player_lookup()
-        if found is None:
-            self.status.set("No video player is installed")
-            return
-        kind, exe = found
-        try:
-            command = playlist_command(kind, exe, folder, PLAY_VOLUME)
-        except ValueError as exc:
-            if str(exc) == "No saved footage":
-                self.status.set("No saved footage")
-            else:
-                self.status.set("Playback stopped")
-            return
-        except OSError:
-            self.status.set("Playback stopped")
-            return
-        self._stop_external()
-        try:
-            self._external = self._spawn_external(command)
-        except OSError:
-            self._external = None
-            self.status.set("Playback stopped")
-            return
-        self.status.set("Playing the saved footage.")
-
-    def _player_lookup(self) -> tuple[str, str] | None:
-        from mipc_local.review import find_player
-
-        return find_player()
-
-    def _stop_external(self) -> None:
-        player = self._external
-        self._external = None
-        if player is None:
-            return
-        try:
-            if player.poll() is None:
-                player.terminate()
-        except OSError:
-            return
-
-    def _spawn_external(self, command: list[str]) -> subprocess.Popen[bytes]:
-        # A GUI player must keep its window. Do not hide it.
-        return subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        current = getattr(self, "_footage", None)
+        if current is not None:
+            try:
+                alive = bool(current.window.winfo_exists())
+            except tk.TclError:
+                alive = False
+            if alive:
+                current.refresh()
+                current.window.lift()
+                return
+        self._footage = FootageWindow(
+            self.root,
+            _SpanSource(self),
+            folder=self._footage_path(),
+            begin=self._begin_card,
+            hold=self._hold_card,
+            end=self._end_card,
+            notice=self._open_notice,
         )
 
     def _field(
@@ -1445,7 +1410,32 @@ class Viewer:
             anchor="center",
             tags="pic",
         )
+        self._draw_motion(frame.size, center_x, center_y)
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
+
+    def _draw_motion(
+        self,
+        shown: tuple[int, int],
+        center_x: int,
+        center_y: int,
+    ) -> None:
+        box = self._motion_box
+        source_w, source_h = self._frame_size
+        if box is None or source_w < 1 or source_h < 1:
+            return
+        scale = shown[0] / source_w
+        left = center_x - shown[0] // 2
+        top = center_y - shown[1] // 2
+        x0, y0, x1, y1 = box
+        self.stage.create_rectangle(
+            left + int(x0 * scale),
+            top + int(y0 * scale),
+            left + int(x1 * scale),
+            top + int(y1 * scale),
+            outline="#e07a1f",
+            width=2,
+            tags="pic",
+        )
 
     def _remember(self) -> str:
         try:
@@ -1820,7 +1810,11 @@ class Viewer:
     def _show_rgb(self, data: bytes, width: int, height: int) -> None:
         from PIL import Image
 
-        self._motion_pct = self._motion.read(data, time.monotonic())
+        self._motion_pct = self._motion.read(
+            data, time.monotonic(), width, height
+        )
+        self._motion_box = self._motion.box
+        self._frame_size = (width, height)
         self._present(Image.frombytes("RGB", (width, height), data))
 
     def _watch_error(self, exc: BaseException, gen: int) -> None:
@@ -2330,6 +2324,18 @@ class Viewer:
         payload, width, height = raw
         image = Image.frombytes("RGB", (width, height), payload)
         image.thumbnail((1280, 720))
+        box = self._motion_box
+        if box is not None and width > 0 and height > 0:
+            from PIL import ImageDraw
+
+            scale_x = image.size[0] / width
+            scale_y = image.size[1] / height
+            x0, y0, x1, y1 = box
+            ImageDraw.Draw(image).rectangle(
+                (x0 * scale_x, y0 * scale_y, x1 * scale_x, y1 * scale_y),
+                outline=(224, 122, 31),
+                width=3,
+            )
         buf = io.BytesIO()
         image.save(buf, format="JPEG", quality=70)
         data = buf.getvalue()
