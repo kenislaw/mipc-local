@@ -14,7 +14,7 @@ This page lists the parts of the camera that its local protocol can read or set.
 | Live picture, main 1280x720 or the smaller stream | `ccm_play` | Picture, Watch | in use |
 | Snapshot | `ccm_pic_get` | Snapshot, Save | in use |
 | Pan and tilt, a step at a time | `ccm_ptz_ctl` | Arrow pad, arrow keys | in use |
-| Stored pan/tilt positions, patrol | `ccm_curise_get`, `ccm_curise_set` | Positions: Go 1 to 4, Store, Patrol | not tried |
+| Stored pan/tilt positions, patrol | `ccm_curise_get`, `ccm_curise_set` | Positions: Go 1 to 4, Store, Patrol (no Delete button) | not tried |
 | Night vision (auto, off, on), brightness, contrast, color, sharpness | `ccm_img_get`, `ccm_img_set` | Hardware panel | in use |
 | Flip, power-line frequency | `ccm_misc_get`, `ccm_misc_set` | Hardware panel | in use |
 | Microphone level and mute | `ccm_mic_get`, `ccm_mic_set` | Hardware panel | in use |
@@ -40,7 +40,7 @@ Each row says what is missing before the part can be added.
 | Part | Calls | What is missing |
 |:--|:--|:--|
 | Motion zones: parts of the picture that motion ignores | `ccm_motion_mask_get`, `ccm_motion_mask_set` | The definition gives a grid width and height and one bitmap per row. The grid size this camera uses is not known until a read. |
-| Record schedule: days and hours instead of always | `ccm_record_task_get`, `ccm_record_task_set` (`sch.times`: weekday mask, start and end seconds) | The viewer sends the always-on schedule only. A read of the current task would show whether this firmware keeps time ranges. |
+| Record schedule: days and hours instead of always | `ccm_record_task_get`, `ccm_record_task_set` (`sch.times`: weekday mask, start and end seconds) | The viewer sends only full-time recording, on or off. A read of the current task would show whether this firmware keeps time ranges. |
 | Alarm and motion schedule | `ccm_schedule_get`, `ccm_schedule_set` | The schedule is a base64 string of 2-bit samples per hour. Its bit order is not known. |
 | Event list: motion, face and alarm events | `ccm_msg_get` | The fields of one event item are not in the definition. |
 | Capabilities: which parts this camera has | `ccm_cap_get` | The answer is one free-text string, and its format is not known. A read would let the viewer hide parts this camera lacks. |
@@ -49,7 +49,7 @@ Each row says what is missing before the part can be added.
 | Talk: PC microphone to the camera speaker | `ccm_talk` | The camera returns a stream address for audio upload. The viewer would need an audio encoder and a sender. |
 | Scenes: home and away event sets | `ccm_scene_get`, `ccm_scene_set` | The scenes cover external sensors. This camera has none known. |
 | External sensors and the switch output | `ccm_exdev_*`, `ccm_exsw_get`, `ccm_exsw_set` | No external device is known on this camera. The Hardware panel already says there is no alarm jack. |
-| Raw sensor tuning | `ccm_isp_ctl` | Named sensor commands with raw values. A wrong value can make the picture unusable until restart. |
+| Raw sensor tuning | `ccm_isp_ctl` | Named sensor commands with raw values. The command names and safe ranges are not in the definition. |
 
 ## Left out on purpose
 
@@ -60,8 +60,8 @@ Each row says what is missing before the part can be added.
 | Stream ports and protocol | `ccm_media_get`, `ccm_media_set` | A wrong port stops the live picture. The defaults work. |
 | Firmware upgrade | `ccm_upgrade*` | The owner's rule: do not change the firmware. |
 | Factory reset | `ccm_restore` | It wipes the camera, and the viewer cannot undo it. |
-| Vendor cloud, servers, account, push messages | `ccm_server_*`, `ccm_cloud_*`, `ccm_proxy_*`, `ccm_notify` | The viewer is local only. |
-| Hardware self-test, debug, UART, iperf | `ccm_hardware_test*`, `ccm_debug`, `ccm_uart_set`, `ccm_iperf` | Factory and service calls. |
+| Vendor cloud, servers, account, push messages | `ccm_server_*`, `ccm_proxy_*`, `ccm_notify`; `ccm_cloud_*` in the app code only | The viewer is local only. |
+| Hardware self-test, debug, UART, iperf | `ccm_hardware_test*`, `ccm_debug`, `ccm_uart_set`; `ccm_iperf` in the app code only | Factory and service calls. |
 
 ## Resolution and frame rate
 
