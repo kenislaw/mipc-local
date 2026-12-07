@@ -171,3 +171,27 @@ def read_frame(stream: BinaryIO, size: int) -> bytes | None:
         chunks.append(part)
         left -= len(part)
     return b"".join(chunks)
+
+
+def motion_percent(previous: bytes | None, current: bytes) -> int:
+    """Share of sampled color that changed, from 0 to 100."""
+    if (
+        previous is None
+        or len(previous) != len(current)
+        or len(current) < 3
+    ):
+        return 0
+    step = 96
+    total = 0
+    count = 0
+    index = 0
+    last = len(current) - 2
+    while index < last:
+        total += abs(current[index] - previous[index])
+        total += abs(current[index + 1] - previous[index + 1])
+        total += abs(current[index + 2] - previous[index + 2])
+        count += 3
+        index += step
+    if count == 0:
+        return 0
+    return min(100, (total * 100) // (count * 255))
