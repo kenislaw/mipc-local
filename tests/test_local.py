@@ -646,9 +646,19 @@ class PlayTests(unittest.TestCase):
             self.assertEqual(removed, 1)
             self.assertFalse(old.exists())
             self.assertTrue(new.exists())
+            # Other files fill the drive: the last day of copies stays.
             gone = prune(
                 root,
                 now=new_time,
+                keep_days=30,
+                reserve=10,
+                free_bytes=lambda _path: 0,
+            )
+            self.assertEqual(gone, 0)
+            self.assertTrue(new.exists())
+            gone = prune(
+                root,
+                now=new_time + 2 * 24 * 60 * 60,
                 keep_days=30,
                 reserve=10,
                 free_bytes=lambda _path: 0,

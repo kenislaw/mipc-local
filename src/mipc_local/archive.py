@@ -19,6 +19,10 @@ from mipc_local.play import READ_TIMEOUT_US, RTMP_BUFFER_MS
 FOOTAGE = Path("D:/mipc-footage")
 KEEP_DAYS = 30
 RESERVE_BYTES = 20 * 1024 * 1024 * 1024
+# Free space is measured on the whole drive, so other files can keep it
+# under the reserve. The reserve pass then stops at the last day of
+# footage instead of deleting every copy.
+RESERVE_KEEPS_S = 24 * 60 * 60
 # The header is written first, so a player can open the file while it
 # is still recording. The picture bytes stay a copy of the camera.
 SEGMENT_FLAGS = "movflags=+frag_keyframe+empty_moov+default_base_moof"
@@ -374,7 +378,10 @@ def prune(
             kept.append(path)
     if free_bytes is None:
         free_bytes = lambda root: shutil.disk_usage(root).free
+    newest_kept = moment - RESERVE_KEEPS_S
     while kept and free_bytes(folder) < reserve:
+        if kept[0].stat().st_mtime >= newest_kept:
+            break
         oldest = kept.pop(0)
         try:
             oldest.unlink()
