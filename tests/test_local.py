@@ -2079,7 +2079,7 @@ class ReviewTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_a_skip_keeps_the_new_sound_and_picture(self):
+    def test_a_skip_keeps_the_new_sound_and_picture(self) -> None:
         import tkinter as tk
 
         from mipc_local.review import FootageWindow
@@ -2116,15 +2116,144 @@ class ReviewTests(unittest.TestCase):
                 self.assertIsNone(window._latest)
                 self.assertEqual(window._shown, (payload, 16, 16))
                 self.assertGreater(window._frame_at, 0.0)
-                window._latest = (1, payload, 16, 16)
+                stale = bytes([1]) * (16 * 16 * 3)
+                stamped = window._frame_at
+                window._latest = (1, stale, 16, 16)
                 window._paint_due = True
                 window._paint(1)
                 self.assertFalse(window._paint_due)
                 self.assertEqual(window._shown[0], payload)
+                self.assertEqual(window._frame_at, stamped)
                 window.close()
                 root.update()
         finally:
             root.destroy()
+
+    def test_resume_holds_the_mark_until_a_picture(self) -> None:
+        import time
+        import tkinter as tk
+
+        from mipc_local.review import FootageWindow
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                window._alive = True
+                window._run.set()
+                window._cursor = 10.0
+                window._play_base = 10.0
+                window._play_started = time.monotonic()
+                window._frame_at = 0.0
+                window._pause()
+                window._resume()
+                self.assertEqual(window._frame_at, 0.0)
+                held = window._cursor
+                window._clock()
+                self.assertEqual(window._cursor, held)
+                window._frame_at = time.monotonic() - 5.0
+                window._cursor = 20.0
+                window._play_base = 20.0
+                window._play_started = window._frame_at
+                window._run.set()
+                window._pause()
+                window._resume()
+                held = window._cursor
+                window._clock()
+                self.assertEqual(window._cursor, held)
+                window.close()
+                root.update()
+        finally:
+            root.destroy()
+
+    def test_a_stall_does_not_keep_the_lead(self) -> None:
+        import tkinter as tk
+
+        from mipc_local.review import FootageWindow
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                window._frame_at = 1000.0
+                window._play_base = 0.0
+                window._play_started = 1000.0
+                window._cursor = 0.0
+                window._advance(1000.74)
+                window._advance(1000.80)
+                self.assertAlmostEqual(window._cursor, 0.0)
+                window._frame_at = 1005.80
+                window._advance(1005.80 + 0.74)
+                window._advance(1005.80 + 0.80)
+                self.assertAlmostEqual(window._cursor, 5.0)
+                window.close()
+                root.update()
+        finally:
+            root.destroy()
+
+    def test_a_gap_click_does_not_steal_the_clock(self) -> None:
+        import tkinter as tk
+
+        from mipc_local.review import Clip, FootageWindow
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                window._clips = (
+                    Clip(Path(folder), 0.0, 10.0, 1, 1),
+                    Clip(Path(folder), 20.0, 30.0, 1, 1),
+                )
+                window._origin = 0.0
+                window._span = 30.0
+                window._alive = True
+                window._cursor = 5.0
+                window._play_base = 5.0
+                window._frame_at = 0.0
+                window._play_gen = 1
+
+                class Click:
+                    x: int = 320
+
+                window._on_bar(Click())
+                self.assertEqual(window._cursor, 5.0)
+                self.assertEqual(
+                    window.status.get(), "No recording in that gap."
+                )
+                payload = bytes([8]) * (16 * 16 * 3)
+                window._latest = (1, payload, 16, 16)
+                window._paint_due = True
+                window._paint(1)
+                self.assertEqual(window._play_base, 5.0)
+                self.assertGreater(window._frame_at, 0.0)
+                window._alive = False
+                window._on_bar(Click())
+                self.assertAlmostEqual(window._cursor, 15.0)
+                window.close()
+                root.update()
+        finally:
+            root.destroy()
+
+    def test_stopping_old_sound_does_not_set_run(self) -> None:
+        import threading
+
+        from mipc_local.review import CardAudio
+
+        flag = threading.Event()
+        pipe = rf"\\.\pipe\mipc-test-{os.getpid()}-hold"
+        audio = CardAudio(pipe, lambda: 0, flag)
+        audio.start()
+        audio.stop()
+        self.assertFalse(flag.is_set())
 
     def test_browser_hides_the_password(self):
         import http.client
