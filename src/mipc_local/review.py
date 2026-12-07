@@ -42,6 +42,8 @@ FILE_COLOR = "#3d7ea6"
 GAP_COLOR = "#6e6e6e"
 MOTION_COLOR = "#e07a1f"
 NOW_COLOR = "#ffe08a"
+# The mark stops if no new picture arrives inside this gap.
+PLAY_GAP_S = 0.75
 MIN_BAR_PX = 3
 SPAN_LIMIT_S = 31 * 24 * 60 * 60
 _ALPHABET = (
@@ -1281,6 +1283,7 @@ class FootageWindow:
         self._cursor = 0.0
         self._play_base = 0.0
         self._play_started = 0.0
+        self._frame_at = 0.0
         self._alive = False
         self._run = threading.Event()
         self._hovering = False
@@ -1290,7 +1293,7 @@ class FootageWindow:
         self._pending: tuple[int, SegmentList] | None = None
         self._card_job: str | None = None
         self._lock = threading.Lock()
-        self._latest: tuple[bytes, int, int] | None = None
+        self._latest: tuple[int, bytes, int, int] | None = None
         self._paint_due = False
         self._photo = None
         self.window.protocol("WM_DELETE_WINDOW", self.close)
@@ -1529,9 +1532,7 @@ class FootageWindow:
         except tk.TclError:
             return
         if self._alive and self._run.is_set():
-            self._cursor = (
-                self._play_base + time.monotonic() - self._play_started
-            )
+            self._advance(time.monotonic())
         self._draw_now()
         if not self._hovering:
             self.when.set(self._now_text())
@@ -1560,11 +1561,19 @@ class FootageWindow:
             return
         self._start_at_cursor()
 
+    def _advance(self, now: float) -> None:
+        """Move the mark only while pictures are still arriving."""
+        if not self._frame_at:
+            return
+        if now - self._frame_at >= PLAY_GAP_S:
+            self._play_base = self._cursor
+            self._play_started = now
+            return
+        self._cursor = self._play_base + now - self._play_started
+
     def _pause(self) -> None:
         if self._run.is_set():
-            self._cursor = (
-                self._play_base + time.monotonic() - self._play_started
-            )
+            self._advance(time.monotonic())
         self._run.clear()
         self.transport.set("Start")
         self.status.set("Paused")
@@ -1572,8 +1581,10 @@ class FootageWindow:
             self.when.set(self._now_text())
 
     def _resume(self) -> None:
+        now = time.monotonic()
         self._play_base = self._cursor
-        self._play_started = time.monotonic()
+        self._play_started = now
+        self._frame_at = now
         self._run.set()
         self.transport.set("Pause")
         if self._from_copy:
@@ -1630,6 +1641,7 @@ class FootageWindow:
         cover = local_at(local_clips(self.folder), moment)
         self._play_gen += 1
         generation = self._play_gen
+        self._frame_at = 0.0
         with self._lock:
             previous = self._player
             self._player = None
@@ -1683,6 +1695,7 @@ class FootageWindow:
         self._cursor = moment
         self._play_base = moment
         self._play_started = time.monotonic()
+        self._frame_at = 0.0
         self._run.set()
         self.transport.set("Pause")
         self.status.set("Playing the copy on this PC.")
@@ -1725,6 +1738,7 @@ class FootageWindow:
         self._cursor = clip.start
         self._play_base = self._cursor
         self._play_started = time.monotonic()
+        self._frame_at = 0.0
         self._run.set()
         self.transport.set("Pause")
         self.status.set("Playing")
@@ -1850,10 +1864,13 @@ class FootageWindow:
                     natural = True
                     break
                 with self._lock:
-                    self._latest = (payload, width, height)
-                    if self._paint_due:
-                        continue
+                    if generation != self._play_gen:
+                        break
+                    self._latest = (generation, payload, width, height)
+                    schedule = not self._paint_due
                     self._paint_due = True
+                if not schedule:
+                    continue
                 self.window.after(0, lambda g=generation: self._paint(g))
         except Exception:
             natural = False
@@ -1861,9 +1878,7 @@ class FootageWindow:
             if generation == self._play_gen:
                 self._fail_later("Playback stopped")
         finally:
-            self._stop_audio()
-            if player is not None:
-                stop_player(player)
+            self._release_own(audio, player)
             if reader is not None:
                 reader.join(timeout=1)
             alive = reader is not None and reader.is_alive()
@@ -1904,6 +1919,18 @@ class FootageWindow:
         except tk.TclError:
             return
 
+    def _release_own(self, audio: CardAudio | None, player: object) -> None:
+        """Stop this play only. A newer play keeps its sound and process."""
+        if audio is not None:
+            audio.stop()
+        with self._lock:
+            if self._audio is audio:
+                self._audio = None
+            if player is not None and self._player is player:
+                self._player = None
+        if player is not None:
+            stop_player(player)
+
     def _play_failed(self, text: str) -> None:
         self._alive = False
         self._run.clear()
@@ -1924,17 +1951,22 @@ class FootageWindow:
         self.transport.set("Start")
         self.status.set("Playback finished")
 
-    def _paint(self, generation: int) -> None:
-        if generation != self._play_gen:
-            return
+    def _paint(self, _generation: int) -> None:
         with self._lock:
             item = self._latest
             self._latest = None
             self._paint_due = False
         if item is None:
             return
-        payload, width, height = item
-        self._shown = item
+        got, payload, width, height = item
+        if got != self._play_gen:
+            return
+        now = time.monotonic()
+        if not self._frame_at:
+            self._play_base = self._cursor
+            self._play_started = now
+        self._frame_at = now
+        self._shown = (payload, width, height)
         self._draw_frame(payload, width, height)
 
     def _on_stage(self, event: tk.Event) -> None:
