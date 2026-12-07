@@ -93,6 +93,11 @@ def browser_lan(data: dict) -> bool:
     return data.get("browser_lan") is True
 
 
+def picture_only(data: dict) -> bool:
+    # Only an explicit true hides the controls.
+    return data.get("picture_only") is True
+
+
 def segment_choice(data: dict) -> int:
     value = data.get("segment_minutes")
     if isinstance(value, bool) or value not in SEGMENT_MINUTES:
@@ -149,6 +154,8 @@ def load_config(path) -> dict:
         loaded["copy_to_pc"] = data["copy_to_pc"]
     if browser_lan(data):
         loaded["browser_lan"] = True
+    if picture_only(data):
+        loaded["picture_only"] = True
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -176,6 +183,7 @@ def save_config(
     footage_dir: str | None = None,
     picture_size: str | None = None,
     lan: bool | None = None,
+    only_picture: bool | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -209,6 +217,10 @@ def save_config(
         lan = browser_lan(previous)
     if lan is True:
         payload["browser_lan"] = True
+    if only_picture is None:
+        only_picture = picture_only(previous)
+    if only_picture is True:
+        payload["picture_only"] = True
     if sliders is None:
         kept = slider_values(previous)
     else:
