@@ -736,6 +736,61 @@ class WatchPaceTests(unittest.TestCase):
             play.find_ffmpeg = previous
             root.destroy()
 
+    def test_stream_reads_tk_before_the_camera_lock(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        previous = play.find_ffmpeg
+        play.find_ffmpeg = lambda *_args, **_kw: "ffmpeg"
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            seen: list[bool] = []
+
+            class Picture:
+                def get(self) -> str:
+                    seen.append(view._camera.locked())
+                    return "Main 1280x720"
+
+            class Fake:
+                def stream_url(self, token: str) -> str:
+                    seen.append(view._camera.locked())
+                    return "rtmp://192.168.1.9/live/" + token
+
+            view.picture = Picture()  # type: ignore[assignment]
+            view.session = Fake()
+            view._decode_stream = lambda *_args: True  # type: ignore[method-assign]
+            view._watch_gen = 1
+            self.assertTrue(view._stream_loop(1, False))
+            # Tk read outside the lock, the camera call inside it.
+            self.assertEqual(seen, [False, True])
+        finally:
+            play.find_ffmpeg = previous
+            root.destroy()
+
+    def test_camera_calls_leave_the_window_thread(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            where: list[str] = []
+
+            def call() -> int:
+                where.append(threading.current_thread().name)
+                return 7
+
+            self.assertEqual(view._camera_call(call), 7)
+            self.assertEqual(where, ["mipc-camera"])
+
+            def fail() -> None:
+                raise RuntimeError("offline")
+
+            with self.assertRaises(RuntimeError):
+                view._camera_call(fail)
+            self.assertFalse(view._camera.locked())
+        finally:
+            root.destroy()
+
     def test_a_stopped_watch_does_not_extend_the_gap(self) -> None:
         root = tk.Tk()
         root.withdraw()
