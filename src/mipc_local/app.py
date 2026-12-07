@@ -41,6 +41,9 @@ WATCH_RETRY_S = 0.4
 # seconds was refused. Fifteen quiet seconds worked. A refused open
 # can extend the wait, so Watch does not open again during this gap.
 STREAM_HOLD_S = 15
+# A history open 3 seconds after the live reader exited stayed up.
+# That open still sent no picture. Live Watch keeps STREAM_HOLD_S.
+CARD_HOLD_S = 3
 DEFAULT_WINDOW = "1000x700"
 STAGE_W = 960
 STAGE_H = 540
@@ -290,6 +293,7 @@ def watch_status(
     ping_ms: int | None,
     copy_paused: bool,
     ping_known: bool = False,
+    motion: int | None = None,
 ) -> str:
     if live <= 0 and average <= 0:
         text = "Watching"
@@ -301,6 +305,8 @@ def watch_status(
         text += f", ping {ping_ms} ms"
     if copy_paused:
         text += ", copy paused"
+    if motion is not None:
+        text += f", motion {motion}%"
     return text
 
 
@@ -317,6 +323,8 @@ class Viewer:
         self._watch_stop = threading.Event()
         self._camera = threading.Lock()
         self._pace = Pace()
+        self._motion_sample: bytes | None = None
+        self._motion_pct = 0
         self._ping_ms: int | None = None
         self._ping_known = False
         self._ping_gen = 0
@@ -484,13 +492,10 @@ class Viewer:
         current = getattr(self, "_footage", None)
         if current is not None:
             try:
-                if current.window.winfo_exists():
-                    current.window.lift()
-                    return
+                alive = bool(current.window.winfo_exists())
             except tk.TclError:
-                pass
-            else:
-                current.refresh()
+                alive = False
+            if alive:
                 current.window.lift()
                 return
         self._footage = FootageWindow(
@@ -1073,7 +1078,7 @@ class Viewer:
         remain = self._stream_free_at - time.monotonic()
         if remain < 0:
             return 0.0
-        return remain
+        return min(remain, float(CARD_HOLD_S))
 
     def _hold_card(self) -> None:
         self._hold_stream()
@@ -1708,7 +1713,12 @@ class Viewer:
         paused = bool(self.copy_pc.get() and not self._copy_live)
         self.status.set(
             watch_status(
-                live, average, self._ping_ms, paused, self._ping_known
+                live,
+                average,
+                self._ping_ms,
+                paused,
+                self._ping_known,
+                self._motion_pct,
             )
         )
         with self._frame_lock:
@@ -1721,6 +1731,10 @@ class Viewer:
     def _show_rgb(self, data: bytes, width: int, height: int) -> None:
         from PIL import Image
 
+        from mipc_local.play import motion_percent
+
+        self._motion_pct = motion_percent(self._motion_sample, data)
+        self._motion_sample = data
         self._present(Image.frombytes("RGB", (width, height), data))
 
     def _watch_error(self, exc: BaseException, gen: int) -> None:

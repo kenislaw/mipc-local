@@ -27,6 +27,7 @@ from mipc_local.play import (
     drain,
     find_ffmpeg,
     frame_bytes,
+    motion_percent,
     next_frame,
     open_player,
     stop_player,
@@ -943,6 +944,8 @@ class FootageWindow:
         self.when = tk.StringVar(value="")
         self.volume = tk.IntVar(value=70)
         self.sound = tk.StringVar(value="Sound 70%")
+        self.motion = tk.StringVar(value="Motion 0%")
+        self._motion_sample: bytes | None = None
         self.stage = tk.Canvas(
             self.window, background="#101010", highlightthickness=0
         )
@@ -971,6 +974,9 @@ class FootageWindow:
         ).grid(row=0, column=0, sticky="w")
         ttk.Label(controls, textvariable=self.when).grid(
             row=0, column=1, sticky="w", padx=(8, 0)
+        )
+        ttk.Label(controls, textvariable=self.motion).grid(
+            row=0, column=2, sticky="w", padx=(8, 0)
         )
         sound = ttk.Frame(self.window)
         sound.grid(row=3, column=0, sticky="ew", padx=8, pady=(4, 0))
@@ -1412,6 +1418,8 @@ class FootageWindow:
         self._run.set()
         self.transport.set("Pause")
         self.status.set("Playing")
+        self._motion_sample = None
+        self.motion.set("Motion 0%")
         pipe = f"\\\\.\\pipe\\mipc-replay-{os.getpid()}-{generation}"
         threading.Thread(
             target=self._play_loop,
@@ -1546,7 +1554,7 @@ class FootageWindow:
             ):
                 drain(player.stdout)
             if incomplete and generation == self._play_gen:
-                self._fail_later("Playback stopped")
+                self._fail_later("The card sent no picture")
             elif natural and generation == self._play_gen:
                 self._finish_later(generation)
 
@@ -1629,5 +1637,8 @@ class FootageWindow:
             self.stage.create_image(
                 box[0] // 2, box[1] // 2, image=self._photo
             )
+            percent = motion_percent(self._motion_sample, payload)
+            self._motion_sample = payload
+            self.motion.set(f"Motion {percent}%")
         except (tk.TclError, ValueError):
             self.status.set("Playback stopped")

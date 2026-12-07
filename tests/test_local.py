@@ -1244,6 +1244,53 @@ class WindowTests(unittest.TestCase):
                     and child.title() == "Footage"
                 ]
                 self.assertEqual(len(titled), 1)
+                view._footage.window.destroy()
+                root.update()
+                view._open_footage()
+                root.update()
+                self.assertTrue(view._footage.window.winfo_exists())
+                self.assertEqual(view._footage.window.title(), "Footage")
+                self.assertEqual(view._footage.motion.get(), "Motion 0%")
+                titled = [
+                    child
+                    for child in root.winfo_children()
+                    if child.winfo_class() == "Toplevel"
+                    and child.title() == "Footage"
+                ]
+                self.assertEqual(len(titled), 1)
+        finally:
+            root.destroy()
+
+    def test_motion_percent_tracks_a_changed_picture(self):
+        from mipc_local.app import watch_status
+        from mipc_local.play import motion_percent
+
+        still = bytes(12)
+        self.assertEqual(motion_percent(still, still), 0)
+        self.assertEqual(motion_percent(None, still), 0)
+        self.assertEqual(motion_percent(still, bytes(9)), 0)
+        self.assertEqual(motion_percent(still, bytes([255]) * 12), 100)
+        text = watch_status(14.0, 14.0, None, False, False, 40)
+        self.assertIn("motion 40%", text)
+        self.assertNotIn("motion", watch_status(0, 0, None, False))
+
+    def test_card_start_waits_less_than_the_live_hold(self):
+        import time
+        import tkinter as tk
+
+        from mipc_local.app import CARD_HOLD_S, Viewer
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+                view._stream_free_at = time.monotonic() + 100
+                waited = view._begin_card()
+                self.assertLessEqual(waited, float(CARD_HOLD_S))
+                self.assertGreater(waited, float(CARD_HOLD_S) - 1)
         finally:
             root.destroy()
 
