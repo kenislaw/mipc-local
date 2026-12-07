@@ -1967,6 +1967,7 @@ class ReviewTests(unittest.TestCase):
                 playlist_command("mpv", "mpv", empty, 70)
 
     def test_play_shows_the_copy_in_this_window(self):
+        import time
         import tkinter as tk
         from datetime import datetime
 
@@ -2019,6 +2020,17 @@ class ReviewTests(unittest.TestCase):
                         "Playing the copy on this PC.",
                     )
                     self.assertTrue(window._alive)
+                    held = window._cursor
+                    window._clock()
+                    self.assertEqual(window._cursor, held)
+                    window._frame_at = time.monotonic()
+                    window._play_started = window._frame_at - 1.0
+                    window._clock()
+                    self.assertGreater(window._cursor, held + 0.5)
+                    window._frame_at = time.monotonic() - 5.0
+                    frozen = window._cursor
+                    window._clock()
+                    self.assertEqual(window._cursor, frozen)
 
                     def boom(*_args, **_kwargs):
                         raise ValueError("bad file")
@@ -2062,6 +2074,53 @@ class ReviewTests(unittest.TestCase):
                     self.assertEqual(len(started), 1)
                 finally:
                     review_mod.threading.Thread = old_thread
+                window.close()
+                root.update()
+        finally:
+            root.destroy()
+
+    def test_a_skip_keeps_the_new_sound_and_picture(self):
+        import tkinter as tk
+
+        from mipc_local.review import FootageWindow
+
+        class Fake:
+            def __init__(self) -> None:
+                self.stopped = False
+
+            def stop(self) -> None:
+                self.stopped = True
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                old = Fake()
+                new = Fake()
+                window._audio = new
+                window._release_own(old, None)
+                self.assertTrue(old.stopped)
+                self.assertFalse(new.stopped)
+                self.assertIs(window._audio, new)
+                payload = bytes([255]) * (16 * 16 * 3)
+                window._play_gen = 2
+                window._cursor = 10.0
+                window._frame_at = 0.0
+                window._latest = (2, payload, 16, 16)
+                window._paint_due = True
+                window._paint(1)
+                self.assertFalse(window._paint_due)
+                self.assertIsNone(window._latest)
+                self.assertEqual(window._shown, (payload, 16, 16))
+                self.assertGreater(window._frame_at, 0.0)
+                window._latest = (1, payload, 16, 16)
+                window._paint_due = True
+                window._paint(1)
+                self.assertFalse(window._paint_due)
+                self.assertEqual(window._shown[0], payload)
                 window.close()
                 root.update()
         finally:
