@@ -1779,8 +1779,9 @@ class Viewer:
             return "break"
         left, top, shown_w, shown_h, crop = placed
         # The point under the cursor becomes the center of the new view.
-        inside_x = min(max(event.x - left, 0), shown_w) / max(shown_w, 1)
-        inside_y = min(max(event.y - top, 0), shown_h) / max(shown_h, 1)
+        # A point beside the picture is fine: zoom_box keeps the view in.
+        inside_x = (event.x - left) / max(shown_w, 1)
+        inside_y = (event.y - top) / max(shown_h, 1)
         source_w, source_h = picture.size
         self._focus = (
             (crop[0] + inside_x * (crop[2] - crop[0])) / source_w,
@@ -1825,6 +1826,9 @@ class Viewer:
             return min(max(spot, origin), origin + span)
 
         x0, y0, x1, y1 = box
+        if x1 <= crop[0] or x0 >= crop[2] or y1 <= crop[1] or y0 >= crop[3]:
+            # The motion is outside the zoomed part: nothing to mark.
+            return
         self.stage.create_rectangle(
             place(x0, crop[0], left, shown[0]),
             place(y0, crop[1], top, shown[1]),
@@ -2351,7 +2355,13 @@ class Viewer:
         paused = bool(self.copy_pc.get() and not self._copy_live)
         self.status.set(
             watch_status(
-                live, average, self._ping_ms, paused, self._ping_known
+                live,
+                average,
+                self._ping_ms,
+                paused,
+                self._ping_known,
+                last_motion=self._last_motion,
+                zoom=self._zoom,
             )
         )
 

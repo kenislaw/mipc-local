@@ -1,3 +1,4 @@
+import io
 import tempfile
 import tkinter as tk
 import unittest
@@ -124,6 +125,45 @@ class ViewerZoomTests(unittest.TestCase):
         self.assertIn("<Button-3>", bound)
         self.assertIn("zoom 2x", watch_status(14.0, 14.0, None, False, zoom=2.0))
         self.assertNotIn("zoom", watch_status(14.0, 14.0, None, False))
+
+    def test_no_box_outside_the_zoomed_part(self) -> None:
+        self.viewer._zoom = 4.0
+        self.viewer._focus = (1.0, 1.0)
+        self.viewer._frame_size = (1280, 720)
+        for box in ((0, 0, 100, 100), (1000, 0, 1100, 100)):
+            self.viewer._motion_box = box
+            self.viewer._draw()
+            kinds = [
+                self.viewer.stage.type(item)
+                for item in self.viewer.stage.find_withtag("pic")
+            ]
+            self.assertNotIn("rectangle", kinds, box)
+
+    def test_both_watch_paths_show_the_zoom(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._latest = (bytes(64 * 36 * 3), 64, 36, 14.0, 14.0)
+        self.viewer._paint_latest(self.viewer._watch_gen)
+        self.assertIn("zoom 2x", self.viewer.status.get())
+        self.viewer.status.set("")
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 36)).save(buffer, "JPEG")
+        self.viewer._watch_frame(buffer.getvalue(), self.viewer._watch_gen)
+        self.assertIn("zoom 2x", self.viewer.status.get())
+
+    def test_a_new_session_starts_at_1x(self) -> None:
+        class Fake:
+            def __init__(self, *_args: object) -> None:
+                pass
+
+            def connect(self) -> str:
+                return ""
+
+        self.viewer.session_factory = Fake
+        self.viewer.watch.set(False)
+        self.viewer._zoom = 3.0
+        self.viewer._focus = (0.9, 0.9)
+        self.viewer.connect()
+        self.assertEqual((self.viewer._zoom, self.viewer._focus), (1.0, (0.5, 0.5)))
 
     def test_saved_picture_is_whole(self) -> None:
         self.wheel(*self.viewer._placed[:2], 120)
