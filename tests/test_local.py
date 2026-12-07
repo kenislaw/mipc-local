@@ -2018,6 +2018,25 @@ class ReviewTests(unittest.TestCase):
                         window.status.get(),
                         "Playing the copy on this PC.",
                     )
+                    self.assertTrue(window._alive)
+
+                    def boom(*_args, **_kwargs):
+                        raise ValueError("bad file")
+
+                    old_command = review_mod.file_command
+                    review_mod.file_command = boom
+                    try:
+                        window._play(
+                            Clip(Path("."), start, start + 10, 3, 4),
+                            0,
+                        )
+                    finally:
+                        review_mod.file_command = old_command
+                    self.assertEqual(
+                        window.status.get(), "Playback stopped"
+                    )
+                    self.assertFalse(window._alive)
+                    self.assertEqual(window.transport.get(), "Start")
                     titled = [
                         child
                         for child in root.winfo_children()

@@ -1661,6 +1661,10 @@ class FootageWindow:
                 ffmpeg, saved.path, self.folder, seek, pipe
             )
         except (ValueError, tk.TclError):
+            self._alive = False
+            self._from_copy = False
+            self._run.clear()
+            self.transport.set("Start")
             self.status.set("Playback stopped")
             return
         self._start_file(generation, command, moment, pipe)
