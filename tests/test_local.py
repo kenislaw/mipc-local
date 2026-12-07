@@ -104,7 +104,9 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(assert_lan_host("Camera.LAN", resolver=private), "192.168.0.8")
 
     def test_pin_stream_keeps_an_ip_and_rewrites_a_name(self) -> None:
-        def one(_host, _port):
+        def one(
+            _host: str, _port: object
+        ) -> list[tuple[object, ...]]:
             return [(None, None, None, None, ("192.168.1.9", 0))]
 
         same = "rtmp://192.168.1.9/live"
@@ -223,7 +225,9 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(session._client.moved, (1, -1))
 
     def test_stream_url_pins_the_checked_address(self) -> None:
-        def one(_host, _port):
+        def one(
+            _host: str, _port: object
+        ) -> list[tuple[object, ...]]:
             return [(None, None, None, None, ("192.168.1.9", 0))]
 
         session = Session(

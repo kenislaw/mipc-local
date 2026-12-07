@@ -2,6 +2,7 @@
 
 import ipaddress
 import socket
+from collections.abc import Callable
 from urllib.parse import urlparse, urlunparse
 
 
@@ -85,7 +86,9 @@ def assert_lan_host(raw, resolver=None):
     return chosen if not port else f"{chosen}:{port}"
 
 
-def pin_stream(url: str, resolver=None) -> str:
+def pin_stream(
+    url: str, resolver: Callable[..., object] | None = None
+) -> str:
     """RTMP URL using the private IPv4 that was checked.
 
     An address that is already that IPv4 is returned unchanged.
