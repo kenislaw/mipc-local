@@ -40,6 +40,7 @@ from mipc_local.play import (
 PLAY_VOLUME = 70
 EVENT_BIT = 8
 FILE_COLOR = "#3d7ea6"
+GAP_COLOR = "#6e6e6e"
 MOTION_COLOR = "#e07a1f"
 NOW_COLOR = "#ffe08a"
 MIN_BAR_PX = 3
@@ -485,6 +486,72 @@ def _local_start(name: str) -> float | None:
         return None
 
 
+# A remux updates the file time. Do not let that time cover the next hour.
+MAX_CLIP_S = 60 * 60
+
+
+def _mvhd_seconds(moov: bytes) -> float | None:
+    offset = 0
+    limit = len(moov)
+    while offset + 8 <= limit:
+        size = int.from_bytes(moov[offset:offset + 4], "big")
+        kind = moov[offset + 4:offset + 8]
+        if size < 8 or size > limit - offset:
+            return None
+        if kind == b"mvhd":
+            version = moov[offset + 8]
+            if version == 0 and size >= 28:
+                scale = int.from_bytes(moov[offset + 20:offset + 24], "big")
+                duration = int.from_bytes(
+                    moov[offset + 24:offset + 28], "big"
+                )
+            elif version == 1 and size >= 40:
+                scale = int.from_bytes(moov[offset + 28:offset + 32], "big")
+                duration = int.from_bytes(
+                    moov[offset + 32:offset + 40], "big"
+                )
+            else:
+                return None
+            if scale <= 0 or duration <= 0:
+                return None
+            return duration / scale
+        offset += size
+    return None
+
+
+def media_seconds(path: Path) -> float | None:
+    """Play time from the movie header. None when the header has none."""
+    try:
+        blob = path.read_bytes()[:262144]
+    except OSError:
+        return None
+    offset = 0
+    limit = len(blob)
+    while offset + 8 <= limit:
+        size = int.from_bytes(blob[offset:offset + 4], "big")
+        kind = blob[offset + 4:offset + 8]
+        header = 8
+        if size == 1 and offset + 16 <= limit:
+            size = int.from_bytes(blob[offset + 8:offset + 16], "big")
+            header = 16
+        if kind == b"moov" and header <= size <= limit - offset:
+            return _mvhd_seconds(blob[offset + header:offset + size])
+        if kind == b"mdat" or size < header or size > limit - offset:
+            return None
+        offset += size
+    return None
+
+
+def _clip_end(path: Path, start: float, size: int, modified: float) -> float:
+    played = media_seconds(path)
+    if played is not None and played > 0:
+        return start + min(played, MAX_CLIP_S)
+    if start < modified <= start + MAX_CLIP_S:
+        return modified
+    guess = size / 106250
+    return start + min(MAX_CLIP_S, max(1.0, guess))
+
+
 def local_clips(folder: Path) -> tuple[Clip, ...]:
     """Saved copies. The name is the start. Empty files are skipped."""
     if not folder.is_dir():
@@ -500,10 +567,27 @@ def local_clips(folder: Path) -> tuple[Clip, ...]:
             continue
         if stat.st_size < 1024:
             continue
-        end = stat.st_mtime if stat.st_mtime > start else start
+        end = _clip_end(path, start, stat.st_size, stat.st_mtime)
         found.append(Clip(path, start, end))
     found.sort(key=lambda clip: clip.start)
     return tuple(found)
+
+
+def gap_intervals(
+    files: tuple[Clip, ...],
+) -> tuple[tuple[float, float], ...]:
+    """Stretches with no file, in the same order as the files."""
+    if len(files) < 2:
+        return ()
+    ordered = tuple(sorted(files, key=lambda clip: clip.start))
+    gaps: list[tuple[float, float]] = []
+    previous = ordered[0].end
+    for clip in ordered[1:]:
+        if clip.start > previous:
+            gaps.append((previous, clip.start))
+        if clip.end > previous:
+            previous = clip.end
+    return tuple(gaps)
 
 
 def local_at(
@@ -590,11 +674,15 @@ def bar_pieces(
     span: float,
 ) -> tuple[BarPiece, ...]:
     pieces = [
+        _span_piece(start, end, origin, span, width, "gap", GAP_COLOR)
+        for start, end in gap_intervals(files)
+    ]
+    pieces.extend(
         _span_piece(
             clip.start, clip.end, origin, span, width, "file", FILE_COLOR
         )
         for clip in files
-    ]
+    )
     pieces.extend(
         _span_piece(
             mark.start,
@@ -1182,25 +1270,17 @@ class FootageWindow:
             self.window.deiconify()
 
     def refresh(self) -> None:
-        self._clips = ()
+        self._card_gen += 1
+        self._pending = None
+        self._cancel_card()
+        self._clips = local_clips(self.folder)
         self._segments = SegmentList((), False)
+        if self._clips and not self._alive:
+            self._cursor = self._clips[-1].start
         self._redraw()
         if not self._hovering:
-            self.when.set("")
-        if not self._can_list():
-            self._card_gen += 1
-            self._pending = None
-            self._cancel_card()
-            self.status.set("Connect first")
-            return
-        self.status.set("Loading the SD card")
-        self._card_gen += 1
-        generation = self._card_gen
-        self._pending = None
-        self._schedule_card()
-        threading.Thread(
-            target=self._load_card, args=(generation,), daemon=True
-        ).start()
+            self.when.set(self._now_text() if self._clips else "")
+        self.status.set(self._status_line())
 
     def _can_list(self) -> bool:
         if self.session is None or not hasattr(self.session, "record_spans"):
@@ -1258,15 +1338,11 @@ class FootageWindow:
         self.sound.set(f"Sound {level}%")
 
     def _status_line(self) -> str:
+        if self._clips:
+            return "Grey has no recording."
         if not self._can_list():
             return "Connect first"
-        if not self._clips:
-            return "No video on the SD card"
-        if not self._segments.flag_known:
-            return "On the SD card"
-        if any(mark.motion for mark in self._segments.marks):
-            return "On the SD card. Orange is motion."
-        return "On the SD card. The camera marked no motion."
+        return "No saved footage"
 
     def _schedule_card(self) -> None:
         self._cancel_card()
@@ -1498,14 +1574,14 @@ class FootageWindow:
     def _on_bar(self, event: tk.Event) -> None:
         if not self._clips or self._span <= 0:
             return
-        width = self.bar.winfo_width()
-        if width < 1:
-            return
+        width = self._bar_width()
         moment = self._origin + (event.x / width) * self._span
         for clip in self._clips:
             if clip.start <= moment <= clip.end:
                 self._play(clip, max(0.0, moment - clip.start))
                 return
+        self._cursor = moment
+        self.status.set("No recording in that gap.")
 
     def _stop_audio(self) -> None:
         with self._lock:

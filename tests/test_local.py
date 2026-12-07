@@ -346,7 +346,7 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(frame_bytes(1280, 720), 1280 * 720 * 3)
         self.assertEqual(command[command.index("-loglevel") + 1], "info")
         buffer = command.index("-rtmp_buffer")
-        self.assertEqual(command[buffer + 1], "1000")
+        self.assertEqual(command[buffer + 1], "250")
         self.assertLess(buffer, command.index("-i"))
 
     def test_public_stream_never_reaches_the_command(self):
@@ -466,8 +466,8 @@ class PlayTests(unittest.TestCase):
         self.assertNotIn("-rtmp_buffer", pipe)
         tee_at = tee.index("-rtmp_buffer")
         copy_at = command.index("-rtmp_buffer")
-        self.assertEqual(tee[tee_at + 1], "1000")
-        self.assertEqual(command[copy_at + 1], "1000")
+        self.assertEqual(tee[tee_at + 1], "250")
+        self.assertEqual(command[copy_at + 1], "250")
         self.assertLess(tee_at, tee.index("-i"))
         self.assertLess(copy_at, command.index("-i"))
         self.assertEqual(tee.count("-rtmp_buffer"), 1)
@@ -1337,20 +1337,18 @@ class WindowTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_footage_button_opens_the_player(self):
+    def test_footage_button_opens_one_timeline(self):
         import tkinter as tk
+        from datetime import datetime
 
         from mipc_local.app import Viewer
 
         class Dummy:
-            def __init__(self) -> None:
-                self.stopped = False
-
             def poll(self) -> None:
                 return None
 
             def terminate(self) -> None:
-                self.stopped = True
+                return None
 
         root = tk.Tk()
         root.withdraw()
@@ -1359,55 +1357,72 @@ class WindowTests(unittest.TestCase):
                 base = Path(folder)
                 view = Viewer(root, config_file=base / "config.json")
                 view.footage_dir.set(str(base))
-                launched: list[list[str]] = []
-                players: list[Dummy] = []
-
-                def spawn(command: list[str]) -> Dummy:
-                    launched.append(command)
-                    player = Dummy()
-                    players.append(player)
-                    return player
-
-                view._player_lookup = lambda: ("mpv", "mpv")
-                view._spawn_external = spawn
                 view._open_footage()
                 root.update()
-                self.assertEqual(view.status.get(), "No saved footage")
-                self.assertEqual(launched, [])
+                self.assertEqual(
+                    view._footage.status.get(), "Connect first"
+                )
                 self.assertTrue(view.watch.get())
                 older = base / "20261206-100000.mp4"
                 newer = base / "20261206-110000.mp4"
                 older.write_bytes(b"x" * 1024)
                 newer.write_bytes(b"y" * 1024)
-                (base / "notes.mp4").write_bytes(b"z" * 2048)
-                (base / "20261206-120000.mp4").write_bytes(b"s")
+                first = datetime(2026, 12, 6, 10, 0, 0).timestamp()
+                second = datetime(2026, 12, 6, 11, 0, 0).timestamp()
+                os.utime(older, (first + 600, first + 600))
+                os.utime(newer, (second + 600, second + 600))
                 view._open_footage()
                 root.update()
-                self.assertEqual(len(launched), 1)
-                self.assertIn("--playlist-start=1", launched[0])
-                self.assertIn("--volume=70", launched[0])
-                self.assertNotIn("rtmp", " ".join(launched[0]).lower())
+                window = view._footage
+                self.assertTrue(window.bar.find_withtag("file"))
+                self.assertTrue(window.bar.find_withtag("gap"))
                 self.assertEqual(
-                    view.status.get(), "Playing the saved footage."
+                    window.status.get(), "Grey has no recording."
                 )
+                launched: list[list[str]] = []
+
+                def spawn(command: list[str]) -> Dummy:
+                    launched.append(command)
+                    return Dummy()
+
+                window._player_lookup = lambda: ("mpv", "mpv")
+                window._spawn = spawn
+
+                class Pointer:
+                    def __init__(self, x: int) -> None:
+                        self.x = x
+
+                window._on_bar(Pointer(9))
+                self.assertEqual(len(launched), 1)
+                self.assertNotIn("rtmp", " ".join(launched[0]).lower())
                 self.assertTrue(view.watch.get())
                 self.assertIsNone(view._player)
+                window._on_bar(Pointer(320))
+                self.assertEqual(
+                    window.status.get(), "No recording in that gap."
+                )
+                self.assertEqual(len(launched), 1)
                 titled = [
                     child
                     for child in root.winfo_children()
                     if child.winfo_class() == "Toplevel"
+                    and child.title() == "Footage"
                 ]
-                self.assertEqual(titled, [])
+                self.assertEqual(len(titled), 1)
                 view._open_footage()
                 root.update()
-                self.assertTrue(players[0].stopped)
-                self.assertEqual(len(launched), 2)
-                view._player_lookup = lambda: None
+                titled = [
+                    child
+                    for child in root.winfo_children()
+                    if child.winfo_class() == "Toplevel"
+                    and child.title() == "Footage"
+                ]
+                self.assertEqual(len(titled), 1)
+                window.window.destroy()
+                root.update()
                 view._open_footage()
-                self.assertEqual(
-                    view.status.get(), "No video player is installed"
-                )
-                self.assertEqual(len(launched), 2)
+                root.update()
+                self.assertTrue(view._footage.window.winfo_exists())
         finally:
             root.destroy()
 
@@ -1437,6 +1452,25 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(meter.read(moved, 0.2), 100)
         self.assertEqual(meter.read(still, 0.4), 100)
         self.assertEqual(meter.read(still, 1.5), 0)
+        width = height = 64
+        quiet = bytes(width * height * 3)
+        block = bytearray(quiet)
+        for y in range(8):
+            for x in range(8):
+                index = (y * width + x) * 3
+                block[index:index + 3] = b"\xff\xff\xff"
+        raw = bytes(block)
+        self.assertLess(motion_percent(quiet, raw), 8)
+        from mipc_local.play import motion_peak
+
+        percent, box = motion_peak(quiet, raw, width, height)
+        self.assertGreaterEqual(percent, 20)
+        self.assertEqual(box, (0, 0, 16, 16))
+        area = MotionMeter()
+        self.assertEqual(area.read(quiet, 0.0, width, height), 0)
+        self.assertIsNone(area.box)
+        self.assertGreaterEqual(area.read(raw, 0.2, width, height), 20)
+        self.assertEqual(area.box, (0, 0, 16, 16))
 
     def test_card_start_waits_less_than_the_live_hold(self):
         import time
@@ -1614,24 +1648,41 @@ class ReviewTests(unittest.TestCase):
             (root / "notes.mp4").write_bytes(b"x" * 2048)
             self.assertEqual(len(local_clips(root)), 1)
 
+    def test_a_late_file_time_does_not_fill_a_gap(self):
+        from datetime import datetime
+
+        from mipc_local.review import gap_intervals, local_clips, media_seconds
+
+        payload = (
+            b"\x00\x00\x00\x00"
+            + b"\x00" * 8
+            + (1000).to_bytes(4, "big")
+            + (10_000).to_bytes(4, "big")
+        )
+        movie = (8 + len(payload)).to_bytes(4, "big") + b"mvhd" + payload
+        header = (8 + len(movie)).to_bytes(4, "big") + b"moov" + movie
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "20261206-100000.mp4"
+            path.write_bytes(header + b"x" * 1024)
+            start = datetime(2026, 12, 6, 10, 0, 0).timestamp()
+            os.utime(path, (start + 50_000, start + 50_000))
+            self.assertEqual(media_seconds(path), 10.0)
+            clips = local_clips(root)
+            self.assertEqual(clips[0].end, start + 10)
+            later = root / "20261206-110000.mp4"
+            later.write_bytes(b"y" * 1024)
+            second = datetime(2026, 12, 6, 11, 0, 0).timestamp()
+            os.utime(later, (second + 60, second + 60))
+            gaps = gap_intervals(local_clips(root))
+            self.assertEqual(len(gaps), 1)
+            self.assertGreater(gaps[0][1] - gaps[0][0], 60)
+
     def test_bar_marks_a_saved_file_without_inventing_motion(self):
-        import time
         import tkinter as tk
+        from datetime import datetime
 
-        from mipc_local.review import FootageWindow
-
-        class Card:
-            def record_spans(self, start, end):
-                return {
-                    "segs_sdc": {
-                        "record_num": 1,
-                        "stm": [1_700_000_000_000],
-                        "etm": [1_700_000_010_000],
-                        "f": [8],
-                        "cid": [3],
-                        "sid": [4],
-                    }
-                }
+        from mipc_local.review import FootageWindow, gap_intervals
 
         root = tk.Tk()
         root.withdraw()
@@ -1645,26 +1696,28 @@ class ReviewTests(unittest.TestCase):
                 self.assertFalse(empty.bar.find_withtag("file"))
                 self.assertEqual(empty.status.get(), "Connect first")
                 self.assertEqual(empty.sound.get(), "Sound 70%")
-                window = FootageWindow(root, session=Card(), folder=base)
-                seen = False
-                for _ in range(50):
-                    root.update()
-                    if window.bar.find_withtag("file"):
-                        seen = True
-                        break
-                    time.sleep(0.02)
-                self.assertTrue(seen)
-                self.assertEqual(window._clips[0].path, Path("."))
-                self.assertNotEqual(window._clips[0].path, local)
-                self.assertTrue(window.bar.find_withtag("motion"))
+                first = base / "20261206-100000.mp4"
+                second = base / "20261206-110000.mp4"
+                first.write_bytes(b"x" * 1024)
+                second.write_bytes(b"y" * 1024)
+                start = datetime(2026, 12, 6, 10, 0, 0).timestamp()
+                later = datetime(2026, 12, 6, 11, 0, 0).timestamp()
+                os.utime(first, (start + 600, start + 600))
+                os.utime(second, (later + 600, later + 600))
+                window = FootageWindow(root, session=None, folder=base)
+                root.update()
+                self.assertTrue(window.bar.find_withtag("file"))
+                self.assertTrue(window.bar.find_withtag("gap"))
+                self.assertFalse(window.bar.find_withtag("motion"))
+                self.assertEqual(window._clips[0].path, first)
+                self.assertEqual(len(gap_intervals(window._clips)), 1)
+                self.assertEqual(
+                    window.status.get(), "Grey has no recording."
+                )
                 self.assertEqual(window.transport.get(), "Start")
                 self.assertTrue(window.bar.find_withtag("now"))
                 self.assertTrue(window.when.get().startswith("Now "))
                 self.assertEqual(window.sound.get(), "Sound 70%")
-                self.assertEqual(
-                    window.status.get(),
-                    "On the SD card. Orange is motion.",
-                )
 
                 class Pointer:
                     x = 20
@@ -1678,43 +1731,27 @@ class ReviewTests(unittest.TestCase):
             root.destroy()
 
     def test_bar_says_when_the_camera_marked_no_motion(self):
-        import time
         import tkinter as tk
+        from datetime import datetime
 
         from mipc_local.review import FootageWindow
-
-        class Card:
-            def record_spans(self, start, end):
-                return {
-                    "segs_sdc": {
-                        "record_num": 1,
-                        "stm": [1_700_000_000_000],
-                        "etm": [1_700_000_010_000],
-                        "f": [0],
-                        "cid": [3],
-                        "sid": [4],
-                    }
-                }
 
         root = tk.Tk()
         root.withdraw()
         try:
             with tempfile.TemporaryDirectory() as folder:
-                window = FootageWindow(
-                    root, session=Card(), folder=Path(folder)
-                )
-                seen = False
-                for _ in range(50):
-                    root.update()
-                    if window.bar.find_withtag("file"):
-                        seen = True
-                        break
-                    time.sleep(0.02)
-                self.assertTrue(seen)
+                base = Path(folder)
+                path = base / "20261206-120000.mp4"
+                path.write_bytes(b"x" * 1024)
+                start = datetime(2026, 12, 6, 12, 0, 0).timestamp()
+                os.utime(path, (start + 600, start + 600))
+                window = FootageWindow(root, session=None, folder=base)
+                root.update()
+                self.assertTrue(window.bar.find_withtag("file"))
+                self.assertFalse(window.bar.find_withtag("gap"))
                 self.assertFalse(window.bar.find_withtag("motion"))
                 self.assertEqual(
-                    window.status.get(),
-                    "On the SD card. The camera marked no motion.",
+                    window.status.get(), "Grey has no recording."
                 )
                 self.assertEqual(window.motion.get(), "Sampled still")
         finally:
