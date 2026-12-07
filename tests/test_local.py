@@ -521,9 +521,20 @@ class PlayTests(unittest.TestCase):
         refused = _status_text(RuntimeError('login [{"sid":"x"}]'))
         self.assertEqual(refused, "The camera refused the request")
         self.assertNotIn("sid", refused)
-        serial = _status_text(RuntimeError("device 1jfiegexample"))
-        self.assertEqual(serial, "The camera refused the request")
-        self.assertNotIn("1jfieg", serial)
+        from mipc_local.app import _PRIVATE, hide_in_status
+
+        sample = "testcam0001"
+        plain = _status_text(RuntimeError("device " + sample))
+        self.assertIn(sample, plain)
+        hide_in_status(sample.upper())
+        try:
+            serial = _status_text(RuntimeError("device " + sample))
+            self.assertEqual(serial, "The camera refused the request")
+        finally:
+            _PRIVATE.discard(sample)
+        hide_in_status(None)
+        hide_in_status("ab")
+        self.assertEqual(_PRIVATE, set())
 
     def test_notice_sits_in_the_middle(self):
         from mipc_local.app import notice_origin
@@ -735,6 +746,52 @@ class WatchPaceTests(unittest.TestCase):
         finally:
             play.find_ffmpeg = previous
             root.destroy()
+
+    def test_a_dropped_copy_that_ran_copies_again(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        previous = play.find_ffmpeg
+        play.find_ffmpeg = lambda *_args, **_kw: "ffmpeg"
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            view.copy_pc.set(True)
+            log: list[bool] = []
+
+            def stream(_gen: int, copying: bool) -> bool:
+                log.append(copying)
+                if len(log) == 3:
+                    view._watch_stop.set()
+                    return True
+                # The first stream shows a picture, then drops.
+                view._stream_went_live = len(log) == 1
+                return False
+
+            view._stream_loop = stream
+            view._hold_stream = lambda: None
+            view._one_snapshot = lambda _gen: None
+            view._watch_gen = 1
+            view._watch_loop(1)
+            # Ran then dropped: copy again. Never live: one direct try.
+            self.assertEqual(log, [True, True, False])
+        finally:
+            play.find_ffmpeg = previous
+            root.destroy()
+
+    def test_stream_commands_time_out_a_silent_camera(self) -> None:
+        from mipc_local.archive import copy_command, tee_command
+        from mipc_local.play import READ_TIMEOUT_US, decode_command
+
+        self.assertEqual(READ_TIMEOUT_US, "10000000")
+        url = "rtmp://192.168.1.9/live"
+        for command in (
+            decode_command("ffmpeg", url),
+            copy_command("ffmpeg", url, "a.mp4", 1800),
+            tee_command("ffmpeg", url, "a.mp4", 1800),
+        ):
+            at = command.index("-rw_timeout")
+            self.assertEqual(command[at + 1], READ_TIMEOUT_US)
+            self.assertLess(at, command.index("-i"))
 
     def test_stream_reads_tk_before_the_camera_lock(self) -> None:
         root = tk.Tk()
@@ -1718,6 +1775,37 @@ class WindowTests(unittest.TestCase):
                 )
                 self.assertEqual(made, [])
         finally:
+            root.destroy()
+
+    def test_connect_hides_the_signed_in_serial(self) -> None:
+        from mipc_local.app import _PRIVATE
+
+        class Fake:
+            def __init__(
+                self, host: str, username: str, password: str
+            ) -> None:
+                self.host = host
+
+            def connect(self) -> str:
+                return "testcam0002"
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=Path(folder) / "config.json",
+                )
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("secret")
+                view.connect()
+                self.assertIsInstance(view.session, Fake)
+                self.assertIn("testcam0002", _PRIVATE)
+        finally:
+            _PRIVATE.discard("testcam0002")
             root.destroy()
 
     def test_browser_password_change_needs_the_current_one(self) -> None:
