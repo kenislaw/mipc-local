@@ -6,7 +6,7 @@ from unittest import mock
 
 from PIL import Image
 
-from mipc_local.app import Viewer, next_zoom, zoom_box
+from mipc_local.app import Viewer, next_zoom, watch_status, zoom_box
 
 
 class ZoomMathTests(unittest.TestCase):
@@ -79,6 +79,49 @@ class ViewerZoomTests(unittest.TestCase):
         self.assertEqual(len(boxes), 1)
         coords = [round(value) for value in self.viewer.stage.coords(boxes[0])]
         self.assertEqual(coords, [left, top, left + shown_w, top + shown_h])
+
+    def test_magnification_is_exact_on_a_big_stage(self) -> None:
+        # 1x never scales the picture up; 2x must then be twice that.
+        with mock.patch.object(self.viewer, "_box", return_value=(1920, 1080)):
+            self.viewer._draw()
+            self.assertEqual(self.viewer._placed[2:4], (1280, 720))
+            self.viewer._zoom = 2.0
+            self.viewer._draw()
+            self.assertEqual(self.viewer._placed[2:4], (1280, 720))
+            crop = self.viewer._placed[4]
+            self.assertEqual(crop[2] - crop[0], 640)
+
+    def test_a_wide_stage_keeps_the_shape(self) -> None:
+        with mock.patch.object(self.viewer, "_box", return_value=(1600, 600)):
+            self.viewer._zoom = 2.0
+            self.viewer._draw()
+            self.assertEqual(self.viewer._placed[2:4], (1066, 600))
+
+    def test_box_is_clipped_to_the_picture(self) -> None:
+        self.viewer._zoom = 4.0
+        self.viewer._frame_size = (1280, 720)
+        self.viewer._motion_box = (0, 0, 1280, 720)
+        self.viewer._draw()
+        left, top, shown_w, shown_h, _crop = self.viewer._placed
+        boxes = [
+            item
+            for item in self.viewer.stage.find_withtag("pic")
+            if self.viewer.stage.type(item) == "rectangle"
+        ]
+        coords = [round(value) for value in self.viewer.stage.coords(boxes[0])]
+        self.assertEqual(coords, [left, top, left + shown_w, top + shown_h])
+
+    def test_cursor_outside_goes_to_the_edge(self) -> None:
+        left, top, shown_w, shown_h, _crop = self.viewer._placed
+        self.wheel(left - 500, top - 500, 120)
+        self.assertEqual(self.viewer._placed[4][:2], (0, 0))
+
+    def test_bindings_and_watch_status(self) -> None:
+        bound = self.viewer.stage.bind()
+        self.assertIn("<MouseWheel>", bound)
+        self.assertIn("<Button-3>", bound)
+        self.assertIn("zoom 2x", watch_status(14.0, 14.0, None, False, zoom=2.0))
+        self.assertNotIn("zoom", watch_status(14.0, 14.0, None, False))
 
     def test_saved_picture_is_whole(self) -> None:
         self.wheel(*self.viewer._placed[:2], 120)

@@ -340,6 +340,7 @@ def watch_status(
     ping_known: bool = False,
     motion: int | None = None,
     last_motion: str = "",
+    zoom: float = 1.0,
 ) -> str:
     if live <= 0 and average <= 0:
         text = "Watching"
@@ -357,6 +358,8 @@ def watch_status(
         text += ", sampled " + motion_word(motion)
     if last_motion:
         text += f", last motion {last_motion}"
+    if zoom > 1:
+        text += f", zoom {zoom:g}x"
     return text
 
 
@@ -1506,6 +1509,8 @@ class Viewer:
             return
         hide_in_status(holder.get("serial"))
         self.session = session
+        self._zoom = 1.0
+        self._focus = (0.5, 0.5)
         self._signed_password = password
         self.password.set("")
         self._end_browser_sessions()
@@ -1731,10 +1736,12 @@ class Viewer:
             crop = zoom_box(
                 source_w, source_h, self._zoom, *self._focus
             )
-            part = self._picture.crop(crop)
-            fit = min(width / part.width, height / part.height)
-            frame = part.resize(
-                (max(1, int(part.width * fit)), max(1, int(part.height * fit))),
+            # The zoomed view has the size the whole picture has at 1x,
+            # which never scales up, so "2x" is exactly twice and a
+            # zoomed frame costs what a 1x frame costs.
+            base = min(1.0, width / source_w, height / source_h)
+            frame = self._picture.crop(crop).resize(
+                (max(1, int(source_w * base)), max(1, int(source_h * base))),
                 Image.BILINEAR,
             )
         else:
@@ -1803,22 +1810,24 @@ class Viewer:
             return
         if crop is None:
             crop = (0, 0, source_w, source_h)
-        # The motion box is in frame pixels; the crop is in picture
-        # pixels. They are the same size unless the picture was a JPEG
-        # of another size, so scale the crop to the frame first.
-        picture_w = self._picture.width if self._picture is not None else source_w
-        ratio = source_w / max(picture_w, 1)
-        crop_left = crop[0] * ratio
-        crop_top = crop[1] * ratio
-        scale = shown[0] / max((crop[2] - crop[0]) * ratio, 1)
+        # The box and the crop are both in picture pixels: a box is only
+        # set for decoded frames, which are the picture.
+        scale = shown[0] / max(crop[2] - crop[0], 1)
         left = center_x - shown[0] // 2
         top = center_y - shown[1] // 2
+
+        def place(value: int, start: int, origin: int, span: int) -> int:
+            # Clipped to the picture: a box partly outside a zoomed view
+            # must not draw in the empty bars beside it.
+            spot = origin + int((value - start) * scale)
+            return min(max(spot, origin), origin + span)
+
         x0, y0, x1, y1 = box
         self.stage.create_rectangle(
-            left + int((x0 - crop_left) * scale),
-            top + int((y0 - crop_top) * scale),
-            left + int((x1 - crop_left) * scale),
-            top + int((y1 - crop_top) * scale),
+            place(x0, crop[0], left, shown[0]),
+            place(y0, crop[1], top, shown[1]),
+            place(x1, crop[0], left, shown[0]),
+            place(y1, crop[1], top, shown[1]),
             outline="#e07a1f",
             width=2,
             tags="pic",
@@ -2298,6 +2307,7 @@ class Viewer:
                 self._ping_known,
                 self._motion_pct,
                 self._last_motion,
+                self._zoom,
             )
         )
         with self._frame_lock:
