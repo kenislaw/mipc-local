@@ -11,6 +11,7 @@ import ctypes
 import os
 import queue
 import shutil
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -25,10 +26,10 @@ from urllib.parse import urlparse
 from mipc_local.archive import FOOTAGE, saved_copies
 from mipc_local.guard import assert_lan_host
 from mipc_local.play import (
+    MotionMeter,
     drain,
     find_ffmpeg,
     frame_bytes,
-    MotionMeter,
     motion_word,
     next_frame,
     open_player,
@@ -1148,7 +1149,7 @@ class CardAudio:
 
     def stop(self) -> None:
         self._quit.set()
-        self._playing.set()
+        # This event is the shared run flag. Do not set it.
         try:
             with open(self.path, "wb", buffering=0) as pipe:
                 pipe.write(b"")
@@ -1566,7 +1567,9 @@ class FootageWindow:
         if not self._frame_at:
             return
         if now - self._frame_at >= PLAY_GAP_S:
-            self._play_base = self._cursor
+            if self._play_started <= self._frame_at:
+                self._play_base += self._frame_at - self._play_started
+                self._cursor = self._play_base
             self._play_started = now
             return
         self._cursor = self._play_base + now - self._play_started
@@ -1584,7 +1587,6 @@ class FootageWindow:
         now = time.monotonic()
         self._play_base = self._cursor
         self._play_started = now
-        self._frame_at = now
         self._run.set()
         self.transport.set("Pause")
         if self._from_copy:
@@ -1622,8 +1624,10 @@ class FootageWindow:
             if clip.start <= moment <= clip.end:
                 self._play(clip, max(0.0, moment - clip.start))
                 return
-        self._cursor = moment
         self.status.set("No recording in that gap.")
+        if self._alive:
+            return
+        self._cursor = moment
 
     def _stop_audio(self) -> None:
         with self._lock:
@@ -1919,7 +1923,11 @@ class FootageWindow:
         except tk.TclError:
             return
 
-    def _release_own(self, audio: CardAudio | None, player: object) -> None:
+    def _release_own(
+        self,
+        audio: CardAudio | None,
+        player: subprocess.Popen[bytes] | None,
+    ) -> None:
         """Stop this play only. A newer play keeps its sound and process."""
         if audio is not None:
             audio.stop()
@@ -1963,7 +1971,6 @@ class FootageWindow:
             return
         now = time.monotonic()
         if not self._frame_at:
-            self._play_base = self._cursor
             self._play_started = now
         self._frame_at = now
         self._shown = (payload, width, height)
