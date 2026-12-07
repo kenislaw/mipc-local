@@ -43,8 +43,17 @@ def config_path() -> Path:
 
 
 def broken_path(path: Path) -> Path:
-    """Where an unreadable config.json is kept when it is replaced."""
-    return path.with_name(path.name + ".broken")
+    """Where an unreadable config.json is kept when it is replaced.
+
+    An earlier kept file is never overwritten: the next free of
+    config.json.broken, config.json.broken.1, config.json.broken.2, ...
+    """
+    kept = path.with_name(path.name + ".broken")
+    number = 0
+    while kept.exists():
+        number += 1
+        kept = path.with_name(f"{path.name}.broken.{number}")
+    return kept
 
 
 def _read(path: Path) -> dict:

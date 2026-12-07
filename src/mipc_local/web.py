@@ -463,7 +463,17 @@ class BrowserHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send(500, b"The camera refused the request", "text/plain")
             return
-        csrf = self.gate.csrf_for(token, now) or ""
+        csrf = self.gate.csrf_for(token, now)
+        if csrf is None:
+            # A new password ends every session, this one included.
+            login, cookie = self._login_cookie()
+            self._send(
+                200,
+                login_page("Signed out. Sign in again.", login),
+                "text/html; charset=utf-8",
+                cookie,
+            )
+            return
         self._send(
             200,
             app_page(_view(self.viewer), csrf),

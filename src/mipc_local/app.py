@@ -86,7 +86,11 @@ _PRIVATE: set[str] = set()
 
 
 def hide_in_status(value: object) -> None:
-    """Refuse any later status text that contains this value."""
+    """Refuse any later status text that contains this value.
+
+    Values under 6 characters are skipped: they would match ordinary
+    words and numbers in camera errors. A MIPC serial is longer.
+    """
     if isinstance(value, str) and len(value.strip()) >= 6:
         _PRIVATE.add(value.strip().lower())
 
@@ -911,8 +915,17 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
+        session = self.session
+
+        def same_session() -> None:
+            # A Connect can finish while this waits for the lock; the
+            # change belongs to the camera it was made for.
+            if self.session is not session:
+                raise RuntimeError("Reconnected. The change was not sent")
+            action()
+
         try:
-            self._camera_call(action)
+            self._camera_call(same_session)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
@@ -2155,6 +2168,7 @@ class Viewer:
             ).start()
             self._copy_player = player
             self.root.after(0, lambda g=gen: self._copy_note(g, False))
+            pruned_ok = True
             try:
                 while (
                     gen == self._copy_gen and not self._copy_stop.is_set()
@@ -2167,9 +2181,16 @@ class Viewer:
                         prune(folder)
                     except OSError as exc:
                         # The copy goes on; the next pass tries again.
+                        pruned_ok = False
                         self.root.after(
                             0, lambda e=exc, g=gen: self._copy_fail(g, e)
                         )
+                    else:
+                        if not pruned_ok:
+                            pruned_ok = True
+                            self.root.after(
+                                0, lambda g=gen: self._copy_note(g, False)
+                            )
             finally:
                 if self._copy_player is player:
                     self._copy_player = None
@@ -2247,10 +2268,9 @@ class Viewer:
             )
         except (OSError, ValueError) as exc:
             self.status.set(_status_text(exc))
-        if getattr(self, "_browser", None) is None:
-            return
-        self._end_browser_sessions()
-        self._stop_browser()
+        if getattr(self, "_browser", None) is not None:
+            self._end_browser_sessions()
+            self._stop_browser()
         self._start_browser()
 
     def _end_browser_sessions(self) -> None:
@@ -2369,11 +2389,24 @@ class Viewer:
 
         def run() -> bool:
             signed = self._signed_password
+            session = self.session
+            # The session's own values (an address field holding a name
+            # resolves to an IP in Session.host) or the fields as typed.
+            hosts = {
+                str(getattr(session, "host", "") or "").strip(),
+                self.host.get().strip(),
+            }
+            users = {
+                str(getattr(session, "username", "") or "").strip(),
+                self.username.get().strip(),
+            }
+            hosts.discard("")
+            users.discard("")
             return bool(
-                self.session is not None
+                session is not None
                 and signed
-                and host.strip() == self.host.get().strip()
-                and username.strip() == self.username.get().strip()
+                and host.strip() in hosts
+                and username.strip() in users
                 and hmac.compare_digest(
                     password.encode("utf-8"), signed.encode("utf-8")
                 )

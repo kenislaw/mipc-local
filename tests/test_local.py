@@ -781,13 +781,15 @@ class WatchPaceTests(unittest.TestCase):
     def test_stream_commands_time_out_a_silent_camera(self) -> None:
         from mipc_local.archive import copy_command, tee_command
         from mipc_local.play import READ_TIMEOUT_US, decode_command
+        from mipc_local.review import card_command
 
-        self.assertEqual(READ_TIMEOUT_US, "10000000")
+        self.assertEqual(READ_TIMEOUT_US, "5000000")
         url = "rtmp://192.168.1.9/live"
         for command in (
             decode_command("ffmpeg", url),
             copy_command("ffmpeg", url, "a.mp4", 1800),
             tee_command("ffmpeg", url, "a.mp4", 1800),
+            card_command("ffmpeg", url, None),
         ):
             at = command.index("-rw_timeout")
             self.assertEqual(command[at + 1], READ_TIMEOUT_US)
@@ -1020,11 +1022,15 @@ class ConfigTests(unittest.TestCase):
             )
             save_config(path, "192.168.1.20", "admin")
             self.assertNotIn("password", path.read_text(encoding="utf-8"))
-            kept = Path(folder) / "config.json.broken"
-            self.assertIn('"password"', kept.read_text(encoding="utf-8"))
+            first = Path(folder) / "config.json.broken"
+            second = Path(folder) / "config.json.broken.1"
+            self.assertEqual(
+                first.read_text(encoding="utf-8"), '{"host": "10.0.0.'
+            )
+            self.assertIn('"password"', second.read_text(encoding="utf-8"))
             self.assertEqual(
                 sorted(p.name for p in Path(folder).iterdir()),
-                ["config.json", "config.json.broken"],
+                ["config.json", "config.json.broken", "config.json.broken.1"],
             )
 
     def test_a_failed_save_leaves_the_old_file_whole(self) -> None:
@@ -1829,6 +1835,14 @@ class WindowTests(unittest.TestCase):
                     view.web_login("192.168.1.20", "admin", "s\u00e9cret")
                 )
                 self.assertEqual(made, [])
+                # A field holding a name: the session keeps the IP.
+                old.host = "192.168.1.20"
+                view.host.set("cam.lan")
+                self.assertTrue(view.web_login("cam.lan", "admin", "secret"))
+                self.assertTrue(
+                    view.web_login("192.168.1.20", "admin", "secret")
+                )
+                self.assertFalse(view.web_login("", "admin", "secret"))
                 view.session = None
                 self.assertFalse(
                     view.web_login("192.168.1.20", "admin", "secret")
@@ -1866,6 +1880,38 @@ class WindowTests(unittest.TestCase):
                 self.assertIn("testcam0002", _PRIVATE)
         finally:
             _PRIVATE.discard("testcam0002")
+            root.destroy()
+
+    def test_hardware_change_stays_with_its_session(self) -> None:
+        class Client:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def set_record(self, enabled: bool) -> None:
+                self.calls.append(threading.current_thread().name)
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            old, new = Client(), Client()
+            view.session = old
+            view._run_hardware(lambda: view.session.set_record(True), "Done")
+            self.assertEqual(old.calls, ["mipc-camera"])
+            self.assertEqual(view.status.get(), "Done")
+            view._camera.acquire()
+
+            def reconnect() -> None:
+                view.session = new
+                view._camera.release()
+
+            threading.Timer(0.2, reconnect).start()
+            view._run_hardware(lambda: view.session.set_record(True), "Done")
+            self.assertEqual(old.calls, ["mipc-camera"])
+            self.assertEqual(new.calls, [])
+            self.assertIn("Reconnected", view.status.get())
+        finally:
             root.destroy()
 
     def test_browser_password_change_needs_the_current_one(self) -> None:
@@ -3390,7 +3436,11 @@ class WebSignInTests(unittest.TestCase):
             ) -> bool:
                 return password == "secret"
 
+            close: Callable[[], None] = staticmethod(lambda: None)
+
             def web_control(self, action: str, form: dict[str, str]) -> str:
+                if action == "password":
+                    type(self).close()
                 return "Connected"
 
             def web_jpeg(self) -> bytes:
@@ -3442,6 +3492,34 @@ class WebSignInTests(unittest.TestCase):
             after = conn.getresponse()
             after.read()
             self.assertEqual(after.status, 401)
+            # A control that ends every session (a new password) gets the
+            # sign-in page, not a page of buttons with no CSRF token.
+            conn.request("GET", "/")
+            again = conn.getresponse()
+            body = again.read()
+            login_cookie = (again.getheader("Set-Cookie") or "").split(";")[0]
+            conn.request(
+                "POST",
+                "/login",
+                "host=&username=&password=secret&login=" + login_value(body),
+                {"Content-Type": form_type, "Cookie": login_cookie},
+            )
+            signed = conn.getresponse()
+            page = signed.read()
+            cookie = (signed.getheader("Set-Cookie") or "").split(";")[0]
+            start = page.index(marker) + len(marker)
+            csrf = page[start:page.index(b'"', start)].decode()
+            Fake.close = server.RequestHandlerClass.gate.close_all
+            conn.request(
+                "POST",
+                "/control",
+                "action=password&csrf=" + csrf,
+                {"Content-Type": form_type, "Cookie": cookie},
+            )
+            ended = conn.getresponse()
+            ended_page = ended.read()
+            self.assertEqual(ended.status, 200)
+            self.assertIn(b'action="/login"', ended_page)
         finally:
             server.shutdown()
             server.server_close()

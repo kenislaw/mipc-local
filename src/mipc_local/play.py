@@ -24,9 +24,10 @@ MAX_EDGE = 4096
 RTMP_BUFFER_MS = "250"
 # A camera that loses power leaves the TCP connection open and silent.
 # Without a read timeout ffmpeg waits forever and the picture freezes.
-# Measured against a silent server: no option, still waiting after 25 s;
-# with this option set to 5 s, ffmpeg exits after 5.2 s.
-READ_TIMEOUT_US = "10000000"
+# Measured against a silent server: no option, still waiting after 25 s.
+# A stall during the handshake ends after one timeout (5.2 s at 5 s); a
+# stall mid-stream ends after about two (10.2 s at 5 s, 20.3 s at 10 s).
+READ_TIMEOUT_US = "5000000"
 # Off PATH on this PC. A missing file is skipped.
 _KNOWN_FFMPEG = ("D:/Relocated/Tools/ffmpeg/bin/ffmpeg.exe",)
 
