@@ -4,7 +4,10 @@ The camera has no upload. One ffmpeg reads the stream. A second ffmpeg
 may decode that same output for Watch. It does not open the camera.
 """
 
+import os
+import re
 import shutil
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,6 +22,9 @@ RESERVE_BYTES = 20 * 1024 * 1024 * 1024
 # The header is written first, so a player can open the file while it
 # is still recording. The picture bytes stay a copy of the camera.
 SEGMENT_FLAGS = "movflags=+frag_keyframe+empty_moov+default_base_moof"
+# A closed copy is rewritten with a real duration so a player can seek.
+FASTSTART_FLAGS = "+faststart"
+_SEGMENT_NAME = re.compile(r"^\d{8}-\d{6}\.mp4$")
 
 
 def segment_seconds(minutes: int) -> int:
@@ -145,6 +151,146 @@ def decode_pipe_command(ffmpeg: str) -> list[str]:
         "rawvideo",
         "-",
     ]
+
+
+def is_fragmented(path: Path) -> bool:
+    """True when a top-level moof atom appears before mdat."""
+    try:
+        with path.open("rb") as handle:
+            blob = handle.read(262144)
+    except OSError:
+        return False
+    offset = 0
+    limit = len(blob)
+    while offset + 8 <= limit:
+        size = int.from_bytes(blob[offset:offset + 4], "big")
+        kind = blob[offset + 4:offset + 8]
+        header = 8
+        if size == 1 and offset + 16 <= limit:
+            size = int.from_bytes(blob[offset + 8:offset + 16], "big")
+            header = 16
+        if kind == b"moof":
+            return True
+        if kind == b"mdat" or size < header:
+            return False
+        if size > limit - offset:
+            return False
+        offset += size
+    return False
+
+
+def finalize_command(ffmpeg: str, source: Path, dest: Path) -> list[str]:
+    """Copy one closed file into a seekable mp4. No second encode."""
+    if source.suffix.lower() != ".mp4" or dest.suffix.lower() != ".mp4":
+        raise ValueError("Footage file must be mp4")
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-i",
+        str(source),
+        "-map",
+        "0",
+        "-c",
+        "copy",
+        "-movflags",
+        FASTSTART_FLAGS,
+        str(dest),
+    ]
+
+
+def newest_segment(folder: Path) -> Path | None:
+    """The dated file written most recently. None when the folder is empty."""
+    newest: Path | None = None
+    stamp = -1.0
+    if not folder.is_dir():
+        return None
+    for path in folder.glob("*.mp4"):
+        if _SEGMENT_NAME.match(path.name) is None:
+            continue
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        if modified >= stamp:
+            stamp = modified
+            newest = path
+    return newest
+
+
+def _run_finalize(command: list[str]) -> int:
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.CREATE_NO_WINDOW
+    completed = subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        check=False,
+    )
+    return completed.returncode
+
+
+def finalize_closed(
+    folder: Path,
+    ffmpeg: str,
+    skip: Path | None = None,
+    runner: Callable[[list[str]], int] | None = None,
+    hold: set[tuple[str, int]] | None = None,
+) -> int:
+    """Rewrite closed fragmented copies. Leave the file still being written."""
+    if not folder.is_dir():
+        return 0
+    run = _run_finalize if runner is None else runner
+    done = 0
+    for path in sorted(folder.glob("*.mp4")):
+        if _SEGMENT_NAME.match(path.name) is None:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size < 1024:
+            continue
+        if skip is not None and path.resolve() == skip.resolve():
+            continue
+        key = (str(path), size)
+        if hold is not None and key in hold:
+            continue
+        if not is_fragmented(path):
+            continue
+        work = folder / ".finalize"
+        try:
+            work.mkdir(exist_ok=True)
+        except OSError:
+            return done
+        dest = work / path.name
+        try:
+            code = run(finalize_command(ffmpeg, path, dest))
+        except (OSError, ValueError):
+            dest.unlink(missing_ok=True)
+            if hold is not None:
+                hold.add(key)
+            continue
+        if code != 0 or not dest.is_file() or is_fragmented(dest):
+            dest.unlink(missing_ok=True)
+            if hold is not None:
+                hold.add(key)
+            continue
+        try:
+            os.replace(dest, path)
+        except OSError:
+            dest.unlink(missing_ok=True)
+            if hold is not None:
+                hold.add(key)
+            continue
+        done += 1
+    return done
 
 
 def prepare_folder(folder: Path | None = None) -> Path:

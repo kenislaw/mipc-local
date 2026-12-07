@@ -1744,6 +1744,254 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(scale_pcm(b"\x0a\x00", 0), b"\x00\x00")
         self.assertEqual(scale_pcm(b"\x0a\x00", 50), b"\x05\x00")
 
+    def test_finalize_makes_a_closed_copy_seekable(self):
+        from mipc_local.archive import (
+            finalize_closed,
+            finalize_command,
+            is_fragmented,
+            newest_segment,
+        )
+
+        def atom(kind: bytes, payload: bytes) -> bytes:
+            return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "20261206-151218.mp4"
+            path.write_bytes(
+                atom(b"ftyp", b"isom")
+                + atom(b"moov", b"")
+                + atom(b"moof", b"")
+                + b"x" * 1200
+            )
+            self.assertTrue(is_fragmented(path))
+            plain = root / "plain.mp4"
+            plain.write_bytes(
+                atom(b"ftyp", b"isom")
+                + atom(b"mdat", b"moof" + b"x" * 1200)
+            )
+            self.assertFalse(is_fragmented(plain))
+            command = finalize_command("ffmpeg", path, root / "out.mp4")
+            self.assertEqual(command[command.index("-c") + 1], "copy")
+            self.assertIn("+faststart", command)
+            joined = " ".join(command).lower()
+            self.assertNotIn("rtmp", joined)
+            self.assertNotIn("http", joined)
+
+            def runner(cmd: list[str]) -> int:
+                dest = Path(cmd[-1])
+                dest.parent.mkdir(exist_ok=True)
+                dest.write_bytes(
+                    atom(b"ftyp", b"isom")
+                    + atom(b"mdat", b"y" * 1200)
+                )
+                return 0
+
+            self.assertEqual(finalize_closed(root, "ffmpeg", runner=runner), 1)
+            self.assertFalse(is_fragmented(path))
+            self.assertEqual(finalize_closed(root, "ffmpeg", runner=runner), 0)
+            other = root / "20261206-160000.mp4"
+            other.write_bytes(
+                atom(b"ftyp", b"isom")
+                + atom(b"moof", b"")
+                + b"z" * 1200
+            )
+            os.utime(other, (2_000_000_000, 2_000_000_000))
+            self.assertEqual(newest_segment(root), other)
+            self.assertEqual(
+                finalize_closed(root, "ffmpeg", skip=other, runner=runner),
+                0,
+            )
+            self.assertTrue(is_fragmented(other))
+
+    def test_player_command_seeks_a_local_file(self):
+        from mipc_local.review import find_player, player_command
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "clip.mp4"
+            path.write_bytes(b"x")
+            command = player_command("mpv", "mpv", path, root, 4, 70)
+            self.assertIn("--start=4.000", command)
+            self.assertIn("--volume=70", command)
+            self.assertIn(str(path.resolve()), command)
+            text = " ".join(command).lower()
+            self.assertNotIn("rtmp", text)
+            self.assertNotIn("http", text)
+            self.assertNotIn("cuvid", text)
+            outside = root.parent / "mipc-local-outside.mp4"
+            outside.write_bytes(b"x")
+            try:
+                with self.assertRaises(ValueError):
+                    player_command("mpv", "mpv", outside, root, 0, 70)
+            finally:
+                outside.unlink(missing_ok=True)
+        self.assertEqual(
+            find_player(which=lambda _name: "mpv", extra=()),
+            ("mpv", "mpv"),
+        )
+        self.assertIsNone(find_player(which=lambda _name: None, extra=()))
+
+    def test_play_opens_the_saved_copy_in_a_player(self):
+        import tkinter as tk
+        from datetime import datetime
+
+        from mipc_local.review import Clip, FootageWindow
+
+        class Dummy:
+            def poll(self) -> None:
+                return None
+
+            def terminate(self) -> None:
+                return None
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                base = Path(folder)
+                start = datetime(2026, 12, 6, 15, 12, 18).timestamp()
+                path = base / "20261206-151218.mp4"
+                path.write_bytes(b"x" * 2048)
+                os.utime(path, (start + 30, start + 30))
+                window = FootageWindow(root, session=None, folder=base)
+                launched: list[list[str]] = []
+
+                def spawn(command: list[str]) -> Dummy:
+                    launched.append(command)
+                    return Dummy()
+
+                window._player_lookup = lambda: ("mpv", "mpv")
+                window._spawn = spawn
+                window._play(Clip(Path("."), start, start + 10, 3, 4), 4)
+                root.update()
+                self.assertEqual(len(launched), 1)
+                self.assertIn("--start=4.000", launched[0])
+                self.assertIn(str(path.resolve()), launched[0])
+                self.assertNotIn("rtmp", " ".join(launched[0]).lower())
+                self.assertEqual(
+                    window.status.get(),
+                    "Playing the copy in the video player.",
+                )
+                window._player_lookup = lambda: None
+                window._play(Clip(Path("."), start, start + 10, 3, 4), 0)
+                self.assertEqual(
+                    window.status.get(), "No video player is installed"
+                )
+                window._player_lookup = lambda: ("mpv", "mpv")
+                window._play(Clip(Path("."), start + 80, start + 90, 1, 2), 0)
+                self.assertIn("No copy of that time", window.status.get())
+                self.assertEqual(len(launched), 1)
+                window.close()
+                root.update()
+        finally:
+            root.destroy()
+
+    def test_browser_hides_the_password(self):
+        import http.client
+
+        from mipc_local.web import client_ok, start_browser
+
+        self.assertFalse(client_ok("8.8.8.8"))
+        self.assertTrue(client_ok("127.0.0.1"))
+
+        class Fake:
+            def __init__(self) -> None:
+                self.secret = "secret-token"
+
+            def web_view(self) -> dict[str, str]:
+                return {
+                    "status": "Connected",
+                    "watch": "1",
+                    "picture": "Main 1280x720",
+                    "night": "Auto",
+                    "flip": "0",
+                    "flicker": "50 Hz",
+                    "mic": "60",
+                    "speaker": "0",
+                    "record": "0",
+                    "brightness": "50",
+                    "contrast": "60",
+                    "color": "55",
+                    "sharpness": "40",
+                    "day": "90",
+                    "night_level": "90",
+                    "track": "1",
+                    "face": "1",
+                    "alarm": "0",
+                    "copy": "1",
+                    "segment": "30 min",
+                    "folder": "D:/mipc-footage",
+                    "disk": "No SD card",
+                }
+
+            def web_login(
+                self, host: str, username: str, password: str
+            ) -> bool:
+                return password == self.secret
+
+            def web_control(self, action: str, form: dict[str, str]) -> str:
+                return "Connected"
+
+            def web_jpeg(self) -> bytes:
+                return b""
+
+        fake = Fake()
+        server, _urls = start_browser(fake, "127.0.0.1", 0)
+        try:
+            port = int(server.server_address[1])
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(
+                "POST",
+                "/login",
+                "host=192.168.1.9&username=cam&password=nope",
+                {"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            denied = conn.getresponse()
+            denied_body = denied.read()
+            self.assertEqual(denied.status, 401)
+            self.assertNotIn(fake.secret.encode(), denied_body)
+            self.assertNotIn(b"nope", denied_body)
+            conn.request(
+                "POST",
+                "/login",
+                "host=192.168.1.9&username=cam&password=" + fake.secret,
+                {"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            allowed = conn.getresponse()
+            page = allowed.read()
+            cookie = allowed.getheader("Set-Cookie") or ""
+            self.assertEqual(allowed.status, 200)
+            self.assertNotIn(fake.secret.encode(), page)
+            self.assertIn("HttpOnly", cookie)
+            self.assertNotIn(fake.secret, cookie)
+            conn.request("GET", "/live")
+            live = conn.getresponse()
+            live.read()
+            self.assertEqual(live.status, 401)
+            conn.request(
+                "GET",
+                "/state",
+                headers={"Cookie": cookie.split(";", 1)[0]},
+            )
+            state = conn.getresponse()
+            payload = state.read()
+            self.assertEqual(state.status, 200)
+            self.assertIn(b"Connected", payload)
+            self.assertNotIn(fake.secret.encode(), payload)
+            conn.request(
+                "POST",
+                "/control",
+                "action=watch&value=0",
+                {"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            blocked = conn.getresponse()
+            blocked.read()
+            self.assertEqual(blocked.status, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

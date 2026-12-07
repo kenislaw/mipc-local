@@ -1,5 +1,6 @@
 """Local window for one MIPC camera. No vendor account and no cloud address."""
 
+import hmac
 import io
 import re
 import threading
@@ -336,6 +337,11 @@ class Viewer:
         self._latest = None
         self._paint_due = False
         self._frame_lock = threading.Lock()
+        self._web_at = 0.0
+        self._web_seq = 0
+        self._web_raw: tuple[bytes, int, int] | None = None
+        self._web_jpeg = b""
+        self._web_sent = -1
         self._picture = None
         self._drawn = (0, 0)
         root.title("MIPC local")
@@ -1355,6 +1361,17 @@ class Viewer:
     def _present(self, image: "Image.Image") -> None:
         self._picture = image
         self._draw()
+        self._note_browser(image)
+
+    def _note_browser(self, image: "Image.Image") -> None:
+        now = time.monotonic()
+        if now - self._web_at < 0.2:
+            return
+        self._web_at = now
+        raw = image.tobytes()
+        with self._frame_lock:
+            self._web_seq += 1
+            self._web_raw = (raw, image.size[0], image.size[1])
 
     def _on_stage(self, event: tk.Event) -> None:
         if event.widget is not self.stage or self._picture is None:
@@ -1433,6 +1450,14 @@ class Viewer:
 
     def _close(self) -> None:
         self._ping_gen += 1
+        closing = getattr(self, "_closing", None)
+        if closing is not None:
+            closing.set()
+        browser = getattr(self, "_browser", None)
+        if browser is not None:
+            threading.Thread(
+                target=browser.shutdown, name="mipc-web-stop", daemon=True
+            ).start()
         self._stop_watch()
         self._stop_copy()
         self._store_window()
@@ -1951,7 +1976,334 @@ class Viewer:
         self.status.set("Copying to " + str(self._footage_path()))
 
 
+    def open_browser(self) -> None:
+        from mipc_local.web import start_browser
+
+        try:
+            server, urls = start_browser(self)
+        except OSError:
+            self.status.set("Browser port is in use")
+            return
+        self._browser = server
+        if urls:
+            self.root.title("MIPC local  " + "  ".join(urls))
+        self._closing = threading.Event()
+        self._finalize_hold: set[tuple[str, int]] = set()
+        threading.Thread(
+            target=self._finalize_loop,
+            name="mipc-finalize",
+            daemon=True,
+        ).start()
+
+    def _finalize_loop(self) -> None:
+        from mipc_local.archive import finalize_closed, newest_segment
+        from mipc_local.play import find_ffmpeg
+
+        closing = self._closing
+        while not closing.is_set():
+            ffmpeg = find_ffmpeg()
+            if ffmpeg is not None:
+                folder = self._footage_path()
+                skip = None
+                if self._copy_live or self._copy_player is not None:
+                    skip = newest_segment(folder)
+                try:
+                    finalize_closed(
+                        folder,
+                        ffmpeg,
+                        skip=skip,
+                        hold=self._finalize_hold,
+                    )
+                except OSError:
+                    pass
+            if closing.wait(20):
+                return
+
+    def web_invoke(self, fn: Callable[[], object]) -> object:
+        if threading.current_thread() is threading.main_thread():
+            return fn()
+        box: dict[str, object] = {}
+        done = threading.Event()
+
+        def run() -> None:
+            try:
+                box["value"] = fn()
+            except BaseException as exc:
+                box["error"] = exc
+            done.set()
+
+        try:
+            self.root.after(0, run)
+        except tk.TclError as exc:
+            raise RuntimeError("The window is closed") from exc
+        if not done.wait(60):
+            raise TimeoutError("The window did not answer")
+        error = box.get("error")
+        if isinstance(error, BaseException):
+            raise error
+        return box.get("value")
+
+    def web_view(self) -> dict[str, str]:
+        def run() -> dict[str, str]:
+            night = {"auto": "Auto", "day": "Off", "night": "On"}
+            return {
+                "status": self.status.get(),
+                "watch": "1" if self.watch.get() else "0",
+                "picture": self.picture.get(),
+                "picture_help": "Smaller is the second stream.",
+                "night": night.get(self.night.get(), "Auto"),
+                "night_help": "Auto follows the light. On is infrared.",
+                "flip": "1" if self.flip.get() else "0",
+                "flicker": self.flicker.get(),
+                "flicker_help": (
+                    "50 Hz in Europe. 60 Hz in North America."
+                ),
+                "mic": str(int(self.mic_level.get())),
+                "mic_mute": "1" if self.mic_mute.get() else "0",
+                "speaker": str(int(self.speaker_level.get())),
+                "record": "1" if self.record.get() else "0",
+                "brightness": str(int(self.brightness.get())),
+                "contrast": str(int(self.contrast.get())),
+                "color": str(int(self.saturation.get())),
+                "sharpness": str(int(self.sharpness.get())),
+                "day": str(int(self.motion_day.get())),
+                "night_level": str(int(self.motion_night.get())),
+                "track": "1" if self.motion_track.get() else "0",
+                "face": "1" if self.motion_face.get() else "0",
+                "alarm": "1" if self.alarm.get() else "0",
+                "copy": "1" if self.copy_pc.get() else "0",
+                "segment": self.segment.get(),
+                "folder": self.footage_dir.get(),
+                "disk": self.disk_label.get(),
+                "copy_help": (
+                    "Keeps 30 days. Increment splits this copy. "
+                    "The card stays continuous."
+                ),
+                "motion_help": (
+                    "Higher catches smaller motion. "
+                    "Track turns toward it. "
+                    "Face does not name a person. "
+                    "Alarm can sound."
+                ),
+                "sd_help": SD_HELP,
+            }
+
+        state = self.web_invoke(run)
+        if not isinstance(state, dict):
+            return {}
+        return {str(key): str(value) for key, value in state.items()}
+
+    def web_login(self, host: str, username: str, password: str) -> bool:
+        def run() -> bool:
+            self.host.set(host.strip())
+            self.username.set(username.strip())
+            signed = self._signed_password
+            if (
+                self.session is not None
+                and signed
+                and hmac.compare_digest(password, signed)
+            ):
+                return True
+            self.password.set(password)
+            self.connect()
+            signed = self._signed_password
+            if self.session is None or not signed:
+                return False
+            return hmac.compare_digest(password, signed)
+
+        return bool(self.web_invoke(run))
+
+    def web_control(self, action: str, form: dict[str, str]) -> str:
+        def run() -> str:
+            self._web_action(action, form)
+            return self.status.get()
+
+        return str(self.web_invoke(run))
+
+    def _web_percent(self, text: str) -> int | None:
+        if not text.isdigit():
+            return None
+        value = int(text)
+        if value > 100:
+            return None
+        return value
+
+    def _web_action(self, action: str, form: dict[str, str]) -> None:
+        if action == "watch":
+            self.watch.set(form.get("value") == "1")
+            self._toggle_watch()
+            return
+        if action == "snapshot":
+            self.snapshot()
+            return
+        if action == "save":
+            self._web_save()
+            return
+        if action == "picture":
+            choice = form.get("value", "")
+            if choice in ("Main 1280x720", "Smaller"):
+                self.picture.set(choice)
+                self._apply_picture()
+            return
+        if action == "nudge":
+            moves = {
+                "up": (0, 20),
+                "down": (0, -20),
+                "left": (-20, 0),
+                "right": (20, 0),
+            }
+            pair = moves.get(form.get("value", ""))
+            if pair is not None:
+                self.nudge(pair[0], pair[1])
+            return
+        if action == "night":
+            modes = {"Auto": "auto", "Off": "day", "On": "night"}
+            mode = modes.get(form.get("value", ""))
+            if mode is not None:
+                self.night.set(mode)
+                self._apply_night()
+            return
+        if action == "flip":
+            self.flip.set(form.get("value") == "1")
+            self._apply_misc()
+            return
+        if action == "flicker":
+            choice = form.get("value", "")
+            if choice in ("50 Hz", "60 Hz"):
+                self.flicker.set(choice)
+                self._apply_misc()
+            return
+        if action == "mic":
+            level_now = self._web_percent(form.get("level", ""))
+            if level_now is None:
+                return
+            self.mic_level.set(level_now)
+            self._save_sliders()
+            self._apply_mic()
+            return
+        if action == "mic_mute":
+            self.mic_mute.set(form.get("value") == "1")
+            self._apply_mic()
+            return
+        if action == "speaker":
+            level_now = self._web_percent(form.get("level", ""))
+            if level_now is None:
+                return
+            self.speaker_level.set(level_now)
+            self._save_sliders()
+            self._apply_speaker()
+            return
+        if action == "record":
+            self.record.set(form.get("value") == "1")
+            self._apply_record()
+            return
+        if action in ("format", "repair", "mount", "umount"):
+            self._disk_action(action)
+            return
+        if action == "brightness":
+            self._web_image("brightness", self.brightness, form)
+            return
+        if action == "contrast":
+            self._web_image("contrast", self.contrast, form)
+            return
+        if action == "color":
+            self._web_image("color", self.saturation, form)
+            return
+        if action == "sharpness":
+            self._web_image("sharpness", self.sharpness, form)
+            return
+        if action == "copy":
+            self.copy_pc.set(form.get("value") == "1")
+            self._apply_copy()
+            return
+        if action == "segment":
+            choice = form.get("value", "")
+            if choice in (
+                "5 min",
+                "15 min",
+                "30 min",
+                "45 min",
+                "60 min",
+            ):
+                self.segment.set(choice)
+                self._apply_copy()
+            return
+        if action == "day":
+            self._web_motion(self.motion_day, form)
+            return
+        if action == "night_level":
+            self._web_motion(self.motion_night, form)
+            return
+        if action == "track":
+            self.motion_track.set(form.get("value") == "1")
+            self._apply_motion()
+            return
+        if action == "face":
+            self.motion_face.set(form.get("value") == "1")
+            self._apply_motion()
+            return
+        if action == "alarm":
+            self.alarm.set(form.get("value") == "1")
+            self._apply_alarm()
+            return
+        if action == "defaults":
+            self._apply_defaults()
+            return
+        self.status.set("The camera refused the request")
+
+    def _web_image(
+        self, _name: str, variable: tk.IntVar, form: dict[str, str]
+    ) -> None:
+        level_now = self._web_percent(form.get("level", ""))
+        if level_now is None:
+            return
+        variable.set(level_now)
+        self._save_sliders()
+        self._apply_image("Picture saved")
+
+    def _web_motion(self, variable: tk.IntVar, form: dict[str, str]) -> None:
+        level_now = self._web_percent(form.get("level", ""))
+        if level_now is None:
+            return
+        variable.set(level_now)
+        self._save_sliders()
+        self._apply_motion()
+
+    def _web_save(self) -> None:
+        if not self._jpeg:
+            self.status.set("Take a snapshot first")
+            return
+        folder = self._footage_path()
+        folder.mkdir(parents=True, exist_ok=True)
+        name = time.strftime("snapshot-%Y%m%d-%H%M%S.jpg")
+        (folder / name).write_bytes(self._jpeg)
+        self.status.set("Saved " + name)
+
+    def web_jpeg(self) -> bytes | None:
+        with self._frame_lock:
+            seq = self._web_seq
+            raw = self._web_raw
+            if raw is None:
+                return None
+            if self._web_sent == seq and self._web_jpeg:
+                return self._web_jpeg
+        from PIL import Image
+
+        payload, width, height = raw
+        image = Image.frombytes("RGB", (width, height), payload)
+        image.thumbnail((1280, 720))
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG", quality=70)
+        data = buf.getvalue()
+        with self._frame_lock:
+            if self._web_seq == seq:
+                self._web_jpeg = data
+                self._web_sent = seq
+        return data
+
+
 def main():
     root = tk.Tk()
-    Viewer(root)
+    view = Viewer(root)
+    view.open_browser()
     root.mainloop()
