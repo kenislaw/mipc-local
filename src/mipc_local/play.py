@@ -1,4 +1,4 @@
-"""Decode the camera H.264 stream with ffmpeg when it is on PATH.
+"""Decode the camera H.264 stream with ffmpeg.
 
 CUDA device 0 is the first NVIDIA GPU. Audio stays out.
 One decoded picture becomes one output frame.
@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import urlparse
 
@@ -22,12 +23,23 @@ MAX_EDGE = 4096
 # is the short wait. Zero was not used: it reconnects and splits the
 # copy. The picture size stays the camera's main stream.
 RTMP_BUFFER_MS = "250"
+# Off PATH on this PC. A missing file is skipped.
+_KNOWN_FFMPEG = ("D:/Relocated/Tools/ffmpeg/bin/ffmpeg.exe",)
 
 
 def find_ffmpeg(
     which: Callable[[str], str | None] = shutil.which,
+    candidates: tuple[str, ...] | None = None,
 ) -> str | None:
-    return which("ffmpeg")
+    found = which("ffmpeg")
+    if found:
+        return found
+    if candidates is None:
+        candidates = _KNOWN_FFMPEG
+    for path in candidates:
+        if Path(path).is_file():
+            return path
+    return None
 
 
 def _host(url: str) -> None:

@@ -428,8 +428,39 @@ class PlayTests(unittest.TestCase):
     def test_missing_ffmpeg_is_none(self):
         from mipc_local.play import find_ffmpeg
 
-        self.assertIsNone(find_ffmpeg(which=lambda _name: None))
-        self.assertEqual(find_ffmpeg(which=lambda _name: "ffmpeg"), "ffmpeg")
+        self.assertIsNone(
+            find_ffmpeg(which=lambda _name: None, candidates=())
+        )
+        self.assertEqual(
+            find_ffmpeg(which=lambda _name: "ffmpeg", candidates=()),
+            "ffmpeg",
+        )
+
+    def test_ffmpeg_candidate_when_path_misses(self):
+        from mipc_local.play import find_ffmpeg
+
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "ffmpeg.exe"
+            binary.write_bytes(b"")
+            gone = str(binary) + ".missing"
+            found = find_ffmpeg(
+                which=lambda _name: None,
+                candidates=(gone, str(binary)),
+            )
+            self.assertEqual(found, str(binary))
+            self.assertEqual(
+                find_ffmpeg(
+                    which=lambda _name: "ffmpeg",
+                    candidates=(str(binary),),
+                ),
+                "ffmpeg",
+            )
+            self.assertIsNone(
+                find_ffmpeg(
+                    which=lambda _name: None,
+                    candidates=(gone,),
+                )
+            )
 
     def test_copy_uses_one_stream_and_prunes_old_files(self):
         from mipc_local.archive import (
