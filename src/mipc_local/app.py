@@ -2390,17 +2390,23 @@ class Viewer:
         def run() -> bool:
             signed = self._signed_password
             session = self.session
-            # The values the session signed in with, not the fields,
-            # which the owner may have edited since.
-            signed_host = getattr(session, "host", None) or self.host.get()
-            signed_user = (
-                getattr(session, "username", None) or self.username.get()
-            )
+            # The session's own values (an address field holding a name
+            # resolves to an IP in Session.host) or the fields as typed.
+            hosts = {
+                str(getattr(session, "host", "") or "").strip(),
+                self.host.get().strip(),
+            }
+            users = {
+                str(getattr(session, "username", "") or "").strip(),
+                self.username.get().strip(),
+            }
+            hosts.discard("")
+            users.discard("")
             return bool(
                 session is not None
                 and signed
-                and host.strip() == str(signed_host).strip()
-                and username.strip() == str(signed_user).strip()
+                and host.strip() in hosts
+                and username.strip() in users
                 and hmac.compare_digest(
                     password.encode("utf-8"), signed.encode("utf-8")
                 )

@@ -1835,6 +1835,14 @@ class WindowTests(unittest.TestCase):
                     view.web_login("192.168.1.20", "admin", "s\u00e9cret")
                 )
                 self.assertEqual(made, [])
+                # A field holding a name: the session keeps the IP.
+                old.host = "192.168.1.20"
+                view.host.set("cam.lan")
+                self.assertTrue(view.web_login("cam.lan", "admin", "secret"))
+                self.assertTrue(
+                    view.web_login("192.168.1.20", "admin", "secret")
+                )
+                self.assertFalse(view.web_login("", "admin", "secret"))
                 view.session = None
                 self.assertFalse(
                     view.web_login("192.168.1.20", "admin", "secret")
