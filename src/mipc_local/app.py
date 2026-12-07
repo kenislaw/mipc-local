@@ -340,6 +340,7 @@ def watch_status(
     ping_known: bool = False,
     motion: int | None = None,
     last_motion: str = "",
+    zoom: float = 1.0,
 ) -> str:
     if live <= 0 and average <= 0:
         text = "Watching"
@@ -357,7 +358,36 @@ def watch_status(
         text += ", sampled " + motion_word(motion)
     if last_motion:
         text += f", last motion {last_motion}"
+    if zoom > 1:
+        text += f", zoom {zoom:g}x"
     return text
+
+
+ZOOM_STEPS = (1.0, 1.5, 2.0, 3.0, 4.0)
+
+
+def zoom_box(
+    width: int, height: int, zoom: float, fx: float, fy: float
+) -> tuple[int, int, int, int]:
+    """Part of a width x height picture shown at this zoom.
+
+    (fx, fy) is the wanted center as a fraction of the picture. The box
+    is moved, not shrunk, to stay inside the picture.
+    """
+    crop_w = max(1, round(width / zoom))
+    crop_h = max(1, round(height / zoom))
+    left = round(fx * width - crop_w / 2)
+    top = round(fy * height - crop_h / 2)
+    left = min(max(0, left), width - crop_w)
+    top = min(max(0, top), height - crop_h)
+    return left, top, left + crop_w, top + crop_h
+
+
+def next_zoom(zoom: float, closer: bool) -> float:
+    steps = ZOOM_STEPS
+    if closer:
+        return next((step for step in steps if step > zoom), steps[-1])
+    return next((step for step in reversed(steps) if step < zoom), steps[0])
 
 
 class Viewer:
@@ -391,6 +421,11 @@ class Viewer:
         self._web_sent = -1
         self._picture = None
         self._drawn = (0, 0)
+        self._zoom = 1.0
+        self._focus = (0.5, 0.5)
+        # Where the last picture went on the stage: left, top, shown
+        # width and height, and the part of the picture it shows.
+        self._placed: tuple[int, int, int, int, tuple[int, int, int, int]] | None = None
         root.title("MIPC local")
         root.minsize(880, 640)
         stored = {"host": "", "username": ""}
@@ -600,6 +635,8 @@ class Viewer:
         ).grid(row=0, column=2, sticky="e", padx=(10, 0))
         self._panels = (controls, bottom)
         self.stage.bind("<Double-Button-1>", self._toggle_view)
+        self.stage.bind("<MouseWheel>", self._wheel)
+        self.stage.bind("<Button-3>", self._zoom_reset)
         self.root.bind("<F11>", self._toggle_fullscreen)
         self.root.bind("<Escape>", self._leave_views)
         self._show_panels()
@@ -1472,6 +1509,8 @@ class Viewer:
             return
         hide_in_status(holder.get("serial"))
         self.session = session
+        self._zoom = 1.0
+        self._focus = (0.5, 0.5)
         self._signed_password = password
         self.password.set("")
         self._end_browser_sessions()
@@ -1691,12 +1730,35 @@ class Viewer:
         if self._picture is None:
             return
         width, height = self._box()
-        frame = self._picture.copy()
-        # Bilinear is the preview. The saved file keeps the camera picture.
-        frame.thumbnail((width, height), Image.BILINEAR)
+        source_w, source_h = self._picture.size
+        crop = (0, 0, source_w, source_h)
+        if self._zoom > 1:
+            crop = zoom_box(
+                source_w, source_h, self._zoom, *self._focus
+            )
+            # The zoomed view has the size the whole picture has at 1x,
+            # which never scales up, so "2x" is exactly twice and a
+            # zoomed frame costs what a 1x frame costs.
+            base = min(1.0, width / source_w, height / source_h)
+            frame = self._picture.crop(crop).resize(
+                (max(1, int(source_w * base)), max(1, int(source_h * base))),
+                Image.BILINEAR,
+            )
+        else:
+            frame = self._picture.copy()
+            # Bilinear is the preview. The saved file keeps the camera
+            # picture.
+            frame.thumbnail((width, height), Image.BILINEAR)
         self._photo = ImageTk.PhotoImage(frame)
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
+        self._placed = (
+            center_x - frame.width // 2,
+            center_y - frame.height // 2,
+            frame.width,
+            frame.height,
+            crop,
+        )
         self.stage.delete("pic")
         self.stage.create_image(
             center_x,
@@ -1705,28 +1767,67 @@ class Viewer:
             anchor="center",
             tags="pic",
         )
-        self._draw_motion(frame.size, center_x, center_y)
+        self._draw_motion(frame.size, center_x, center_y, crop)
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
+
+    def _wheel(self, event: tk.Event) -> str:
+        placed = self._placed
+        picture = self._picture
+        if placed is None or picture is None or event.delta == 0:
+            return "break"
+        left, top, shown_w, shown_h, crop = placed
+        # The point under the cursor becomes the center of the new view.
+        inside_x = min(max(event.x - left, 0), shown_w) / max(shown_w, 1)
+        inside_y = min(max(event.y - top, 0), shown_h) / max(shown_h, 1)
+        source_w, source_h = picture.size
+        self._focus = (
+            (crop[0] + inside_x * (crop[2] - crop[0])) / source_w,
+            (crop[1] + inside_y * (crop[3] - crop[1])) / source_h,
+        )
+        self._zoom = next_zoom(self._zoom, event.delta > 0)
+        if self._zoom == 1:
+            self._focus = (0.5, 0.5)
+        self.status.set(f"Zoom {self._zoom:g}x. Right-click for the whole picture.")
+        self._draw()
+        return "break"
+
+    def _zoom_reset(self, _event: object = None) -> str:
+        self._zoom = 1.0
+        self._focus = (0.5, 0.5)
+        self._draw()
+        return "break"
 
     def _draw_motion(
         self,
         shown: tuple[int, int],
         center_x: int,
         center_y: int,
+        crop: tuple[int, int, int, int] | None = None,
     ) -> None:
         box = self._motion_box
         source_w, source_h = self._frame_size
         if box is None or source_w < 1 or source_h < 1:
             return
-        scale = shown[0] / source_w
+        if crop is None:
+            crop = (0, 0, source_w, source_h)
+        # The box and the crop are both in picture pixels: a box is only
+        # set for decoded frames, which are the picture.
+        scale = shown[0] / max(crop[2] - crop[0], 1)
         left = center_x - shown[0] // 2
         top = center_y - shown[1] // 2
+
+        def place(value: int, start: int, origin: int, span: int) -> int:
+            # Clipped to the picture: a box partly outside a zoomed view
+            # must not draw in the empty bars beside it.
+            spot = origin + int((value - start) * scale)
+            return min(max(spot, origin), origin + span)
+
         x0, y0, x1, y1 = box
         self.stage.create_rectangle(
-            left + int(x0 * scale),
-            top + int(y0 * scale),
-            left + int(x1 * scale),
-            top + int(y1 * scale),
+            place(x0, crop[0], left, shown[0]),
+            place(y0, crop[1], top, shown[1]),
+            place(x1, crop[0], left, shown[0]),
+            place(y1, crop[1], top, shown[1]),
             outline="#e07a1f",
             width=2,
             tags="pic",
@@ -2206,6 +2307,7 @@ class Viewer:
                 self._ping_known,
                 self._motion_pct,
                 self._last_motion,
+                self._zoom,
             )
         )
         with self._frame_lock:
