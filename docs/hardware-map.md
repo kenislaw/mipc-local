@@ -31,7 +31,7 @@ This page lists the parts of the camera that its local protocol can read or set.
 | Camera name | `ccm_nick_set` | Settings | not tried |
 | Restart | `ccm_reboot` | Settings | not tried |
 
-The viewer also has controls that use no camera call. They work on this PC: Picture only, full screen, copy to this PC, the motion percent and box drawn from the decoded picture, the motion alert, and the browser page.
+The viewer also has controls that use no camera call. They work on this PC: Picture only, full screen, the zoom and the fit to the window, copy to this PC, the motion percent and box drawn from the decoded picture, the motion alert, and the browser page.
 
 ## Not in the viewer yet
 
