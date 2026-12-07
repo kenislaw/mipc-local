@@ -4,10 +4,12 @@ Each part reads on its own. A part the camera refuses shows the reason
 and stays empty; the other parts still work.
 """
 
+import json
 import tkinter as tk
 from collections.abc import Callable
 from datetime import datetime, timezone
-from tkinter import messagebox, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from typing import Protocol
 
 from mipc_local.device import (
@@ -143,8 +145,11 @@ class SettingsWindow:
             row=0, column=1, sticky="w", padx=8
         )
         ttk.Button(bottom, text="Restart camera", command=self.restart).grid(
-            row=0, column=2, sticky="e"
+            row=0, column=3, sticky="e"
         )
+        ttk.Button(
+            bottom, text="Save camera details", command=self.save_details
+        ).grid(row=0, column=2, sticky="e", padx=(0, 8))
 
     def _call(self, name: str, *args: object) -> object:
         session = self.host.session
@@ -268,6 +273,31 @@ class SettingsWindow:
             self.status.set(_status_text(exc))
             return
         self.status.set("Name saved")
+
+    def save_details(self) -> None:
+        if self.host.session is None:
+            self.status.set("Connect first")
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.window,
+            title="Save camera details",
+            defaultextension=".json",
+            initialfile="camera-details.json",
+            filetypes=[("JSON", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            details = self._call("read_details")
+            text = json.dumps(details, indent=2, sort_keys=True) + "\n"
+            Path(path).write_text(text, encoding="utf-8")
+        except Exception as exc:
+            self.status.set(_status_text(exc))
+            return
+        self.status.set(
+            "Details saved without the serial, addresses or passwords. "
+            "Read the file before you share it."
+        )
 
     def restart(self) -> None:
         if self.host.session is None:
