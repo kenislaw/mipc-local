@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.hardware import POSITION_SLOTS
 
 WEB_PORT = 8780
 _SESSION_S = 12 * 60 * 60
@@ -251,7 +252,7 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
         "<p>Positions stored in the window:</p>",
         *(
             _form(csrf, "position", f"Go {slot}", _hidden("value", str(slot)))
-            for slot in range(1, 5)
+            for slot in range(1, POSITION_SLOTS + 1)
         ),
         "<h2>Change password</h2>",
         _form(

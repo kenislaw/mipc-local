@@ -364,11 +364,7 @@ class Session:
         return pin_stream(url, resolver=self._resolver)
 
     def read_patrol(self) -> bool:
-        client = self._hardware_client()
-        data = self._hardware_rpc(
-            client, "ccm_curise_get", sess(client.nid(), client.get_device_sn())
-        )
-        return parse_patrol(data)
+        return parse_patrol(self._sess_rpc("ccm_curise_get"))
 
     def position(self, action: str, slot: int) -> None:
         client = self._hardware_client()
@@ -384,6 +380,8 @@ class Session:
             client,
             "ccm_curise_set",
             patrol_set(client.nid(), client.get_device_sn(), enabled),
+        )
+
     def read_device(self) -> DeviceFacts:
         return parse_device(self._sess_rpc("ccm_dev_info_get"))
 

@@ -522,9 +522,8 @@ class Viewer:
         ).grid(row=2, column=2, sticky="w", pady=(8, 0))
         pad = ttk.Frame(picture)
         pad.grid(row=1, column=0, columnspan=2, pady=(8, 0))
-        ttk.Label(pad, text="or arrow\nkeys", justify="center").grid(
-            row=1, column=1
-        )
+        # One line: a taller middle row takes height from the picture.
+        ttk.Label(pad, text="Arrow keys").grid(row=1, column=1)
         spots = ttk.Frame(picture)
         spots.grid(row=1, column=2, sticky="nw", pady=(8, 0))
         for slot in range(1, POSITION_SLOTS + 1):
@@ -1584,17 +1583,17 @@ class Viewer:
         read = getattr(self.session, "read_patrol", None)
         if read is None:
             return
+        # Patrol is a Checkbutton command, so setting the box sends
+        # nothing. Clear it first: a refused read must not show the
+        # previous camera's patrol.
+        self.patrol.set(False)
         try:
             patrol = self._camera_call(read)
         except Exception:
             # Positions are optional. A camera without them keeps the
             # rest of the window; the buttons then show its refusal.
             return
-        self._hold = True
-        try:
-            self.patrol.set(patrol)
-        finally:
-            self._hold = False
+        self.patrol.set(patrol)
 
     def _show(self, data: bytes) -> None:
         from PIL import Image
@@ -2604,8 +2603,9 @@ class Viewer:
             return
         if action == "position":
             value = form.get("value", "")
-            if value.isdigit() and 1 <= int(value) <= POSITION_SLOTS:
-                self.go_position(int(value))
+            slots = {str(slot): slot for slot in range(1, POSITION_SLOTS + 1)}
+            if value in slots:
+                self.go_position(slots[value])
             return
         if action == "night":
             modes = {"Auto": "auto", "Off": "day", "On": "night"}

@@ -117,6 +117,14 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._load_positions()
         self.assertTrue(self.viewer.patrol.get())
         self.assertEqual(self.session.calls, [])
+
+        def refused() -> bool:
+            raise RuntimeError("err.not.support")
+
+        self.session.read_patrol = refused
+        self.viewer._load_positions()
+        self.assertFalse(self.viewer.patrol.get())
+        self.session.read_patrol = lambda: True
         self.viewer.patrol.set(False)
         self.viewer._apply_patrol()
         self.assertEqual(self.session.calls, [("patrol", False)])
@@ -135,10 +143,17 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._nudging = False
         self.assertIn("<Key-Left>", self.root.bind())
 
+    def test_picture_keeps_its_height(self) -> None:
+        self.root.deiconify()
+        self.root.update()
+        self.assertGreaterEqual(self.viewer.stage.winfo_height(), 115)
+        self.root.withdraw()
+
     def test_web_position(self) -> None:
         self.viewer._web_action("position", {"value": "4"})
         self.viewer._web_action("position", {"value": "9"})
         self.viewer._web_action("position", {"value": "x"})
+        self.viewer._web_action("position", {"value": "\u00b2"})
         self.assertEqual(self.session.calls, [("position", "move", 4)])
 
 
