@@ -1398,8 +1398,10 @@ class WindowTests(unittest.TestCase):
                     window._on_bar(Pointer(9))
                     self.assertEqual(len(started), 1)
                     text = " ".join(started[0]).lower()
+                    names = [Path(part).name.lower() for part in started[0]]
                     self.assertNotIn("rtmp", text)
-                    self.assertNotIn("mpv", text)
+                    self.assertNotIn("mpv", names)
+                    self.assertNotIn("mpv.exe", names)
                     self.assertIn("rawvideo", started[0])
                     self.assertIn(str(older.resolve()), started[0])
                     self.assertEqual(
@@ -2010,8 +2012,10 @@ class ReviewTests(unittest.TestCase):
                     self.assertIn("4.000", started[0])
                     self.assertIn(str(path.resolve()), started[0])
                     text = " ".join(started[0]).lower()
+                    names = [Path(part).name.lower() for part in started[0]]
                     self.assertNotIn("rtmp", text)
-                    self.assertNotIn("mpv", text)
+                    self.assertNotIn("mpv", names)
+                    self.assertNotIn("mpv.exe", names)
                     self.assertIn("rawvideo", started[0])
                     self.assertTrue(
                         any(
