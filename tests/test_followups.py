@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import time
 import tkinter as tk
@@ -78,6 +79,60 @@ class WindowCloseTests(unittest.TestCase):
             root.after(100, viewer._close)
             viewer.connect()
         self.assertEqual(done, [])
+
+
+class ReserveNameTests(unittest.TestCase):
+    def test_odd_names_are_kept_and_do_not_stop_the_pass(self) -> None:
+        from mipc_local.archive import prune
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            odd = root / "00000000-000000.mp4"
+            # Written later than the real copy, so it sorts first by name
+            # only; a pass that orders by modified time would not see it
+            # first.
+            real = root / "20260101-000000.mp4"
+            odd.write_bytes(b"x")
+            real.write_bytes(b"x")
+            old = time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1))
+            os.utime(real, (old + 100, old + 100))
+            os.utime(odd, (old + 200, old + 200))
+            gone = prune(
+                root,
+                now=old + 3 * 24 * 60 * 60,
+                keep_days=30,
+                reserve=10,
+                free_bytes=lambda _path: 0,
+            )
+            self.assertEqual(gone, 1)
+            self.assertTrue(odd.exists())
+            self.assertFalse(real.exists())
+
+    def test_reserve_goes_by_name_not_modified_time(self) -> None:
+        from mipc_local.archive import prune
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            older = root / "20260101-000000.mp4"
+            newer = root / "20260102-000000.mp4"
+            older.write_bytes(b"x")
+            newer.write_bytes(b"x")
+            day = 24 * 60 * 60
+            start = time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1))
+            # The older recording was rewritten last.
+            os.utime(older, (start + 3 * day, start + 3 * day))
+            os.utime(newer, (start + day, start + day))
+            free = iter((0, 10**12))
+            gone = prune(
+                root,
+                now=start + 10 * day,
+                keep_days=30,
+                reserve=10,
+                free_bytes=lambda _path: next(free),
+            )
+            self.assertEqual(gone, 1)
+            self.assertFalse(older.exists())
+            self.assertTrue(newer.exists())
 
 
 class StaleReadTests(unittest.TestCase):
