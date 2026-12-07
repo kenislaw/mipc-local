@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from mipc_local.app import Viewer
 from mipc_local.config import load_config, save_config, window_size
 from mipc_local.guard import LanOnlyError, assert_lan_host
 from mipc_local.play import find_ffmpeg
@@ -198,7 +199,9 @@ class SessionTests(unittest.TestCase):
             session.set_password("", "next-one")
         with self.assertRaises(PasswordError):
             session.set_password("secret", "short")
+        self.assertEqual(session.password, "secret")
         session.set_password("secret", "next-one")
+        self.assertEqual(session.password, "next-one")
         msg, data = session._client.calls[-1]
         self.assertEqual(msg, "ccm_pwd_set")
         self.assertEqual(data["duser_username"], "abc")
@@ -227,6 +230,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(
             str(missed.exception), "Camera did not confirm the password"
         )
+        self.assertEqual(session.password, "next-one")
 
 
 class LayoutTests(unittest.TestCase):
@@ -332,6 +336,29 @@ class LayoutTests(unittest.TestCase):
                     fresh.destroy()
         finally:
             root.destroy()
+
+    def test_destroy_cancels_the_window_timer(self) -> None:
+        root = tk.Tk()
+        destroyed = False
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+            ran: list[str] = []
+            pending = view._window_job
+            if pending is not None:
+                root.after_cancel(pending)
+            view._window_job = root.after(
+                60_000, lambda: ran.append("ran")
+            )
+            root.destroy()
+            destroyed = True
+            self.assertEqual(ran, [])
+            self.assertIsNone(view._window_job)
+        finally:
+            if not destroyed:
+                root.destroy()
 
 
 class PlayTests(unittest.TestCase):
@@ -2118,10 +2145,6 @@ class ReviewTests(unittest.TestCase):
             root.destroy()
 
     def test_a_skip_keeps_the_new_sound_and_picture(self) -> None:
-        import tkinter as tk
-
-        from mipc_local.review import FootageWindow
-
         class Fake:
             def __init__(self) -> None:
                 self.stopped = False

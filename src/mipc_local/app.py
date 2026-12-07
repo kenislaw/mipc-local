@@ -498,7 +498,19 @@ class Viewer:
         else:
             self.root.geometry(f"{size[0]}x{size[1]}")
         self.root.bind("<Configure>", self._window_later)
+        self.root.bind("<Destroy>", self._drop_window_timer, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self._arm_destroy()
+
+    def _arm_destroy(self) -> None:
+        root = self.root
+        close = root.destroy
+
+        def destroy() -> None:
+            self._cancel_window_timer()
+            close()
+
+        root.destroy = destroy  # type: ignore[method-assign]
 
     def _open_footage(self) -> None:
         from mipc_local.review import FootageWindow
@@ -1455,6 +1467,21 @@ class Viewer:
             self.root.after_cancel(self._window_job)
         self._window_job = self.root.after(800, self._store_window)
 
+    def _drop_window_timer(self, event: tk.Event) -> None:
+        if event.widget is not self.root:
+            return
+        self._cancel_window_timer()
+
+    def _cancel_window_timer(self) -> None:
+        job = self._window_job
+        self._window_job = None
+        if job is None:
+            return
+        try:
+            self.root.after_cancel(job)
+        except tk.TclError:
+            return
+
     def _store_window(self) -> None:
         self._window_job = None
         size = window_size(
@@ -1488,6 +1515,7 @@ class Viewer:
             ).start()
         self._stop_watch()
         self._stop_copy()
+        self._cancel_window_timer()
         self._store_window()
         self.root.destroy()
 
