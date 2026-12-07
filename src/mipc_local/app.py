@@ -383,6 +383,17 @@ def zoom_box(
     return left, top, left + crop_w, top + crop_h
 
 
+def pixel_doubling(upscale: float) -> bool:
+    """True when nearest is safe: a whole factor of 2 or more.
+
+    At a whole factor every camera pixel becomes the same square, so
+    nearest looks like bilinear's sharper twin and costs less. At 2.25x
+    it makes 2 and 3 px wide pixels, and on-picture text looks ragged.
+    """
+    whole = round(upscale)
+    return whole >= 2 and abs(upscale - whole) < 0.01
+
+
 def next_zoom(zoom: float, closer: bool) -> float:
     steps = ZOOM_STEPS
     if closer:
@@ -1732,23 +1743,25 @@ class Viewer:
         width, height = self._box()
         source_w, source_h = self._picture.size
         crop = (0, 0, source_w, source_h)
+        # The picture fits the stage, larger or smaller than the camera
+        # size, so Picture only and full screen fill the screen. A zoomed
+        # view has that same size, so "2x" is exactly twice the 1x view.
+        # Bilinear is the preview. The saved file keeps the camera
+        # picture. At a whole factor of 2 or more, nearest is pixel
+        # doubling: the same look at less cost (#113).
+        base = min(width / source_w, height / source_h)
+        size = (max(1, int(source_w * base)), max(1, int(source_h * base)))
+        upscale = base * self._zoom
+        method = Image.NEAREST if pixel_doubling(upscale) else Image.BILINEAR
         if self._zoom > 1:
             crop = zoom_box(
                 source_w, source_h, self._zoom, *self._focus
             )
-            # The zoomed view has the size the whole picture has at 1x,
-            # which never scales up, so "2x" is exactly twice and a
-            # zoomed frame costs what a 1x frame costs.
-            base = min(1.0, width / source_w, height / source_h)
-            frame = self._picture.crop(crop).resize(
-                (max(1, int(source_w * base)), max(1, int(source_h * base))),
-                Image.BILINEAR,
-            )
+            frame = self._picture.crop(crop).resize(size, method)
+        elif size == self._picture.size:
+            frame = self._picture
         else:
-            frame = self._picture.copy()
-            # Bilinear is the preview. The saved file keeps the camera
-            # picture.
-            frame.thumbnail((width, height), Image.BILINEAR)
+            frame = self._picture.resize(size, method, reducing_gap=2.0)
         self._photo = ImageTk.PhotoImage(frame)
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
@@ -1777,8 +1790,9 @@ class Viewer:
             return "break"
         left, top, shown_w, shown_h, crop = placed
         # The point under the cursor becomes the center of the new view.
-        inside_x = min(max(event.x - left, 0), shown_w) / max(shown_w, 1)
-        inside_y = min(max(event.y - top, 0), shown_h) / max(shown_h, 1)
+        # A point beside the picture is fine: zoom_box keeps the view in.
+        inside_x = (event.x - left) / max(shown_w, 1)
+        inside_y = (event.y - top) / max(shown_h, 1)
         source_w, source_h = picture.size
         self._focus = (
             (crop[0] + inside_x * (crop[2] - crop[0])) / source_w,
@@ -1823,6 +1837,9 @@ class Viewer:
             return min(max(spot, origin), origin + span)
 
         x0, y0, x1, y1 = box
+        if x1 <= crop[0] or x0 >= crop[2] or y1 <= crop[1] or y0 >= crop[3]:
+            # The motion is outside the zoomed part: nothing to mark.
+            return
         self.stage.create_rectangle(
             place(x0, crop[0], left, shown[0]),
             place(y0, crop[1], top, shown[1]),
@@ -2349,7 +2366,13 @@ class Viewer:
         paused = bool(self.copy_pc.get() and not self._copy_live)
         self.status.set(
             watch_status(
-                live, average, self._ping_ms, paused, self._ping_known
+                live,
+                average,
+                self._ping_ms,
+                paused,
+                self._ping_known,
+                last_motion=self._last_motion,
+                zoom=self._zoom,
             )
         )
 

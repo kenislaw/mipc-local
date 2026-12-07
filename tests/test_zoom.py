@@ -1,3 +1,4 @@
+import io
 import tempfile
 import tkinter as tk
 import unittest
@@ -6,7 +7,13 @@ from unittest import mock
 
 from PIL import Image
 
-from mipc_local.app import Viewer, next_zoom, watch_status, zoom_box
+from mipc_local.app import (
+    Viewer,
+    next_zoom,
+    pixel_doubling,
+    watch_status,
+    zoom_box,
+)
 
 
 class ZoomMathTests(unittest.TestCase):
@@ -16,6 +23,12 @@ class ZoomMathTests(unittest.TestCase):
         # Near an edge the box moves inside, it does not shrink.
         self.assertEqual(zoom_box(1280, 720, 2.0, 0.0, 0.0), (0, 0, 640, 360))
         self.assertEqual(zoom_box(1280, 720, 4.0, 1.0, 1.0), (960, 540, 1280, 720))
+
+    def test_pixel_doubling_only_at_whole_factors(self) -> None:
+        for upscale in (2.0, 3.0, 4.0, 1.999, 8.0):
+            self.assertTrue(pixel_doubling(upscale), upscale)
+        for upscale in (1.0, 1.5, 1.9, 2.1, 2.25, 4.5, 0.5):
+            self.assertFalse(pixel_doubling(upscale), upscale)
 
     def test_next_zoom(self) -> None:
         self.assertEqual(next_zoom(1.0, True), 1.5)
@@ -81,18 +94,20 @@ class ViewerZoomTests(unittest.TestCase):
         self.assertEqual(coords, [left, top, left + shown_w, top + shown_h])
 
     def test_magnification_is_exact_on_a_big_stage(self) -> None:
-        # 1x never scales the picture up; 2x must then be twice that.
+        # 1x fills the stage; 2x must then be twice that.
         with mock.patch.object(self.viewer, "_box", return_value=(1920, 1080)):
             self.viewer._draw()
-            self.assertEqual(self.viewer._placed[2:4], (1280, 720))
+            self.assertEqual(self.viewer._placed[2:4], (1920, 1080))
             self.viewer._zoom = 2.0
             self.viewer._draw()
-            self.assertEqual(self.viewer._placed[2:4], (1280, 720))
+            self.assertEqual(self.viewer._placed[2:4], (1920, 1080))
             crop = self.viewer._placed[4]
             self.assertEqual(crop[2] - crop[0], 640)
 
     def test_a_wide_stage_keeps_the_shape(self) -> None:
         with mock.patch.object(self.viewer, "_box", return_value=(1600, 600)):
+            self.viewer._draw()
+            self.assertEqual(self.viewer._placed[2:4], (1066, 600))
             self.viewer._zoom = 2.0
             self.viewer._draw()
             self.assertEqual(self.viewer._placed[2:4], (1066, 600))
@@ -122,6 +137,67 @@ class ViewerZoomTests(unittest.TestCase):
         self.assertIn("<Button-3>", bound)
         self.assertIn("zoom 2x", watch_status(14.0, 14.0, None, False, zoom=2.0))
         self.assertNotIn("zoom", watch_status(14.0, 14.0, None, False))
+
+    def test_no_box_outside_the_zoomed_part(self) -> None:
+        self.viewer._zoom = 4.0
+        self.viewer._focus = (1.0, 1.0)
+        self.viewer._frame_size = (1280, 720)
+        for box in ((0, 0, 100, 100), (1000, 0, 1100, 100)):
+            self.viewer._motion_box = box
+            self.viewer._draw()
+            kinds = [
+                self.viewer.stage.type(item)
+                for item in self.viewer.stage.find_withtag("pic")
+            ]
+            self.assertNotIn("rectangle", kinds, box)
+
+    def test_both_watch_paths_show_the_zoom(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._latest = (bytes(64 * 36 * 3), 64, 36, 14.0, 14.0)
+        self.viewer._paint_latest(self.viewer._watch_gen)
+        self.assertIn("zoom 2x", self.viewer.status.get())
+        self.viewer.status.set("")
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 36)).save(buffer, "JPEG")
+        self.viewer._last_motion = "13:05:10"
+        self.viewer._watch_frame(buffer.getvalue(), self.viewer._watch_gen)
+        self.assertIn("zoom 2x", self.viewer.status.get())
+        self.assertIn("last motion 13:05:10", self.viewer.status.get())
+
+    def test_a_new_session_starts_at_1x(self) -> None:
+        class Fake:
+            def __init__(self, *_args: object) -> None:
+                pass
+
+            def connect(self) -> str:
+                return ""
+
+        self.viewer.session_factory = Fake
+        self.viewer.watch.set(False)
+        self.viewer._zoom = 3.0
+        self.viewer._focus = (0.9, 0.9)
+        self.viewer.connect()
+        self.assertEqual((self.viewer._zoom, self.viewer._focus), (1.0, (0.5, 0.5)))
+
+    def test_filter_follows_the_scale(self) -> None:
+        from PIL import Image as PilImage
+
+        picture = self.viewer._picture
+        seen: list[int] = []
+        real = PilImage.Image.resize
+
+        def spy(image, size, resample=None, *args, **kwargs):
+            seen.append(resample)
+            return real(image, size, resample, *args, **kwargs)
+
+        with mock.patch.object(PilImage.Image, "resize", spy):
+            for box, zoom in (((2560, 1440), 1.0), ((1920, 1080), 1.5), ((1280, 720), 1.0)):
+                with mock.patch.object(self.viewer, "_box", return_value=box):
+                    self.viewer._zoom = zoom
+                    self.viewer._draw()
+        # 2x whole: nearest; 2.25x: bilinear; camera size: no resize.
+        self.assertEqual(seen, [PilImage.NEAREST, PilImage.BILINEAR])
+        self.assertIs(self.viewer._picture, picture)
 
     def test_saved_picture_is_whole(self) -> None:
         self.wheel(*self.viewer._placed[:2], 120)

@@ -16,6 +16,20 @@ The window talks only to that address. It does not use an MIPC account. An addre
 - Move with the arrow keys when no text field has focus. Store up to four positions, go back to one with a click (also from the browser page), and turn on Patrol to visit the stored positions in turn.
 - Open Settings to see the model and firmware, set the camera clock from this PC, choose the date, time and label drawn on the picture, rename the camera, or restart it. The clock matters because a camera with no internet route cannot set its own. A part the camera refuses shows the camera's reason and the other parts still work. Save camera details writes the camera's answers to read calls to a JSON file, without the serial, addresses, network names or passwords, so the next controls can be built from this camera's real values.
 
+### Keys and mouse on the picture
+
+| Do | To |
+|:--|:--|
+| Arrow keys | Pan and tilt the camera, when no text field has focus |
+| Click the picture | Give it the keys, so the arrows pan |
+| Mouse wheel | Zoom in or out on this PC, up to 4x |
+| Right-click | Show the whole picture again |
+| Double-click | Picture only on or off |
+| F11 | Full screen on or off |
+| Esc | Leave full screen and Picture only |
+
+The picture fits the window, also on a screen larger than the camera's 1280x720.
+
 [docs/hardware-map.md](docs/hardware-map.md) lists every camera part in the protocol, where the viewer shows it, and why some are left out.
 
 The camera protocol comes from the BSD-3-Clause package [mipc-camera-client](https://github.com/pan-maruda/mipc-camera-client-python) 0.1.3. This repository does not copy that package. Login uses `http://<camera>/ccm/` on the address you typed.
