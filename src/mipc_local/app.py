@@ -397,6 +397,7 @@ class Viewer:
         self._copy_player = None
         self._decode = None
         self._copy_live = False
+        self._stream_went_live = False
         self._stream_free_at = 0.0
         self._hold = False
         self._card = False
@@ -1614,11 +1615,14 @@ class Viewer:
                 return
             asked = bool(self.copy_pc.get())
             copying = use_copy(asked, copy_failed)
+            self._stream_went_live = False
             if self._stream_loop(gen, copying):
                 return
             if gen != self._watch_gen or self._watch_stop.is_set():
                 return
-            copy_failed = copying
+            # Only a copy that never showed a picture counts as failed.
+            # A stream that ran and then dropped copies again next time.
+            copy_failed = copying and not self._stream_went_live
             self._hold_stream()
             self._one_snapshot(gen)
 
@@ -1803,6 +1807,7 @@ class Viewer:
                 return True
             width, height = found["size"]
             self._copy_live = copying
+            self._stream_went_live = True
             needed = frame_bytes(width, height)
             while gen == self._watch_gen and not self._watch_stop.is_set():
                 payload = next_frame(pending, source.stdout, needed)

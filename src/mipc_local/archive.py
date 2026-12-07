@@ -14,7 +14,7 @@ from pathlib import Path
 
 from mipc_local.config import SEGMENT_MINUTES
 from mipc_local.guard import pin_stream
-from mipc_local.play import RTMP_BUFFER_MS
+from mipc_local.play import READ_TIMEOUT_US, RTMP_BUFFER_MS
 
 FOOTAGE = Path("D:/mipc-footage")
 KEEP_DAYS = 30
@@ -58,6 +58,8 @@ def copy_command(
         "1000000",
         "-probesize",
         "32768",
+        "-rw_timeout",
+        READ_TIMEOUT_US,
         "-rtmp_buffer",
         RTMP_BUFFER_MS,
         "-i",
@@ -110,6 +112,8 @@ def tee_command(
         "1000000",
         "-probesize",
         "32768",
+        "-rw_timeout",
+        READ_TIMEOUT_US,
         "-rtmp_buffer",
         RTMP_BUFFER_MS,
         "-i",
