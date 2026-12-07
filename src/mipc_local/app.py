@@ -1485,7 +1485,7 @@ class Viewer:
                 self.host.get().strip(),
                 self.username.get().strip(),
             )
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return _status_text(exc)
         return ""
 

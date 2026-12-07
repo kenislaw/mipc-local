@@ -895,6 +895,24 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config(path)
 
+    def test_a_broken_file_is_replaced_in_one_step(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text('{"host": "10.0.0.', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+            save_config(path, "192.168.1.20", "admin")
+            self.assertEqual(load_config(path)["host"], "192.168.1.20")
+            path.write_text(
+                '{"host":"10.0.0.1","password":"no"}\n', encoding="utf-8"
+            )
+            save_config(path, "192.168.1.20", "admin")
+            self.assertNotIn("password", path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                sorted(p.name for p in Path(folder).iterdir()),
+                ["config.json"],
+            )
+
     def test_window_size_is_kept_and_password_still_blocks(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"
