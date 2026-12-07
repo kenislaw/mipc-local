@@ -69,6 +69,9 @@ def decode_command(ffmpeg: str, url: str) -> list[str]:
         CUDA_DEVICE,
         "-c:v",
         "h264_cuvid",
+        # The decoder holds 4 pictures unless told not to: 267 ms (#119).
+        "-flags",
+        "low_delay",
         "-rw_timeout",
         READ_TIMEOUT_US,
         "-rtmp_buffer",

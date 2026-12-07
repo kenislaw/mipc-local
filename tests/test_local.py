@@ -456,6 +456,9 @@ class PlayTests(unittest.TestCase):
         buffer = command.index("-rtmp_buffer")
         self.assertEqual(command[buffer + 1], "250")
         self.assertLess(buffer, command.index("-i"))
+        flags = command.index("-flags")
+        self.assertEqual(command[flags + 1], "low_delay")
+        self.assertLess(flags, command.index("-i"))
 
     def test_public_stream_never_reaches_the_command(self):
         from mipc_local.play import decode_command
@@ -582,11 +585,10 @@ class PlayTests(unittest.TestCase):
     def test_copy_uses_one_stream_and_prunes_old_files(self):
         from mipc_local.archive import (
             copy_command,
+            copy_pipe_command,
             decode_pipe_command,
             prune,
             segment_seconds,
-            tee_command,
-            tee_spec,
         )
 
         self.assertEqual(segment_seconds(30), 1800)
@@ -604,16 +606,23 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(command[command.index("-c") + 1], "copy")
         self.assertIn("frag_keyframe", " ".join(command))
         self.assertNotIn("libx264", command)
-        spec = tee_spec(pattern, 1800)
-        self.assertIn("frag_keyframe", spec)
-        self.assertIn(r"D\:/clips/", spec)
-        self.assertIn("|[f=mpegts]pipe:1", spec)
-        tee = tee_command("ffmpeg", url, pattern, 1800)
+        tee = copy_pipe_command("ffmpeg", url, pattern, 1800)
         self.assertEqual(tee.count("-i"), 1)
         self.assertEqual(tee[tee.index("-i") + 1], url)
         self.assertNotIn("rtmp://", tee[-1])
+        # The files keep sound and picture; the pipe has the picture
+        # only, in NUT, so no output waits on the other (#119).
+        self.assertEqual(tee[: len(command)], command)
+        self.assertEqual(
+            tee[len(command):],
+            ["-map", "0:v", "-c", "copy", "-f", "nut", "pipe:1"],
+        )
         pipe = decode_pipe_command("ffmpeg")
         self.assertEqual(pipe[pipe.index("-i") + 1], "pipe:0")
+        self.assertEqual(pipe[pipe.index("-i") - 2 : pipe.index("-i")], ["-f", "nut"])
+        flags = pipe.index("-flags")
+        self.assertEqual(pipe[flags + 1], "low_delay")
+        self.assertLess(flags, pipe.index("-i"))
         self.assertNotIn("rtmp://", pipe)
         self.assertNotIn("-rtmp_buffer", pipe)
         tee_at = tee.index("-rtmp_buffer")
@@ -784,7 +793,7 @@ class WatchPaceTests(unittest.TestCase):
             root.destroy()
 
     def test_stream_commands_time_out_a_silent_camera(self) -> None:
-        from mipc_local.archive import copy_command, tee_command
+        from mipc_local.archive import copy_command, copy_pipe_command
         from mipc_local.play import READ_TIMEOUT_US, decode_command
         from mipc_local.review import card_command
 
@@ -793,7 +802,7 @@ class WatchPaceTests(unittest.TestCase):
         for command in (
             decode_command("ffmpeg", url),
             copy_command("ffmpeg", url, "a.mp4", 1800),
-            tee_command("ffmpeg", url, "a.mp4", 1800),
+            copy_pipe_command("ffmpeg", url, "a.mp4", 1800),
             card_command("ffmpeg", url, None),
         ):
             at = command.index("-rw_timeout")

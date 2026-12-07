@@ -21,6 +21,18 @@ This repository is the local Windows viewer for one MIPC camera. Work that is pu
 
 Copied from the preservation Forgejo rules (`tools/forgejo/README.md`, "Labels"). This repository uses `bug`, `documentation`, `enhancement`, `needs review`, `needs work`, `needs testing`, and `merge ready`. Do not invent another label. `merge ready` and `needs review` are never on together. Never put `needs review` or `merge ready` on an issue.
 
+Every issue and every pull request carries exactly one of `bug`,
+`documentation`, or `enhancement`. `documentation` is a type on its
+own, not a second label beside another type. Add `needs work` on an
+issue only when its description is knowingly incomplete. Add `needs
+testing` on an issue only when the work exists and still needs a test.
+Leave a status label off when it does not apply. `merge ready` beside
+`needs work` or `needs testing` is wrong. Preservation also has
+`cleanup`, `analysis`, `experiment`, `needs capture`, and `needs
+in-game testing`. This repository does not use those. Agents do not
+add GitHub's `duplicate`, `invalid`, `wontfix`, `question`, `help
+wanted`, `good first issue`, or `accessibility`.
+
 Findings are `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, or `NIT`. `MEDIUM` and above block. `LOW` and `NIT` do not.
 
 | Event | Labels after it |
@@ -49,7 +61,20 @@ Run this on the commit the latest review read, before the merge:
 4. `python -m unittest discover -s tests` passes.
 5. No commit was pushed after that review. A new head needs its own review first.
 
-If any step fails, leave `needs review` on and do not merge.
+If any step fails before `merge ready` is set, leave `needs review`
+on, leave `merge ready` off, and do not merge. A pull request that
+already has `merge ready` follows the next section.
+
+## When a pull request is already merge ready
+
+An agent merges an open pull request that is labeled `merge ready`.
+Run the correctness check on that pull request's current head first.
+The label is not a merge by itself. When every step passes, merge it
+into `main` with a merge commit, then fast-forward the local `main`.
+When any step fails, remove `merge ready`, add `needs review`, and do
+not merge. A pull request that is already merged keeps its type label
+and `merge ready`. The Forgejo default that only a person merges does
+not apply in this repository.
 
 ## Code
 
