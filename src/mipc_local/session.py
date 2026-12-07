@@ -167,6 +167,7 @@ class Session:
         reason = _password_reason(parsed)
         if reason:
             raise PasswordError(reason)
+        self.password = new_password
 
     def read_hardware(self) -> HardwareState:
         client = self._hardware_client()
