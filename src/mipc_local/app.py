@@ -2196,6 +2196,11 @@ class Viewer:
         if action == "snapshot":
             self.snapshot()
             return
+        if action == "password":
+            self.new_password.set(form.get("new", ""))
+            self.confirm_password.set(form.get("confirm", ""))
+            self.change_password()
+            return
         if action == "save":
             self._web_save()
             return

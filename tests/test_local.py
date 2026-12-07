@@ -24,6 +24,7 @@ from mipc_local.session import (
     SnapshotError,
     StreamError,
 )
+from mipc_local.web import app_page, login_page
 
 
 def tiny_jpeg():
@@ -2296,6 +2297,55 @@ class ReviewTests(unittest.TestCase):
         audio.start()
         audio.stop()
         self.assertFalse(flag.is_set())
+
+    def test_phone_page_night_and_password_match_the_window(self) -> None:
+        page = app_page(
+            {"night": "Auto", "night_help": "Night vision"}, "tok"
+        )
+        self.assertIn(b'value="Auto"', page)
+        self.assertIn(b'value="Off"', page)
+        self.assertIn(b'value="On"', page)
+        self.assertNotIn(b'value="auto"', page)
+        self.assertNotIn(b"video player", login_page("Sign in"))
+
+        class Fake:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, str]] = []
+
+            def set_password(self, old: str, new: str) -> None:
+                self.calls.append((old, new))
+
+        root = tk.Tk()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+            view.night.set("auto")
+            view._web_action("night", {"value": "On"})
+            self.assertEqual(view.night.get(), "night")
+            view._web_action("night", {"value": "auto"})
+            self.assertEqual(view.night.get(), "night")
+            view._web_action("night", {"value": "Off"})
+            self.assertEqual(view.night.get(), "day")
+            fake = Fake()
+            view.session = fake
+            view._signed_password = "secret"
+            view.password.set("")
+            view._web_action(
+                "password", {"new": "next-one", "confirm": "other"}
+            )
+            self.assertEqual(fake.calls, [])
+            self.assertEqual(
+                view.status.get(), "New password does not match"
+            )
+            view._web_action(
+                "password", {"new": "next-one", "confirm": "next-one"}
+            )
+            self.assertEqual(fake.calls, [("secret", "next-one")])
+            self.assertEqual(view._signed_password, "next-one")
+        finally:
+            root.destroy()
 
     def test_browser_hides_the_password(self):
         import http.client

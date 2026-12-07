@@ -140,7 +140,7 @@ def login_page(note: str) -> bytes:
         "type=\"password\"></label></p>"
         "<p><button type=\"submit\">Connect</button></p>"
         "</form>"
-        "<p>Footage stays on this PC and opens in the video player.</p>"
+        "<p>Footage stays on this PC. This page does not play it.</p>"
     )
     return _page("MIPC local", body)
 
@@ -231,8 +231,8 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
             csrf,
             "night",
             state.get("night_help", "Night vision"),
-            state.get("night", "auto"),
-            ("auto", "day", "night"),
+            state.get("night", "Auto"),
+            ("Auto", "Off", "On"),
         ),
         _form(
             csrf,
