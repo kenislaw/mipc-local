@@ -1,5 +1,6 @@
 """Local window for one MIPC camera. No vendor account and no cloud address."""
 
+import contextlib
 import hmac
 import io
 import re
@@ -1523,10 +1524,8 @@ class Viewer:
             except tk.TclError:
                 exists = False
             if exists:
-                try:
+                with contextlib.suppress(tk.TclError):
                     footage.close()
-                except tk.TclError:
-                    pass
         self._stop_watch()
         self._stop_copy()
         self._cancel_window_timer()

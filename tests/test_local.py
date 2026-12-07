@@ -1,5 +1,6 @@
 """Checks that do not need a camera."""
 
+import contextlib
 import io
 import json
 import os
@@ -1990,14 +1991,17 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(clips[1].path, second)
             early = local_at(clips, start + 10)
             self.assertIsNotNone(early)
+            assert early is not None
             self.assertEqual(early[0].path, first)
             self.assertEqual(early[1], 10.0)
             hit = local_at(clips, start + 60)
             self.assertIsNotNone(hit)
+            assert hit is not None
             self.assertEqual(hit[0].path, second)
             self.assertEqual(hit[1], 0.0)
             later = local_at(clips, start + 70)
             self.assertIsNotNone(later)
+            assert later is not None
             self.assertEqual(later[0].path, second)
             self.assertEqual(later[1], 10.0)
 
@@ -2016,6 +2020,7 @@ class ReviewTests(unittest.TestCase):
                 )
                 chosen = window._seek_target(60.0)
                 self.assertIsNotNone(chosen)
+                assert chosen is not None
                 self.assertEqual(chosen[0].path, base / "b.mp4")
                 self.assertEqual(chosen[1], 0.0)
                 window.close()
@@ -2657,10 +2662,8 @@ class ReviewTests(unittest.TestCase):
                 view._close()
                 self.assertEqual(calls, ["close"])
         finally:
-            try:
+            with contextlib.suppress(tk.TclError):
                 root.destroy()
-            except tk.TclError:
-                pass
 
     def test_phone_page_night_and_password_match_the_window(self) -> None:
         page = app_page(
