@@ -8,7 +8,7 @@ from unittest import mock
 from mipc_local.device import DETAIL_CALLS, redact
 from mipc_local.session import Session
 
-SERIAL = "1jfiegbqabcde"
+SERIAL = "TESTSERIAL0042"
 
 
 class Client:
