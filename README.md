@@ -10,6 +10,7 @@ The window talks only to that address. It does not use an MIPC account. An addre
 - Take a JPEG snapshot and save it.
 - Repeat the snapshot while Watch is on.
 - Nudge pan and tilt, on a camera that has those motors.
+- Tick Motion alert to hear a beep on this PC when the live picture changes enough to draw the motion box, at most once in 30 seconds. The time shows in the title and the status line, and on the browser page. A light switched on or night vision switching also counts. Nothing is sent to the camera or anywhere else.
 - Tick Picture only, or double-click the picture, to hide the control panels so the picture fills the window. The choice is kept for the next start. F11 toggles full screen. Esc leaves both.
 - Move with the arrow keys when no text field has focus. Store up to four positions, go back to one with a click (also from the browser page), and turn on Patrol to visit the stored positions in turn.
 - Open Settings to see the model and firmware, set the camera clock from this PC, choose the date, time and label drawn on the picture, rename the camera, or restart it. The clock matters because a camera with no internet route cannot set its own. A part the camera refuses shows the camera's reason and the other parts still work.
