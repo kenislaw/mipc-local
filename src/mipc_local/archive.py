@@ -154,13 +154,29 @@ def decode_pipe_command(ffmpeg: str) -> list[str]:
 
 
 def is_fragmented(path: Path) -> bool:
-    """True when the header has no finished index."""
+    """True when a top-level moof atom appears before mdat."""
     try:
         with path.open("rb") as handle:
-            blob = handle.read(2_000_000)
+            blob = handle.read(262144)
     except OSError:
         return False
-    return b"moof" in blob
+    offset = 0
+    limit = len(blob)
+    while offset + 8 <= limit:
+        size = int.from_bytes(blob[offset:offset + 4], "big")
+        kind = blob[offset + 4:offset + 8]
+        header = 8
+        if size == 1 and offset + 16 <= limit:
+            size = int.from_bytes(blob[offset + 8:offset + 16], "big")
+            header = 16
+        if kind == b"moof":
+            return True
+        if kind == b"mdat" or size < header:
+            return False
+        if size > limit - offset:
+            return False
+        offset += size
+    return False
 
 
 def finalize_command(ffmpeg: str, source: Path, dest: Path) -> list[str]:

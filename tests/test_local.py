@@ -1752,11 +1752,25 @@ class ReviewTests(unittest.TestCase):
             newest_segment,
         )
 
+        def atom(kind: bytes, payload: bytes) -> bytes:
+            return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / "20261206-151218.mp4"
-            path.write_bytes(b"moof" + b"x" * 2000)
+            path.write_bytes(
+                atom(b"ftyp", b"isom")
+                + atom(b"moov", b"")
+                + atom(b"moof", b"")
+                + b"x" * 1200
+            )
             self.assertTrue(is_fragmented(path))
+            plain = root / "plain.mp4"
+            plain.write_bytes(
+                atom(b"ftyp", b"isom")
+                + atom(b"mdat", b"moof" + b"x" * 1200)
+            )
+            self.assertFalse(is_fragmented(plain))
             command = finalize_command("ffmpeg", path, root / "out.mp4")
             self.assertEqual(command[command.index("-c") + 1], "copy")
             self.assertIn("+faststart", command)
@@ -1767,14 +1781,21 @@ class ReviewTests(unittest.TestCase):
             def runner(cmd: list[str]) -> int:
                 dest = Path(cmd[-1])
                 dest.parent.mkdir(exist_ok=True)
-                dest.write_bytes(b"ftypmdat" + b"y" * 2000)
+                dest.write_bytes(
+                    atom(b"ftyp", b"isom")
+                    + atom(b"mdat", b"y" * 1200)
+                )
                 return 0
 
             self.assertEqual(finalize_closed(root, "ffmpeg", runner=runner), 1)
             self.assertFalse(is_fragmented(path))
             self.assertEqual(finalize_closed(root, "ffmpeg", runner=runner), 0)
             other = root / "20261206-160000.mp4"
-            other.write_bytes(b"moof" + b"z" * 2000)
+            other.write_bytes(
+                atom(b"ftyp", b"isom")
+                + atom(b"moof", b"")
+                + b"z" * 1200
+            )
             os.utime(other, (2_000_000_000, 2_000_000_000))
             self.assertEqual(newest_segment(root), other)
             self.assertEqual(
