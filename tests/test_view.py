@@ -43,6 +43,8 @@ class PictureOnlyTests(unittest.TestCase):
         viewer._leave_views()
         self.root.update()
         self.assertEqual(viewer.stage.winfo_height(), normal)
+        rows = [int(panel.grid_info()["row"]) for panel in viewer._panels]
+        self.assertEqual(rows, [0, 2])
         self.assertNotIn("picture_only", json.loads(self.config.read_text()))
 
     def test_opens_in_picture_only(self) -> None:
@@ -54,15 +56,26 @@ class PictureOnlyTests(unittest.TestCase):
         self.assertTrue(viewer.picture_only.get())
         self.assertEqual(self.root.grid_slaves(row=0, column=0), [])
 
+    def test_hidden_fields_lose_the_keys(self) -> None:
+        viewer = Viewer(self.root, config_file=self.config)
+        self.root.update()
+        address = self.root.nametowidget(".!frame.!labelframe.!entry")
+        address.focus_force()
+        self.root.update()
+        viewer._toggle_view()
+        self.root.update()
+        self.assertIs(self.root.focus_lastfor(), viewer.stage)
+
     def test_full_screen_is_not_stored_as_the_window_size(self) -> None:
         viewer = Viewer(self.root, config_file=self.config)
-        self.root.withdraw()
-        viewer._toggle_fullscreen()
-        self.assertTrue(viewer._fullscreen)
+        self.root.update()
+        # The flag alone, so the test does not take over the screen.
+        viewer._fullscreen = True
         viewer._store_window()
         self.assertFalse(self.config.exists())
-        viewer._leave_views()
-        self.assertFalse(viewer._fullscreen)
+        viewer._fullscreen = False
+        viewer._store_window()
+        self.assertTrue(self.config.exists())
 
 
 if __name__ == "__main__":

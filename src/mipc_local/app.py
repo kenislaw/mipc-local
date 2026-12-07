@@ -1731,11 +1731,16 @@ class Viewer:
             return
 
     def _show_panels(self) -> None:
+        hide = bool(self.picture_only.get())
         for panel in self._panels:
-            if self.picture_only.get():
+            if hide:
                 panel.grid_remove()
             else:
                 panel.grid()
+        if hide:
+            # Keys must not go on into a hidden field: typing would edit
+            # the camera address unseen, and Return would Connect.
+            self.stage.focus_set()
 
     def _apply_view(self) -> None:
         self._show_panels()
