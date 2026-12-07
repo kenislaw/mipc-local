@@ -205,7 +205,9 @@ class SettingsWindowTests(unittest.TestCase):
         from mipc_local.settings import SettingsWindow
 
         now = datetime(2026, 12, 7, 17, 0, 5, tzinfo=timezone.utc)
-        return SettingsWindow(self.root, Host(session_with(client)), now=lambda: now)
+        win = SettingsWindow(self.root, Host(session_with(client)), now=lambda: now)
+        win.refresh()
+        return win
 
     def test_a_refused_part_leaves_the_others(self) -> None:
         win = self.window(Client(refuse=("ccm_osd_get",)))
@@ -242,6 +244,47 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertIn("ccm_reboot", [name for name, _d in client.calls])
         self.assertIn("Restart sent", win.status.get())
 
+    def test_a_refused_restart_is_not_reported_as_sent(self) -> None:
+        win = self.window(Client(refuse=("ccm_reboot",)))
+        with mock.patch("mipc_local.settings.messagebox.askokcancel", return_value=True):
+            win.restart()
+        self.assertEqual(win.status.get(), "err.not.support")
+
+    def test_closing_during_a_read(self) -> None:
+        from mipc_local.settings import SettingsWindow
+
+        host = Host(session_with(Client()))
+        win = SettingsWindow(self.root, host)
+        calls = []
+
+        def close_then_call(fn):
+            calls.append(fn)
+            win.window.destroy()
+            return fn()
+
+        host._camera_call = close_then_call
+        win.refresh()
+        self.assertEqual(len(calls), 1)
+        host._camera_call = lambda fn: fn()
+        win._overlay_state(True)
+
+    def test_clock_time_is_read_inside_the_call(self) -> None:
+        from mipc_local.settings import SettingsWindow
+
+        client = Client()
+        host = Host(session_with(client))
+        clock = [datetime(2026, 12, 7, 17, 0, 0, tzinfo=timezone.utc)]
+        win = SettingsWindow(self.root, host, now=lambda: clock[0])
+
+        def held(fn):
+            # Watch held the camera for 8 s before this call ran.
+            clock[0] = datetime(2026, 12, 7, 17, 0, 8, tzinfo=timezone.utc)
+            return fn()
+
+        host._camera_call = held
+        win.set_clock()
+        self.assertEqual(dict(client.calls)["ccm_date_set"]["dutc_date_time_sec"], 8)
+
     def test_viewer_opens_one_window(self) -> None:
         import tempfile
         from pathlib import Path
@@ -253,16 +296,29 @@ class SettingsWindowTests(unittest.TestCase):
             viewer._open_settings()
             self.assertEqual(viewer.status.get(), "Connect first")
             viewer.session = session_with(Client())
+            reads = []
+            real_call = viewer._camera_call
+
+            def reopen_during_read(fn):
+                reads.append(fn)
+                if len(reads) == 1:
+                    viewer._open_settings()
+                return real_call(fn)
+
+            viewer._camera_call = reopen_during_read
             viewer._open_settings()
             first = viewer._settings
             viewer._open_settings()
             self.assertIs(viewer._settings, first)
+            tops = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
+            self.assertEqual(len(tops), 1)
             self.assertIn("Model: C3", first.facts.get())
 
     def test_no_session(self) -> None:
         from mipc_local.settings import SettingsWindow
 
         win = SettingsWindow(self.root, Host(None))
+        win.refresh()
         self.assertEqual(win.facts.get(), "Connect first")
         win.restart()
         self.assertEqual(win.status.get(), "Connect first")

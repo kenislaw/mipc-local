@@ -587,7 +587,10 @@ class Viewer:
             if alive:
                 current.window.lift()
                 return
+        # Kept before the first read, which keeps the window taking
+        # input: a second click then finds this window.
         self._settings = SettingsWindow(self.root, self)
+        self._settings.refresh()
 
     def _field(
         self,

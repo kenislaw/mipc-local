@@ -17,6 +17,7 @@ from mipc_local.device import (
     clock_offset,
     offset_text,
 )
+from mipc_local.hardware import HardwareError
 
 RESTART_NOTE = (
     "Restart sent. The picture stops for about a minute. "
@@ -65,7 +66,6 @@ class SettingsWindow:
         self.status = tk.StringVar(value="")
         self._overlay_widgets: list[ttk.Widget] = []
         self._build()
-        self.refresh()
 
     def _build(self) -> None:
         pad = {"padx": 10, "pady": (8, 0), "sticky": "ew"}
@@ -155,6 +155,14 @@ class SettingsWindow:
             raise RuntimeError("This session cannot do that")
         return self.host._camera_call(lambda: method(*args))
 
+    def _gone(self) -> bool:
+        # The window can close while a call waits: _camera_call keeps
+        # the main loop running.
+        try:
+            return not self.window.winfo_exists()
+        except tk.TclError:
+            return True
+
     def refresh(self) -> None:
         self.status.set("")
         try:
@@ -166,7 +174,11 @@ class SettingsWindow:
             self.facts.set("\n".join(lines))
             if device.nick:
                 self.name.set(device.nick)
+        if self._gone():
+            return
         self._read_clock()
+        if self._gone():
+            return
         try:
             overlay = self._call("read_overlay")
         except Exception as exc:
@@ -187,6 +199,8 @@ class SettingsWindow:
         self.clock.set(f"Camera: {shown}. {offset}.")
 
     def _overlay_state(self, enabled: bool) -> None:
+        if self._gone():
+            return
         state = ["!disabled"] if enabled else ["disabled"]
         for widget in self._overlay_widgets:
             widget.state(state)
@@ -206,8 +220,15 @@ class SettingsWindow:
         self._overlay_state(True)
 
     def set_clock(self) -> None:
+        session = self.host.session
+        if session is None:
+            self.status.set("Connect first")
+            return
+        now = self._now
         try:
-            self._call("set_clock", self._now())
+            # Read the time inside the call: Watch or Copy can hold the
+            # camera for a few seconds before this request goes out.
+            self.host._camera_call(lambda: session.set_clock(now()))
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
@@ -262,6 +283,10 @@ class SettingsWindow:
             return
         try:
             self._call("restart")
+        except HardwareError as exc:
+            # The camera answered and refused: it is not restarting.
+            self.status.set(_status_text(exc))
+            return
         except Exception as exc:
             # A camera that restarts at once can drop the answer.
             self.status.set(f"{RESTART_NOTE} ({_status_text(exc)})")
