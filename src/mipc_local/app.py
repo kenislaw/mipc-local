@@ -377,6 +377,13 @@ def watch_status(
     return text
 
 
+def stored_text(slot: int, stored: object) -> str:
+    text = f"Position {slot} stored"
+    if isinstance(stored, frozenset) and stored:
+        text += ". Stored: " + ", ".join(str(n) for n in sorted(stored))
+    return text
+
+
 ZONE_HINT = (
     "Zones: drag on the picture to mark what motion ignores, "
     "drag over a mark to clear it, Delete clears all"
@@ -1097,10 +1104,12 @@ class Viewer:
         text = "Alarm on" if enabled else "Alarm off"
         self._run_hardware(lambda: self.session.set_alarm(enabled), text)
 
-    def _run_hardware(self, action, status: str) -> None:
+    def _run_hardware(self, action, status) -> bool:
+        """Send one change. ``status`` is the text, or makes it from the
+        action's result. Return whether the camera took the change."""
         if self.session is None:
             self.status.set("Connect first")
-            return
+            return False
         session = self.session
         # A change sent while a hardware read waits makes that read old.
         self._hardware_sent += 1
@@ -1110,14 +1119,15 @@ class Viewer:
             # change belongs to the camera it was made for.
             if self.session is not session:
                 raise RuntimeError("Reconnected. The change was not sent")
-            action()
+            return action()
 
         try:
-            self._camera_call(same_session)
+            result = self._camera_call(same_session)
         except Exception as exc:
             self.status.set(_status_text(exc))
-            return
-        self.status.set(status)
+            return False
+        self.status.set(status(result) if callable(status) else status)
+        return True
 
     def _camera_call(self, fn: Callable[[], _T]) -> _T:
         """Run one camera request without stopping the window.
@@ -1705,7 +1715,7 @@ class Viewer:
             return
         self._run_hardware(
             lambda: self.session.position("store", slot),
-            f"Position {slot} stored",
+            lambda stored: stored_text(slot, stored),
         )
 
     def _apply_patrol(self) -> None:
@@ -1713,7 +1723,9 @@ class Viewer:
             return
         enabled = bool(self.patrol.get())
         text = "Patrol on" if enabled else "Patrol off"
-        self._run_hardware(lambda: self.session.patrol(enabled), text)
+        if not self._run_hardware(lambda: self.session.patrol(enabled), text):
+            # Refused: the box shows what the camera does.
+            self.patrol.set(not enabled)
 
     def _load_positions(self) -> None:
         read = getattr(self.session, "read_patrol", None)

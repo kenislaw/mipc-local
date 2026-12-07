@@ -7,3 +7,5 @@ build/
 config.json
 .tokless/
 .codegraph/
+# Save camera details, if saved into the checkout.
+camera-details*.json

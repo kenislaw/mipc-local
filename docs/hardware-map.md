@@ -14,7 +14,7 @@ This page lists the parts of the camera that its local protocol can read or set.
 | Live picture, main 1280x720 or the smaller stream | `ccm_play` | Picture, Watch | in use |
 | Snapshot | `ccm_pic_get` | Snapshot, Save | in use |
 | Pan and tilt, a step at a time | `ccm_ptz_ctl` | Arrow pad, arrow keys | in use |
-| Stored pan/tilt positions, patrol | `ccm_curise_get`, `ccm_curise_set` | Positions: Go 1 to 4, Store, Patrol (no Delete button) | not tried |
+| Stored pan/tilt positions, patrol | `ccm_curise_get`, `ccm_curise_set` | Positions: Go 1 to 4, Store, Patrol (no Delete button). Points are numbered from 1, as in the vendor app (8 points there); Store clears a stored point first | Store 2 kept as point 1 when the viewer sent index 0 to 3 (#126); fixed, not yet tried on the camera |
 | Night vision (auto, off, on), brightness, contrast, color, sharpness | `ccm_img_get`, `ccm_img_set` | Hardware panel | in use |
 | Flip, power-line frequency | `ccm_misc_get`, `ccm_misc_set` | Hardware panel | in use |
 | Microphone level and mute | `ccm_mic_get`, `ccm_mic_set` | Hardware panel | in use |
