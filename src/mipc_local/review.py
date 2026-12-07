@@ -2,7 +2,7 @@
 
 Orange marks a segment whose flag has bit 8. Ordinary recording
 is 0. The high bits are a counter, so a truthy flag is not motion.
-A click opens the saved copy in a video player. The card stream
+A click plays the saved copy in this window. The card stream
 stays closed, and Watch keeps the live picture.
 """
 
@@ -11,7 +11,6 @@ import ctypes
 import os
 import queue
 import shutil
-import subprocess
 import threading
 import time
 import tkinter as tk
@@ -817,34 +816,66 @@ def playlist_command(
 
 
 def file_command(
-    ffmpeg: str, path: Path, folder: Path, offset: float
+    ffmpeg: str,
+    path: Path,
+    folder: Path,
+    offset: float,
+    pipe: str | None = None,
 ) -> list[str]:
-    """CPU decode of one local file. No live stream and no CUDA."""
+    """CPU decode of one local file. No live stream and no CUDA.
+
+    A pipe adds 48 kHz stereo sound in this same window. No pipe
+    means picture only.
+    """
     if isinstance(offset, bool) or not isinstance(offset, (int, float)):
         raise ValueError("Bad footage offset")
     if offset < 0:
         offset = 0.0
+    if pipe is not None and not _pipe_name(pipe):
+        raise ValueError("Playback stopped")
     chosen = _footage_file(path, folder)
-    return [
-        ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "info",
-        "-nostdin",
-        "-ss",
-        f"{float(offset):.3f}",
-        "-re",
-        "-i",
-        str(chosen),
-        "-map",
-        "0:v:0",
-        "-an",
-        "-pix_fmt",
-        "rgb24",
-        "-f",
-        "rawvideo",
-        "-",
-    ]
+    command = [ffmpeg]
+    if pipe is not None:
+        command.append("-y")
+    command.extend(
+        [
+            "-hide_banner",
+            "-loglevel",
+            "info",
+            "-nostdin",
+            "-ss",
+            f"{float(offset):.3f}",
+            "-re",
+            "-i",
+            str(chosen),
+            "-map",
+            "0:v:0",
+        ]
+    )
+    if pipe is None:
+        command.extend(
+            ["-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+        )
+        return command
+    command.extend(
+        [
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+            "-map",
+            "0:a:0?",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            pipe,
+        ]
+    )
+    return command
 
 
 def _rtmp(url: str) -> None:
@@ -1246,7 +1277,7 @@ class FootageWindow:
         self._span = 1.0
         self._play_gen = 0
         self._player = None
-        self._external: subprocess.Popen[bytes] | None = None
+        self._ffmpeg_lookup = find_ffmpeg
         self._cursor = 0.0
         self._play_base = 0.0
         self._play_started = 0.0
@@ -1598,6 +1629,7 @@ class FootageWindow:
         moment = clip.start + float(offset)
         cover = local_at(local_clips(self.folder), moment)
         self._play_gen += 1
+        generation = self._play_gen
         with self._lock:
             previous = self._player
             self._player = None
@@ -1615,69 +1647,30 @@ class FootageWindow:
             )
             return
         saved, seek = cover
-        found = self._player_lookup()
-        if found is None:
+        ffmpeg = self._ffmpeg_lookup()
+        if ffmpeg is None:
             self._alive = False
             self._from_copy = False
             self._run.clear()
             self.transport.set("Start")
             self.status.set("No video player is installed")
             return
-        kind, exe = found
+        pipe = f"\\\\.\\pipe\\mipc-replay-{os.getpid()}-{generation}"
         try:
-            command = player_command(
-                kind,
-                exe,
-                saved.path,
-                self.folder,
-                seek,
-                int(self.volume.get()),
+            command = file_command(
+                ffmpeg, saved.path, self.folder, seek, pipe
             )
         except (ValueError, tk.TclError):
             self.status.set("Playback stopped")
             return
-        self._from_copy = True
-        self._alive = False
-        self._cursor = moment
-        self._play_base = moment
-        self._run.clear()
-        self.transport.set("Start")
-        self.status.set("Playing the copy in the video player.")
-        self._stop_external()
-        try:
-            self._external = self._spawn(command)
-        except OSError:
-            self._external = None
-            self.status.set("Playback stopped")
-
-    def _stop_external(self) -> None:
-        player = self._external
-        self._external = None
-        if player is None:
-            return
-        try:
-            if player.poll() is None:
-                player.terminate()
-        except OSError:
-            return
-
-    def _player_lookup(self) -> tuple[str, str] | None:
-        return find_player()
-
-    def _spawn(self, command: list[str]) -> subprocess.Popen[bytes]:
-        # A GUI player must keep its window. Do not hide it.
-        return subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        self._start_file(generation, command, moment, pipe)
 
     def _start_file(
         self,
         generation: int,
         command: list[str],
         moment: float,
+        pipe: str = "",
     ) -> None:
         if generation != self._play_gen:
             return
@@ -1692,7 +1685,7 @@ class FootageWindow:
         self._motion.reset()
         threading.Thread(
             target=self._play_loop,
-            args=(generation, None, "", "", command),
+            args=(generation, None, "", pipe, command),
             daemon=True,
         ).start()
 
@@ -1755,7 +1748,7 @@ class FootageWindow:
         local = command is not None
         reader: threading.Thread | None = None
         audio: CardAudio | None = None
-        if not local:
+        if pipe:
             audio = CardAudio(pipe, lambda: self._level, self._run)
             audio.start()
         with self._lock:
