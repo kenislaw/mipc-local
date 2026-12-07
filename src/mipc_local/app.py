@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from mipc_local.archive import FOOTAGE
 from mipc_local.config import (
+    browser_lan,
     config_path,
     copy_enabled,
     default_sliders,
@@ -380,6 +381,7 @@ class Viewer:
         self.motion_face = tk.BooleanVar(value=False)
         self.alarm = tk.BooleanVar(value=False)
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
+        self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
         self.segment = tk.StringVar(
             value=f"{segment_choice(stored)} min"
         )
@@ -427,6 +429,12 @@ class Viewer:
         ttk.Button(camera, text="Connect", command=self.connect).grid(
             row=3, column=1, sticky="sew", pady=(8, 0)
         )
+        ttk.Checkbutton(
+            camera,
+            text="Browser page for other devices (plain HTTP)",
+            variable=self.browser_lan,
+            command=self._apply_browser_lan,
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
         picture = ttk.LabelFrame(controls, text="Picture", padding=8)
         picture.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
         for column in range(3):
@@ -1281,6 +1289,7 @@ class Viewer:
         self.session = session
         self._signed_password = password
         self.password.set("")
+        self._end_browser_sessions()
         save_error = self._remember()
         note = self._load_hardware()
         self.status.set(save_error or note or "Connected")
@@ -1340,6 +1349,7 @@ class Viewer:
         self.password.set(new)
         self.new_password.set("")
         self.confirm_password.set("")
+        self._end_browser_sessions()
         self.status.set("Password set")
 
     def snapshot(self) -> None:
@@ -2129,16 +2139,7 @@ class Viewer:
 
 
     def open_browser(self) -> None:
-        from mipc_local.web import start_browser
-
-        try:
-            server, urls = start_browser(self)
-        except OSError:
-            self.status.set("Browser port is in use")
-            return
-        self._browser = server
-        if urls:
-            self.root.title("MIPC local  " + "  ".join(urls))
+        self._start_browser()
         self._closing = threading.Event()
         self._finalize_hold: set[tuple[str, int]] = set()
         threading.Thread(
@@ -2146,6 +2147,56 @@ class Viewer:
             name="mipc-finalize",
             daemon=True,
         ).start()
+
+    def _start_browser(self) -> None:
+        from mipc_local.web import start_browser
+
+        lan = bool(self.browser_lan.get())
+        try:
+            server, urls = start_browser(
+                self, "0.0.0.0" if lan else "127.0.0.1"
+            )
+        except OSError:
+            self._browser = None
+            self.root.title("MIPC local")
+            self.status.set("Browser port is in use")
+            return
+        self._browser = server
+        if not lan:
+            urls = urls[:1]
+        self.root.title("MIPC local  " + "  ".join(urls))
+
+    def _stop_browser(self) -> None:
+        browser = getattr(self, "_browser", None)
+        self._browser = None
+        if browser is None:
+            return
+        browser.shutdown()
+        browser.server_close()
+
+    def _apply_browser_lan(self) -> None:
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                lan=bool(self.browser_lan.get()),
+            )
+        except (OSError, ValueError) as exc:
+            self.status.set(_status_text(exc))
+        if getattr(self, "_browser", None) is None:
+            return
+        self._end_browser_sessions()
+        self._stop_browser()
+        self._start_browser()
+
+    def _end_browser_sessions(self) -> None:
+        browser = getattr(self, "_browser", None)
+        if browser is None:
+            return
+        gate = getattr(browser.RequestHandlerClass, "gate", None)
+        if gate is not None:
+            gate.close_all()
 
     def _finalize_loop(self) -> None:
         from mipc_local.archive import finalize_closed, newest_segment
@@ -2246,32 +2297,24 @@ class Viewer:
         return {str(key): str(value) for key, value in state.items()}
 
     def web_login(self, host: str, username: str, password: str) -> bool:
+        """Join the window's session. Never connects to a camera.
+
+        A browser that could start a session could point this viewer at
+        any address it likes, so only the window's own camera, user and
+        password are accepted.
+        """
+
         def run() -> bool:
-            old_host = self.host.get()
-            old_user = self.username.get()
-            old_password = self.password.get()
-            host_text = host.strip()
-            user_text = username.strip()
             signed = self._signed_password
-            if (
+            return bool(
                 self.session is not None
                 and signed
-                and host_text == old_host.strip()
-                and user_text == old_user.strip()
-                and hmac.compare_digest(password, signed)
-            ):
-                return True
-            previous = self.session
-            self.host.set(host_text)
-            self.username.set(user_text)
-            self.password.set(password)
-            self.connect()
-            if self.session is not None and self.session is not previous:
-                return True
-            self.host.set(old_host)
-            self.username.set(old_user)
-            self.password.set(old_password)
-            return False
+                and host.strip() == self.host.get().strip()
+                and username.strip() == self.username.get().strip()
+                and hmac.compare_digest(
+                    password.encode("utf-8"), signed.encode("utf-8")
+                )
+            )
 
         return bool(self.web_invoke(run))
 
@@ -2299,6 +2342,11 @@ class Viewer:
             self.snapshot()
             return
         if action == "password":
+            current = form.get("current", "").encode("utf-8")
+            signed = self._signed_password.encode("utf-8")
+            if not signed or not hmac.compare_digest(current, signed):
+                self.status.set("Type the current password")
+                return
             self.new_password.set(form.get("new", ""))
             self.confirm_password.set(form.get("confirm", ""))
             self.change_password()
