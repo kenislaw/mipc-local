@@ -11,10 +11,9 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlparse
 
 from mipc_local.config import SEGMENT_MINUTES
-from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.guard import pin_stream
 from mipc_local.play import RTMP_BUFFER_MS
 
 FOOTAGE = Path("D:/mipc-footage")
@@ -40,17 +39,14 @@ def segment_pattern(folder: Path) -> str:
     return (folder / "%Y%m%d-%H%M%S.mp4").as_posix()
 
 
-def _host(url: str) -> None:
-    host = urlparse(url).hostname
-    if not host:
-        raise LanOnlyError("Stream URL has no host")
-    assert_lan_host(host)
+def _host(url: str) -> str:
+    return pin_stream(url)
 
 
 def copy_command(
     ffmpeg: str, url: str, pattern: str, seconds: int
 ) -> list[str]:
-    _host(url)
+    chosen = _host(url)
     segment_seconds(seconds // 60)
     return [
         ffmpeg,
@@ -65,7 +61,7 @@ def copy_command(
         "-rtmp_buffer",
         RTMP_BUFFER_MS,
         "-i",
-        url,
+        chosen,
         "-map",
         "0",
         "-c",
@@ -102,7 +98,7 @@ def tee_spec(pattern: str, seconds: int) -> str:
 def tee_command(
     ffmpeg: str, url: str, pattern: str, seconds: int
 ) -> list[str]:
-    _host(url)
+    chosen = _host(url)
     segment_seconds(seconds // 60)
     return [
         ffmpeg,
@@ -117,7 +113,7 @@ def tee_command(
         "-rtmp_buffer",
         RTMP_BUFFER_MS,
         "-i",
-        url,
+        chosen,
         "-map",
         "0",
         "-c",
