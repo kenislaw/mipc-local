@@ -78,14 +78,25 @@ def _picture_token(label: str) -> str:
     return "p0"
 
 
+# The signed-in camera's serial. It must not reach the status line.
+_PRIVATE: set[str] = set()
+
+
+def hide_in_status(value: object) -> None:
+    """Refuse any later status text that contains this value."""
+    if isinstance(value, str) and len(value.strip()) >= 6:
+        _PRIVATE.add(value.strip().lower())
+
+
 def _status_text(exc: BaseException) -> str:
     text = " ".join(str(exc).split())
     text = re.sub(r"https?://\S+", "[camera]", text)
     text = re.sub(r"rtmp://\S+", "[camera]", text)
+    lowered = text.lower()
     leaked = (
         "{" in text
         or "}" in text
-        or re.search(r"1jfieg", text, re.IGNORECASE) is not None
+        or any(value in lowered for value in _PRIVATE)
         or re.search(r"[A-Za-z0-9+/]{24,}", text) is not None
     )
     if leaked:
@@ -399,6 +410,7 @@ class Viewer:
         self._copy_player = None
         self._decode = None
         self._copy_live = False
+        self._stream_went_live = False
         self._stream_free_at = 0.0
         self._hold = False
         self._card = False
@@ -1254,7 +1266,7 @@ class Viewer:
         def work() -> None:
             try:
                 session = self.session_factory(host, username, password)
-                session.connect()
+                holder["serial"] = session.connect()
                 holder["session"] = session
             except Exception as exc:
                 holder["error"] = exc
@@ -1286,6 +1298,7 @@ class Viewer:
             self.root.update_idletasks()
         except tk.TclError:
             return
+        hide_in_status(holder.get("serial"))
         self.session = session
         self._signed_password = password
         self.password.set("")
@@ -1624,11 +1637,14 @@ class Viewer:
                 return
             asked = bool(self.copy_pc.get())
             copying = use_copy(asked, copy_failed)
+            self._stream_went_live = False
             if self._stream_loop(gen, copying):
                 return
             if gen != self._watch_gen or self._watch_stop.is_set():
                 return
-            copy_failed = copying
+            # Only a copy that never showed a picture counts as failed.
+            # A stream that ran and then dropped copies again next time.
+            copy_failed = copying and not self._stream_went_live
             self._hold_stream()
             self._one_snapshot(gen)
 
@@ -1813,6 +1829,7 @@ class Viewer:
                 return True
             width, height = found["size"]
             self._copy_live = copying
+            self._stream_went_live = True
             needed = frame_bytes(width, height)
             while gen == self._watch_gen and not self._watch_stop.is_set():
                 payload = next_frame(pending, source.stdout, needed)

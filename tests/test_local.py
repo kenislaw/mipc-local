@@ -521,9 +521,20 @@ class PlayTests(unittest.TestCase):
         refused = _status_text(RuntimeError('login [{"sid":"x"}]'))
         self.assertEqual(refused, "The camera refused the request")
         self.assertNotIn("sid", refused)
-        serial = _status_text(RuntimeError("device 1jfiegexample"))
-        self.assertEqual(serial, "The camera refused the request")
-        self.assertNotIn("1jfieg", serial)
+        from mipc_local.app import _PRIVATE, hide_in_status
+
+        sample = "testcam0001"
+        plain = _status_text(RuntimeError("device " + sample))
+        self.assertIn(sample, plain)
+        hide_in_status(sample.upper())
+        try:
+            serial = _status_text(RuntimeError("device " + sample))
+            self.assertEqual(serial, "The camera refused the request")
+        finally:
+            _PRIVATE.discard(sample)
+        hide_in_status(None)
+        hide_in_status("ab")
+        self.assertEqual(_PRIVATE, set())
 
     def test_notice_sits_in_the_middle(self):
         from mipc_local.app import notice_origin
@@ -735,6 +746,52 @@ class WatchPaceTests(unittest.TestCase):
         finally:
             play.find_ffmpeg = previous
             root.destroy()
+
+    def test_a_dropped_copy_that_ran_copies_again(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        previous = play.find_ffmpeg
+        play.find_ffmpeg = lambda *_args, **_kw: "ffmpeg"
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            view.copy_pc.set(True)
+            log: list[bool] = []
+
+            def stream(_gen: int, copying: bool) -> bool:
+                log.append(copying)
+                if len(log) == 3:
+                    view._watch_stop.set()
+                    return True
+                # The first stream shows a picture, then drops.
+                view._stream_went_live = len(log) == 1
+                return False
+
+            view._stream_loop = stream
+            view._hold_stream = lambda: None
+            view._one_snapshot = lambda _gen: None
+            view._watch_gen = 1
+            view._watch_loop(1)
+            # Ran then dropped: copy again. Never live: one direct try.
+            self.assertEqual(log, [True, True, False])
+        finally:
+            play.find_ffmpeg = previous
+            root.destroy()
+
+    def test_stream_commands_time_out_a_silent_camera(self) -> None:
+        from mipc_local.archive import copy_command, tee_command
+        from mipc_local.play import READ_TIMEOUT_US, decode_command
+
+        self.assertEqual(READ_TIMEOUT_US, "10000000")
+        url = "rtmp://192.168.1.9/live"
+        for command in (
+            decode_command("ffmpeg", url),
+            copy_command("ffmpeg", url, "a.mp4", 1800),
+            tee_command("ffmpeg", url, "a.mp4", 1800),
+        ):
+            at = command.index("-rw_timeout")
+            self.assertEqual(command[at + 1], READ_TIMEOUT_US)
+            self.assertLess(at, command.index("-i"))
 
     def test_a_stopped_watch_does_not_extend_the_gap(self) -> None:
         root = tk.Tk()
@@ -1683,6 +1740,37 @@ class WindowTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_connect_hides_the_signed_in_serial(self) -> None:
+        from mipc_local.app import _PRIVATE
+
+        class Fake:
+            def __init__(
+                self, host: str, username: str, password: str
+            ) -> None:
+                self.host = host
+
+            def connect(self) -> str:
+                return "testcam0002"
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=Path(folder) / "config.json",
+                )
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("secret")
+                view.connect()
+                self.assertIsInstance(view.session, Fake)
+                self.assertIn("testcam0002", _PRIVATE)
+        finally:
+            _PRIVATE.discard("testcam0002")
+            root.destroy()
+
     def test_browser_password_change_needs_the_current_one(self) -> None:
         class Client:
             def __init__(self) -> None:
@@ -2121,7 +2209,11 @@ class ReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / "clip.mp4"
-            path.write_bytes(b"x")
+            handler = b"\x00" * 8 + b"soun"
+            hdlr = (8 + len(handler)).to_bytes(4, "big") + b"hdlr"
+            hdlr += handler
+            moov = (8 + len(hdlr)).to_bytes(4, "big") + b"moov" + hdlr
+            path.write_bytes(moov)
             command = file_command("ffmpeg", path, root, 1.5)
             self.assertLess(command.index("-ss"), command.index("-re"))
             self.assertLess(command.index("-re"), command.index("-i"))
@@ -2138,6 +2230,13 @@ class ReviewTests(unittest.TestCase):
             self.assertIn(pipe, with_sound)
             self.assertNotIn("-an", with_sound)
             self.assertNotIn("rtmp", " ".join(with_sound).lower())
+            silent = root / "silent.mp4"
+            silent.write_bytes(b"x")
+            quiet = file_command(
+                "ffmpeg", silent, root, 0, pipe
+            )
+            self.assertNotIn("s16le", quiet)
+            self.assertIn("-an", quiet)
             with self.assertRaises(ValueError):
                 file_command("ffmpeg", path, root, 0, "\\\\.\\pipe\\other")
             other = root.parent / "mipc-local-outside.mp4"
@@ -2190,6 +2289,16 @@ class ReviewTests(unittest.TestCase):
             start = datetime(2026, 12, 6, 10, 0, 0).timestamp()
             os.utime(path, (start + 50_000, start + 50_000))
             self.assertEqual(media_seconds(path), 10.0)
+            whole = Path.read_bytes
+
+            def refuse(_self: Path) -> bytes:
+                raise AssertionError("read the whole clip")
+
+            Path.read_bytes = refuse  # type: ignore[method-assign]
+            try:
+                self.assertEqual(media_seconds(path), 10.0)
+            finally:
+                Path.read_bytes = whole  # type: ignore[method-assign]
             clips = local_clips(root)
             self.assertEqual(clips[0].end, start + 10)
             later = root / "20261206-110000.mp4"
@@ -2544,7 +2653,12 @@ class ReviewTests(unittest.TestCase):
                 base = Path(folder)
                 start = datetime(2026, 12, 6, 15, 12, 18).timestamp()
                 path = base / "20261206-151218.mp4"
-                path.write_bytes(b"x" * 2048)
+                handler = b"\x00" * 8 + b"soun"
+                hdlr = (8 + len(handler)).to_bytes(4, "big")
+                hdlr += b"hdlr" + handler
+                moov = (8 + len(hdlr)).to_bytes(4, "big")
+                moov += b"moov" + hdlr
+                path.write_bytes(moov.ljust(2048, b"\x00"))
                 os.utime(path, (start + 30, start + 30))
                 window = FootageWindow(root, session=None, folder=base)
                 window._ffmpeg_lookup = lambda: "ffmpeg"

@@ -22,6 +22,11 @@ MAX_EDGE = 4096
 # is the short wait. Zero was not used: it reconnects and splits the
 # copy. The picture size stays the camera's main stream.
 RTMP_BUFFER_MS = "250"
+# A camera that loses power leaves the TCP connection open and silent.
+# Without a read timeout ffmpeg waits forever and the picture freezes.
+# Measured against a silent server: no option, still waiting after 25 s;
+# with this option set to 5 s, ffmpeg exits after 5.2 s.
+READ_TIMEOUT_US = "10000000"
 # Off PATH on this PC. A missing file is skipped.
 _KNOWN_FFMPEG = ("D:/Relocated/Tools/ffmpeg/bin/ffmpeg.exe",)
 
@@ -63,6 +68,8 @@ def decode_command(ffmpeg: str, url: str) -> list[str]:
         CUDA_DEVICE,
         "-c:v",
         "h264_cuvid",
+        "-rw_timeout",
+        READ_TIMEOUT_US,
         "-rtmp_buffer",
         RTMP_BUFFER_MS,
         "-i",
