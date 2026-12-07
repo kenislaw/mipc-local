@@ -1343,13 +1343,6 @@ class WindowTests(unittest.TestCase):
 
         from mipc_local.app import Viewer
 
-        class Dummy:
-            def poll(self) -> None:
-                return None
-
-            def terminate(self) -> None:
-                return None
-
         root = tk.Tk()
         root.withdraw()
         try:
@@ -1379,29 +1372,46 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(
                     window.status.get(), "Grey has no recording."
                 )
-                launched: list[list[str]] = []
+                started: list[list[str]] = []
 
-                def spawn(command: list[str]) -> Dummy:
-                    launched.append(command)
-                    return Dummy()
+                class Hold:
+                    def __init__(self, target, args, daemon) -> None:
+                        started.append(args[4])
 
-                window._player_lookup = lambda: ("mpv", "mpv")
-                window._spawn = spawn
+                    def start(self) -> None:
+                        return None
 
                 class Pointer:
                     def __init__(self, x: int) -> None:
                         self.x = x
 
-                window._on_bar(Pointer(9))
-                self.assertEqual(len(launched), 1)
-                self.assertNotIn("rtmp", " ".join(launched[0]).lower())
-                self.assertTrue(view.watch.get())
-                self.assertIsNone(view._player)
-                window._on_bar(Pointer(320))
-                self.assertEqual(
-                    window.status.get(), "No recording in that gap."
-                )
-                self.assertEqual(len(launched), 1)
+                import mipc_local.review as review_mod
+
+                window._ffmpeg_lookup = lambda: "ffmpeg"
+                old_thread = review_mod.threading.Thread
+                review_mod.threading.Thread = Hold
+                try:
+                    window._on_bar(Pointer(9))
+                    self.assertEqual(len(started), 1)
+                    text = " ".join(started[0]).lower()
+                    self.assertNotIn("rtmp", text)
+                    self.assertNotIn("mpv", text)
+                    self.assertIn("rawvideo", started[0])
+                    self.assertIn(str(older.resolve()), started[0])
+                    self.assertEqual(
+                        window.status.get(),
+                        "Playing the copy on this PC.",
+                    )
+                    self.assertTrue(view.watch.get())
+                    self.assertIsNone(view._player)
+                    window._on_bar(Pointer(320))
+                    self.assertEqual(
+                        window.status.get(),
+                        "No recording in that gap.",
+                    )
+                    self.assertEqual(len(started), 1)
+                finally:
+                    review_mod.threading.Thread = old_thread
                 titled = [
                     child
                     for child in root.winfo_children()
@@ -1618,6 +1628,15 @@ class ReviewTests(unittest.TestCase):
             self.assertNotIn("rtmp", text)
             self.assertNotIn("http", text)
             self.assertNotIn("cuvid", text)
+            pipe = "\\\\.\\pipe\\mipc-replay-1-2"
+            with_sound = file_command("ffmpeg", path, root, 1.5, pipe)
+            self.assertIn("-y", with_sound)
+            self.assertIn("s16le", with_sound)
+            self.assertIn(pipe, with_sound)
+            self.assertNotIn("-an", with_sound)
+            self.assertNotIn("rtmp", " ".join(with_sound).lower())
+            with self.assertRaises(ValueError):
+                file_command("ffmpeg", path, root, 0, "\\\\.\\pipe\\other")
             other = root.parent / "mipc-local-outside.mp4"
             other.write_bytes(b"x")
             try:
@@ -1947,17 +1966,20 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 playlist_command("mpv", "mpv", empty, 70)
 
-    def test_play_opens_the_saved_copy_in_a_player(self):
+    def test_play_shows_the_copy_in_this_window(self):
         import tkinter as tk
         from datetime import datetime
 
+        import mipc_local.review as review_mod
         from mipc_local.review import Clip, FootageWindow
 
-        class Dummy:
-            def poll(self) -> None:
-                return None
+        started: list[list[str]] = []
 
-            def terminate(self) -> None:
+        class Hold:
+            def __init__(self, target, args, daemon) -> None:
+                started.append(args[4])
+
+            def start(self) -> None:
                 return None
 
         root = tk.Tk()
@@ -1970,33 +1992,76 @@ class ReviewTests(unittest.TestCase):
                 path.write_bytes(b"x" * 2048)
                 os.utime(path, (start + 30, start + 30))
                 window = FootageWindow(root, session=None, folder=base)
-                launched: list[list[str]] = []
+                window._ffmpeg_lookup = lambda: "ffmpeg"
+                old_thread = review_mod.threading.Thread
+                review_mod.threading.Thread = Hold
+                try:
+                    window._play(
+                        Clip(Path("."), start, start + 10, 3, 4), 4
+                    )
+                    root.update()
+                    self.assertEqual(len(started), 1)
+                    self.assertIn("-ss", started[0])
+                    self.assertIn("4.000", started[0])
+                    self.assertIn(str(path.resolve()), started[0])
+                    text = " ".join(started[0]).lower()
+                    self.assertNotIn("rtmp", text)
+                    self.assertNotIn("mpv", text)
+                    self.assertIn("rawvideo", started[0])
+                    self.assertTrue(
+                        any(
+                            part.startswith("\\\\.\\pipe\\mipc-replay-")
+                            for part in started[0]
+                        )
+                    )
+                    self.assertEqual(
+                        window.status.get(),
+                        "Playing the copy on this PC.",
+                    )
+                    self.assertTrue(window._alive)
 
-                def spawn(command: list[str]) -> Dummy:
-                    launched.append(command)
-                    return Dummy()
+                    def boom(*_args, **_kwargs):
+                        raise ValueError("bad file")
 
-                window._player_lookup = lambda: ("mpv", "mpv")
-                window._spawn = spawn
-                window._play(Clip(Path("."), start, start + 10, 3, 4), 4)
-                root.update()
-                self.assertEqual(len(launched), 1)
-                self.assertIn("--start=4.000", launched[0])
-                self.assertIn(str(path.resolve()), launched[0])
-                self.assertNotIn("rtmp", " ".join(launched[0]).lower())
-                self.assertEqual(
-                    window.status.get(),
-                    "Playing the copy in the video player.",
-                )
-                window._player_lookup = lambda: None
-                window._play(Clip(Path("."), start, start + 10, 3, 4), 0)
-                self.assertEqual(
-                    window.status.get(), "No video player is installed"
-                )
-                window._player_lookup = lambda: ("mpv", "mpv")
-                window._play(Clip(Path("."), start + 80, start + 90, 1, 2), 0)
-                self.assertIn("No copy of that time", window.status.get())
-                self.assertEqual(len(launched), 1)
+                    old_command = review_mod.file_command
+                    review_mod.file_command = boom
+                    try:
+                        window._play(
+                            Clip(Path("."), start, start + 10, 3, 4),
+                            0,
+                        )
+                    finally:
+                        review_mod.file_command = old_command
+                    self.assertEqual(
+                        window.status.get(), "Playback stopped"
+                    )
+                    self.assertFalse(window._alive)
+                    self.assertEqual(window.transport.get(), "Start")
+                    titled = [
+                        child
+                        for child in root.winfo_children()
+                        if child.winfo_class() == "Toplevel"
+                    ]
+                    self.assertEqual(len(titled), 1)
+                    window._ffmpeg_lookup = lambda: None
+                    window._play(
+                        Clip(Path("."), start, start + 10, 3, 4), 0
+                    )
+                    self.assertEqual(
+                        window.status.get(),
+                        "No video player is installed",
+                    )
+                    window._ffmpeg_lookup = lambda: "ffmpeg"
+                    window._play(
+                        Clip(Path("."), start + 80, start + 90, 1, 2),
+                        0,
+                    )
+                    self.assertIn(
+                        "No copy of that time", window.status.get()
+                    )
+                    self.assertEqual(len(started), 1)
+                finally:
+                    review_mod.threading.Thread = old_thread
                 window.close()
                 root.update()
         finally:
