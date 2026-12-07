@@ -10,7 +10,7 @@ import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from mipc_local.archive import FOOTAGE
 from mipc_local.config import (
@@ -28,6 +28,7 @@ from mipc_local.config import (
     window_size,
 )
 from mipc_local.hardware import (
+    POSITION_SLOTS,
     ImageSetup,
     MiscSetup,
     SpeakerSetup,
@@ -53,6 +54,25 @@ STREAM_HOLD_S = 15
 # That open still sent no picture. Live Watch keeps STREAM_HOLD_S.
 CARD_HOLD_S = 3
 DEFAULT_WINDOW = "1000x700"
+ARROW_MOVES = {
+    "Up": (0, 20),
+    "Down": (0, -20),
+    "Left": (-20, 0),
+    "Right": (20, 0),
+}
+# Arrow keys keep their usual job inside these.
+TYPING_WIDGETS = (
+    tk.Entry,
+    ttk.Entry,
+    ttk.Combobox,
+    ttk.Scale,
+    tk.Scale,
+    ttk.Spinbox,
+    tk.Listbox,
+    tk.Text,
+    ttk.Treeview,
+    ttk.Radiobutton,
+)
 STAGE_W = 960
 STAGE_H = 540
 SD_HELP = (
@@ -405,6 +425,8 @@ class Viewer:
         self.motion_track = tk.BooleanVar(value=False)
         self.motion_face = tk.BooleanVar(value=False)
         self.alarm = tk.BooleanVar(value=False)
+        self.patrol = tk.BooleanVar(value=False)
+        self._nudging = False
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
         self.picture_only = tk.BooleanVar(value=picture_only(stored))
@@ -502,7 +524,27 @@ class Viewer:
             text="Smaller is the second stream.",
         ).grid(row=2, column=2, sticky="w", pady=(8, 0))
         pad = ttk.Frame(picture)
-        pad.grid(row=1, column=0, columnspan=3, pady=(8, 0))
+        pad.grid(row=1, column=0, columnspan=2, pady=(8, 0))
+        # One line: a taller middle row takes height from the picture.
+        ttk.Label(pad, text="Arrow keys").grid(row=1, column=1)
+        spots = ttk.Frame(picture)
+        spots.grid(row=1, column=2, sticky="nw", pady=(8, 0))
+        for slot in range(1, POSITION_SLOTS + 1):
+            ttk.Button(
+                spots,
+                text=f"Go {slot}",
+                width=5,
+                command=lambda number=slot: self.go_position(number),
+            ).grid(row=(slot - 1) // 2, column=(slot - 1) % 2, padx=2, pady=2)
+        ttk.Button(
+            spots, text="Store", width=5, command=self.store_position
+        ).grid(row=2, column=0, padx=2, pady=1)
+        ttk.Checkbutton(
+            spots,
+            text="Patrol",
+            variable=self.patrol,
+            command=self._apply_patrol,
+        ).grid(row=2, column=1, padx=2, pady=1, sticky="w")
         self._move(pad, 0, 1, "Up", 0, 20)
         self._move(pad, 1, 0, "Left", -20, 0)
         self._move(pad, 1, 2, "Right", 20, 0)
@@ -554,6 +596,12 @@ class Viewer:
         self.root.bind("<Configure>", self._window_later)
         self.root.bind("<Destroy>", self._drop_window_timer, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self._close)
+        for key, move in ARROW_MOVES.items():
+            self.root.bind(
+                f"<KeyPress-{key}>",
+                lambda event, pair=move: self._arrow(event, pair),
+            )
+        self.stage.bind("<Button-1>", lambda _event: self.stage.focus_set())
         self._arm_destroy()
 
     def _arm_destroy(self) -> None:
@@ -1400,6 +1448,7 @@ class Viewer:
         self._end_browser_sessions()
         save_error = self._remember()
         note = self._load_hardware()
+        self._load_positions()
         self.status.set(save_error or note or "Connected")
         if (
             self.watch.get()
@@ -1493,13 +1542,75 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
+        if self._nudging:
+            # A held key repeats while a move is still on its way. The
+            # window keeps taking input during a camera call, so drop
+            # the repeat rather than stack another call behind it.
+            return
         session = self.session
+        self._nudging = True
         try:
             self._camera_call(lambda: session.nudge(tilt_x, tilt_y))
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
+        finally:
+            self._nudging = False
         self.status.set("Moved")
+
+    def _arrow(self, event: tk.Event, move: tuple[int, int]) -> str | None:
+        if isinstance(event.widget, TYPING_WIDGETS):
+            return None
+        self.nudge(move[0], move[1])
+        return "break"
+
+    def go_position(self, slot: int) -> None:
+        self._run_hardware(
+            lambda: self.session.position("move", slot),
+            f"Moving to position {slot}",
+        )
+
+    def store_position(self) -> None:
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        slot = simpledialog.askinteger(
+            "Store position",
+            f"Store the current view as position 1 to {POSITION_SLOTS}. "
+            "A stored position is replaced.",
+            parent=self.root,
+            minvalue=1,
+            maxvalue=POSITION_SLOTS,
+        )
+        if slot is None:
+            return
+        self._run_hardware(
+            lambda: self.session.position("store", slot),
+            f"Position {slot} stored",
+        )
+
+    def _apply_patrol(self) -> None:
+        if self._hold:
+            return
+        enabled = bool(self.patrol.get())
+        text = "Patrol on" if enabled else "Patrol off"
+        self._run_hardware(lambda: self.session.patrol(enabled), text)
+
+    def _load_positions(self) -> None:
+        read = getattr(self.session, "read_patrol", None)
+        if read is None:
+            return
+        # Patrol is a Checkbutton command, so setting the box sends
+        # nothing. Clear it first: a refused read must not show the
+        # previous camera's patrol.
+        self.patrol.set(False)
+        try:
+            patrol = self._camera_call(read)
+        except Exception:
+            # Positions are optional. A camera without them keeps the
+            # rest of the window; the buttons then show its refusal.
+            return
+        self.patrol.set(patrol)
 
     def _show(self, data: bytes) -> None:
         from PIL import Image
@@ -2551,6 +2662,12 @@ class Viewer:
             pair = moves.get(form.get("value", ""))
             if pair is not None:
                 self.nudge(pair[0], pair[1])
+            return
+        if action == "position":
+            value = form.get("value", "")
+            slots = {str(slot): slot for slot in range(1, POSITION_SLOTS + 1)}
+            if value in slots:
+                self.go_position(slots[value])
             return
         if action == "night":
             modes = {"Auto": "auto", "Off": "day", "On": "night"}

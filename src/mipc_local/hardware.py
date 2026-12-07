@@ -282,6 +282,42 @@ def replay_open(nid: str, serial: str, token: str) -> dict[str, object]:
     }
 
 
+POSITION_SLOTS = 4
+POSITION_ACTIONS = ("move", "store", "delete")
+
+
+def position_set(
+    nid: str, serial: str, action: str, slot: int
+) -> dict[str, object]:
+    """Go to, store, or delete a pan/tilt point (vendor ``ccm_curise_set``).
+
+    Slots are 1 to 4 on screen and 0 to 3 on the camera.
+    """
+    if action not in POSITION_ACTIONS:
+        raise HardwareError("Unknown position action")
+    if isinstance(slot, bool) or not isinstance(slot, int):
+        raise HardwareError("Position must be 1 to 4")
+    if slot < 1 or slot > POSITION_SLOTS:
+        raise HardwareError("Position must be 1 to 4")
+    return {**sess(nid, serial), "dtype": action, "dindex": slot - 1}
+
+
+def patrol_set(nid: str, serial: str, enabled: bool) -> dict[str, object]:
+    # Patrol visits the stored points in turn.
+    return {
+        **sess(nid, serial),
+        "dtype": "enable" if enabled else "disable",
+        "dindex": 0,
+    }
+
+
+def parse_patrol(data: object) -> bool:
+    info = data.get("curise_info") if isinstance(data, dict) else None
+    if not isinstance(info, dict):
+        raise HardwareError("Camera did not return positions")
+    return bool(_bit(info.get("enable")))
+
+
 def _io_mode(value: str) -> str:
     if value not in IO_MODES:
         raise HardwareError("Camera did not return an input mode")
