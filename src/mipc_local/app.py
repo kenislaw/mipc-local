@@ -1104,7 +1104,9 @@ class Viewer:
         text = "Alarm on" if enabled else "Alarm off"
         self._run_hardware(lambda: self.session.set_alarm(enabled), text)
 
-    def _run_hardware(self, action, status) -> bool:
+    def _run_hardware(
+        self, action: Callable[[], object], status: str | Callable[[object], str]
+    ) -> bool:
         """Send one change. ``status`` is the text, or makes it from the
         action's result. Return whether the camera took the change."""
         if self.session is None:

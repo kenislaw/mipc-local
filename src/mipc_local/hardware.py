@@ -283,6 +283,8 @@ def replay_open(nid: str, serial: str, token: str) -> dict[str, object]:
 
 
 POSITION_SLOTS = 4
+# The vendor app has 8 points, so the camera may hold points 5 to 8.
+CAMERA_POINTS = 8
 POSITION_ACTIONS = ("move", "store", "delete")
 
 
@@ -307,10 +309,16 @@ def patrol_set(
     nid: str, serial: str, enabled: bool, slot: int = 1
 ) -> dict[str, object]:
     # Patrol visits the stored points in turn. The vendor app sends a
-    # stored point with it, never 0 (#126).
-    sent = position_set(nid, serial, "move", slot)
-    sent["dtype"] = "enable" if enabled else "disable"
-    return sent
+    # stored point with it, never 0 (#126). That point may be 5 to 8.
+    if isinstance(slot, bool) or not isinstance(slot, int):
+        raise HardwareError("Point must be 1 to 8")
+    if slot < 1 or slot > CAMERA_POINTS:
+        raise HardwareError("Point must be 1 to 8")
+    return {
+        **sess(nid, serial),
+        "dtype": "enable" if enabled else "disable",
+        "dindex": slot,
+    }
 
 
 def parse_points(data: object) -> frozenset[int]:

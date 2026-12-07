@@ -92,9 +92,11 @@ class PositionProtocolTests(unittest.TestCase):
             parse_patrol({})
 
     def test_parse_points(self) -> None:
-        # The owner's camera answered this after Store 1 and Store 2.
+        # The first point is the owner's camera's answer after Store 1
+        # and Store 2; the other rows are made-up bad answers.
         read = {"curise_info": {"enable": 0, "points": [
             {"enable": 1, "index": 1, "x": 0, "y": 0},
+            {"enable": 1, "index": False},
             {"enable": 0, "index": 3, "x": 0, "y": 0},
             {"enable": 1, "index": True},
             {"enable": 1},
@@ -143,6 +145,41 @@ class PositionProtocolTests(unittest.TestCase):
         with self.assertRaises(HardwareError):
             session.position("move", 9)
         self.assertEqual(len(client.calls), before)
+
+    def test_patrol_with_points_5_to_8_and_a_refused_read(self) -> None:
+        client = Client(stored={5, 6})
+        session = self.session(client)
+        session.patrol(True)
+        session.patrol(False)
+        self.assertEqual(self.sets(client), [("enable", 5), ("disable", 5)])
+        with self.assertRaises(HardwareError):
+            patrol_set("n1", "s1", True, 9)
+
+        def refuse_reads(name: str, data: dict) -> dict:
+            if name == "ccm_curise_get":
+                return {"data": {"ret": {"code": "err", "reason": "err.not.support", "sub": ""}}}
+            return Client.run_rpc(client, name, data)
+
+        client.run_rpc = refuse_reads
+        session.patrol(False)
+        self.assertEqual(self.sets(client)[-1], ("disable", 1))
+        with self.assertRaises(HardwareError):
+            session.patrol(True)
+
+    def test_a_refused_store_after_clearing_says_so(self) -> None:
+        client = Client(stored={2})
+        real = client.run_rpc
+
+        def refuse_store(name: str, data: dict) -> dict:
+            if name == "ccm_curise_set" and data["dtype"] == "store":
+                client.calls.append((name, dict(data)))
+                return {"data": {"ret": {"code": "err", "reason": "err.busy", "sub": ""}}}
+            return real(name, data)
+
+        client.run_rpc = refuse_store
+        with self.assertRaises(HardwareError) as caught:
+            self.session(client).position("store", 2)
+        self.assertIn("Position 2 was cleared", str(caught.exception))
 
     def test_patrol_starts_from_a_stored_point(self) -> None:
         client = Client(stored={2})

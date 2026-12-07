@@ -381,6 +381,7 @@ class Session:
         stored = self.read_points()
         if action == "move" and slot not in stored:
             raise HardwareError(f"Position {slot} is not stored. Store it first")
+        cleared = False
         if action == "store" and slot in stored:
             # The vendor app never stores over a stored point: clear it.
             self._hardware_rpc(
@@ -388,7 +389,16 @@ class Session:
                 "ccm_curise_set",
                 position_set(nid, serial, "delete", slot),
             )
-        self._hardware_rpc(client, "ccm_curise_set", sent)
+            cleared = True
+        try:
+            self._hardware_rpc(client, "ccm_curise_set", sent)
+        except HardwareError as exc:
+            if cleared:
+                raise HardwareError(
+                    f"Position {slot} was cleared, but the camera did not "
+                    f"store the new view ({exc}). Store it again"
+                ) from exc
+            raise
         if action == "move":
             return stored
         stored = self.read_points()
@@ -398,7 +408,13 @@ class Session:
 
     def patrol(self, enabled: bool) -> None:
         client = self._hardware_client()
-        stored = self.read_points()
+        try:
+            stored = self.read_points()
+        except HardwareError:
+            if enabled:
+                raise
+            # Patrol off must still stop a patrol the read cannot see.
+            stored = frozenset()
         if enabled and len(stored) < 2:
             raise HardwareError("Patrol needs two or more stored positions")
         self._hardware_rpc(
