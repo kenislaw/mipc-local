@@ -686,9 +686,9 @@ class WatchPaceTests(unittest.TestCase):
             def snap(_gen: int) -> None:
                 log.append("snap")
 
-            view._stream_loop = stream  # type: ignore[method-assign]
-            view._hold_stream = hold  # type: ignore[method-assign]
-            view._one_snapshot = snap  # type: ignore[method-assign]
+            setattr(view, "_stream_loop", stream)
+            setattr(view, "_hold_stream", hold)
+            setattr(view, "_one_snapshot", snap)
             view._watch_gen = 1
             view._watch_stop.clear()
             view._stream_free_at = 0
@@ -1770,8 +1770,8 @@ class WindowTests(unittest.TestCase):
             def start_watch() -> None:
                 calls.append("watch")
 
-            view._start_copy = start_copy  # type: ignore[method-assign]
-            view._start_watch = start_watch  # type: ignore[method-assign]
+            setattr(view, "_start_copy", start_copy)
+            setattr(view, "_start_watch", start_watch)
             view._apply_picture()
             self.assertEqual(calls, ["copy"])
             self.assertEqual(
