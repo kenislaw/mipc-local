@@ -27,7 +27,7 @@ from mipc_local.play import (
     drain,
     find_ffmpeg,
     frame_bytes,
-    motion_percent,
+    MotionMeter,
     motion_word,
     next_frame,
     open_player,
@@ -466,6 +466,52 @@ def parse_box_segments(payload: object) -> SegmentList | None:
         sid = sids[index] if have_ids and sids is not None else None
         marks.append(Mark(start, end, motion, cid, sid))
     return SegmentList(tuple(marks), known)
+
+
+def _local_start(name: str) -> float | None:
+    if len(name) != 19 or not name.endswith(".mp4"):
+        return None
+    if name[8] != "-":
+        return None
+    text = name[:8] + name[9:15]
+    if not text.isdigit():
+        return None
+    try:
+        return datetime.strptime(text, "%Y%m%d%H%M%S").timestamp()
+    except ValueError:
+        return None
+
+
+def local_clips(folder: Path) -> tuple[Clip, ...]:
+    """Saved copies. The name is the start. Empty files are skipped."""
+    if not folder.is_dir():
+        return ()
+    found: list[Clip] = []
+    for path in folder.glob("*.mp4"):
+        start = _local_start(path.name)
+        if start is None:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if stat.st_size < 1024:
+            continue
+        end = stat.st_mtime if stat.st_mtime > start else start
+        found.append(Clip(path, start, end))
+    found.sort(key=lambda clip: clip.start)
+    return tuple(found)
+
+
+def local_at(
+    clips: tuple[Clip, ...], moment: float
+) -> tuple[Clip, float] | None:
+    """The copy that contains moment, and how far into that file."""
+    for clip in clips:
+        end = clip.end if clip.end >= clip.start else clip.start
+        if clip.start <= moment <= end:
+            return clip, max(0.0, moment - clip.start)
+    return None
 
 
 def card_clips(segments: SegmentList) -> tuple[Clip, ...]:
@@ -946,7 +992,8 @@ class FootageWindow:
         self.volume = tk.IntVar(value=70)
         self.sound = tk.StringVar(value="Sound 70%")
         self.motion = tk.StringVar(value="Sampled still")
-        self._motion_sample: bytes | None = None
+        self._motion = MotionMeter()
+        self._from_copy = False
         self.stage = tk.Canvas(
             self.window, background="#101010", highlightthickness=0
         )
@@ -1312,15 +1359,18 @@ class FootageWindow:
         self._play_started = time.monotonic()
         self._run.set()
         self.transport.set("Pause")
-        self.status.set("Playing")
+        if self._from_copy:
+            self.status.set("Playing the copy on this PC.")
+        else:
+            self.status.set("Playing")
 
     def _start_at_cursor(self) -> None:
         target = self._seek_target(self._cursor)
         if target is None:
             self.status.set(self._status_line())
             return
-        clip, _offset = target
-        self._play(clip, 0.0)
+        clip, offset = target
+        self._play(clip, offset)
 
     def _seek_target(self, moment: float) -> tuple[Clip, float] | None:
         for clip in self._clips:
@@ -1344,7 +1394,7 @@ class FootageWindow:
         moment = self._origin + (event.x / width) * self._span
         for clip in self._clips:
             if clip.start <= moment <= clip.end:
-                self._play(clip, 0.0)
+                self._play(clip, max(0.0, moment - clip.start))
                 return
 
     def _stop_audio(self) -> None:
@@ -1355,14 +1405,16 @@ class FootageWindow:
             audio.stop()
 
     def _play(self, clip: Clip, offset: float) -> None:
-        del offset
-        if clip.cid is None or clip.sid is None:
-            self.status.set("No video on the SD card")
-            return
+        if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+            offset = 0.0
+        if offset < 0:
+            offset = 0.0
+        moment = clip.start + float(offset)
         ffmpeg = find_ffmpeg()
         if ffmpeg is None:
             self.status.set("ffmpeg is not on PATH")
             return
+        cover = local_at(local_clips(self.folder), moment)
         self._play_gen += 1
         generation = self._play_gen
         with self._lock:
@@ -1371,20 +1423,46 @@ class FootageWindow:
         self._stop_audio()
         if previous is not None:
             stop_player(previous)
-            if self._hold is not None:
-                self._hold()
-        wait = 0.0
-        if self._begin is not None:
-            try:
-                wait = max(0.0, float(self._begin()))
-            except (TypeError, ValueError):
-                self.status.set("Playback stopped")
-                return
-            self._yielded = True
-        if wait > 0:
-            self._wait_play(generation, clip, ffmpeg, wait)
+        if cover is None:
+            self._alive = False
+            self._from_copy = False
+            self._run.clear()
+            self.transport.set("Start")
+            self.status.set(
+                "No copy of that time on this PC. "
+                "The card sends no picture."
+            )
             return
-        self._start_card(generation, clip, ffmpeg)
+        path, seek = cover
+        try:
+            command = file_command(ffmpeg, path, self.folder, seek)
+        except ValueError:
+            self.status.set("Playback stopped")
+            return
+        self._start_file(generation, command, moment)
+
+    def _start_file(
+        self,
+        generation: int,
+        command: list[str],
+        moment: float,
+    ) -> None:
+        if generation != self._play_gen:
+            return
+        self._from_copy = True
+        self._alive = True
+        self._cursor = moment
+        self._play_base = moment
+        self._play_started = time.monotonic()
+        self._run.set()
+        self.transport.set("Pause")
+        self.status.set("Playing the copy on this PC.")
+        self._motion.reset()
+        threading.Thread(
+            target=self._play_loop,
+            args=(generation, None, "", "", command),
+            daemon=True,
+        ).start()
 
     def _wait_play(
         self, generation: int, clip: Clip, ffmpeg: str, seconds: float
@@ -1421,7 +1499,8 @@ class FootageWindow:
         self._run.set()
         self.transport.set("Pause")
         self.status.set("Playing")
-        self._motion_sample = None
+        self._from_copy = False
+        self._motion.reset()
         self.motion.set("Sampled still")
         pipe = f"\\\\.\\pipe\\mipc-replay-{os.getpid()}-{generation}"
         threading.Thread(
@@ -1433,23 +1512,32 @@ class FootageWindow:
     def _play_loop(
         self,
         generation: int,
-        clip: Clip,
+        clip: Clip | None,
         ffmpeg: str,
         pipe: str,
+        command: list[str] | None = None,
     ) -> None:
         player = None
         natural = False
         incomplete = False
+        local = command is not None
         reader: threading.Thread | None = None
-        audio = CardAudio(pipe, lambda: self._level, self._run)
-        audio.start()
+        audio: CardAudio | None = None
+        if not local:
+            audio = CardAudio(pipe, lambda: self._level, self._run)
+            audio.start()
         with self._lock:
             if generation != self._play_gen:
-                audio.stop()
+                if audio is not None:
+                    audio.stop()
                 return
             self._audio = audio
         try:
-            command = self._card_command(clip, ffmpeg, pipe)
+            if command is None:
+                if clip is None:
+                    self._fail_later("Playback stopped")
+                    return
+                command = self._card_command(clip, ffmpeg, pipe)
             if command is None or generation != self._play_gen:
                 return
             self._opened = True
@@ -1557,7 +1645,12 @@ class FootageWindow:
             ):
                 drain(player.stdout)
             if incomplete and generation == self._play_gen:
-                self._fail_later("The card sent no picture")
+                note = (
+                    "Playback stopped"
+                    if local
+                    else "The card sent no picture"
+                )
+                self._fail_later(note)
             elif natural and generation == self._play_gen:
                 self._finish_later(generation)
 
@@ -1640,8 +1733,7 @@ class FootageWindow:
             self.stage.create_image(
                 box[0] // 2, box[1] // 2, image=self._photo
             )
-            percent = motion_percent(self._motion_sample, payload)
-            self._motion_sample = payload
+            percent = self._motion.read(payload, time.monotonic())
             self.motion.set("Sampled " + motion_word(percent))
         except (tk.TclError, ValueError):
             self.status.set("Playback stopped")

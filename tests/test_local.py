@@ -1371,7 +1371,7 @@ class WindowTests(unittest.TestCase):
 
     def test_motion_percent_tracks_a_changed_picture(self):
         from mipc_local.app import watch_status
-        from mipc_local.play import motion_percent, motion_word
+        from mipc_local.play import MotionMeter, motion_percent, motion_word
 
         still = bytes(12)
         self.assertEqual(motion_percent(still, still), 0)
@@ -1388,6 +1388,13 @@ class WindowTests(unittest.TestCase):
         marked = watch_status(14.0, 14.0, None, False, False, 8)
         self.assertIn("sampled motion 8%", marked)
         self.assertNotIn("motion", watch_status(0, 0, None, False))
+        meter = MotionMeter()
+        still = bytes(300)
+        self.assertEqual(meter.read(still, 0.0), 0)
+        moved = bytes([255]) * 300
+        self.assertEqual(meter.read(moved, 0.2), 100)
+        self.assertEqual(meter.read(still, 0.4), 100)
+        self.assertEqual(meter.read(still, 1.5), 0)
 
     def test_card_start_waits_less_than_the_live_hold(self):
         import time
@@ -1542,6 +1549,28 @@ class ReviewTests(unittest.TestCase):
                     file_command("ffmpeg", other, root, 0)
             finally:
                 other.unlink(missing_ok=True)
+
+    def test_local_copy_covers_a_saved_minute(self):
+        from datetime import datetime
+
+        from mipc_local.review import local_at, local_clips
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            start = datetime(2026, 12, 6, 15, 12, 18).timestamp()
+            path = root / "20261206-151218.mp4"
+            path.write_bytes(b"x" * 2048)
+            os.utime(path, (start + 30, start + 30))
+            clips = local_clips(root)
+            self.assertEqual(len(clips), 1)
+            hit = local_at(clips, start + 10)
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[0].path, path)
+            self.assertEqual(hit[1], 10.0)
+            self.assertIsNone(local_at(clips, start + 40))
+            (root / "20261206-160000.mp4").write_bytes(b"")
+            (root / "notes.mp4").write_bytes(b"x" * 2048)
+            self.assertEqual(len(local_clips(root)), 1)
 
     def test_bar_marks_a_saved_file_without_inventing_motion(self):
         import time

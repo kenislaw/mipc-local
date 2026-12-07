@@ -32,6 +32,7 @@ from mipc_local.hardware import (
     level,
     night_mode,
 )
+from mipc_local.play import MotionMeter
 from mipc_local.session import Session
 
 # A failed frame waits this long, then Watch tries again.
@@ -326,7 +327,7 @@ class Viewer:
         self._watch_stop = threading.Event()
         self._camera = threading.Lock()
         self._pace = Pace()
-        self._motion_sample: bytes | None = None
+        self._motion = MotionMeter()
         self._motion_pct = 0
         self._ping_ms: int | None = None
         self._ping_known = False
@@ -1756,10 +1757,7 @@ class Viewer:
     def _show_rgb(self, data: bytes, width: int, height: int) -> None:
         from PIL import Image
 
-        from mipc_local.play import motion_percent
-
-        self._motion_pct = motion_percent(self._motion_sample, data)
-        self._motion_sample = data
+        self._motion_pct = self._motion.read(data, time.monotonic())
         self._present(Image.frombytes("RGB", (width, height), data))
 
     def _watch_error(self, exc: BaseException, gen: int) -> None:

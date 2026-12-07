@@ -184,6 +184,37 @@ def motion_word(percent: int) -> str:
     return f"motion {percent}%"
 
 
+# One frame at 15 fps barely moves. Compare with a frame this old.
+REFERENCE_S = 0.5
+PEAK_S = 1.0
+
+
+class MotionMeter:
+    """Peak change against a frame held for half a second."""
+
+    def __init__(self) -> None:
+        self.reference: bytes | None = None
+        self.ref_at = 0.0
+        self.peak = 0
+        self.peak_at = 0.0
+
+    def reset(self) -> None:
+        self.reference = None
+        self.ref_at = 0.0
+        self.peak = 0
+        self.peak_at = 0.0
+
+    def read(self, frame: bytes, now: float) -> int:
+        percent = motion_percent(self.reference, frame)
+        if self.reference is None or now - self.ref_at >= REFERENCE_S:
+            self.reference = frame
+            self.ref_at = now
+        if percent > self.peak or now - self.peak_at >= PEAK_S:
+            self.peak = percent
+            self.peak_at = now
+        return self.peak
+
+
 def motion_percent(previous: bytes | None, current: bytes) -> int:
     """Share of sampled color that changed, from 0 to 100."""
     if (
