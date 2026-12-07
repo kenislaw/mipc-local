@@ -18,6 +18,10 @@ CUDA_DEVICE = "0"
 START_TIMEOUT_S = 4
 MIN_EDGE = 16
 MAX_EDGE = 4096
+# The RTMP client waits 3000 ms unless this is set. One second still
+# covers a short stall. Zero was not used: it reconnects and splits
+# the copy. The picture size stays the camera's main stream.
+RTMP_BUFFER_MS = "1000"
 
 
 def find_ffmpeg(
@@ -51,6 +55,8 @@ def decode_command(ffmpeg: str, url: str) -> list[str]:
         CUDA_DEVICE,
         "-c:v",
         "h264_cuvid",
+        "-rtmp_buffer",
+        RTMP_BUFFER_MS,
         "-i",
         url,
         "-an",

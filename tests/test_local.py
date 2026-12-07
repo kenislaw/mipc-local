@@ -345,6 +345,9 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(command[-3:], ["-f", "rawvideo", "-"])
         self.assertEqual(frame_bytes(1280, 720), 1280 * 720 * 3)
         self.assertEqual(command[command.index("-loglevel") + 1], "info")
+        buffer = command.index("-rtmp_buffer")
+        self.assertEqual(command[buffer + 1], "1000")
+        self.assertLess(buffer, command.index("-i"))
 
     def test_public_stream_never_reaches_the_command(self):
         from mipc_local.play import decode_command
@@ -460,6 +463,15 @@ class PlayTests(unittest.TestCase):
         pipe = decode_pipe_command("ffmpeg")
         self.assertEqual(pipe[pipe.index("-i") + 1], "pipe:0")
         self.assertNotIn("rtmp://", pipe)
+        self.assertNotIn("-rtmp_buffer", pipe)
+        tee_at = tee.index("-rtmp_buffer")
+        copy_at = command.index("-rtmp_buffer")
+        self.assertEqual(tee[tee_at + 1], "1000")
+        self.assertEqual(command[copy_at + 1], "1000")
+        self.assertLess(tee_at, tee.index("-i"))
+        self.assertLess(copy_at, command.index("-i"))
+        self.assertEqual(tee.count("-rtmp_buffer"), 1)
+        self.assertEqual(command.count("-rtmp_buffer"), 1)
         with self.assertRaises(LanOnlyError) as caught:
             copy_command(
                 "ffmpeg", "rtmp://8.8.8.8/live/secret", "a.mp4", 1800
@@ -1325,47 +1337,77 @@ class WindowTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_footage_button_opens_one_window(self):
+    def test_footage_button_opens_the_player(self):
         import tkinter as tk
 
         from mipc_local.app import Viewer
+
+        class Dummy:
+            def __init__(self) -> None:
+                self.stopped = False
+
+            def poll(self) -> None:
+                return None
+
+            def terminate(self) -> None:
+                self.stopped = True
 
         root = tk.Tk()
         root.withdraw()
         try:
             with tempfile.TemporaryDirectory() as folder:
-                view = Viewer(
-                    root, config_file=Path(folder) / "config.json"
-                )
+                base = Path(folder)
+                view = Viewer(root, config_file=base / "config.json")
+                view.footage_dir.set(str(base))
+                launched: list[list[str]] = []
+                players: list[Dummy] = []
+
+                def spawn(command: list[str]) -> Dummy:
+                    launched.append(command)
+                    player = Dummy()
+                    players.append(player)
+                    return player
+
+                view._player_lookup = lambda: ("mpv", "mpv")
+                view._spawn_external = spawn
                 view._open_footage()
                 root.update()
-                self.assertEqual(view._footage.window.title(), "Footage")
-                self.assertEqual(view._footage.status.get(), "Connect first")
+                self.assertEqual(view.status.get(), "No saved footage")
+                self.assertEqual(launched, [])
+                self.assertTrue(view.watch.get())
+                older = base / "20261206-100000.mp4"
+                newer = base / "20261206-110000.mp4"
+                older.write_bytes(b"x" * 1024)
+                newer.write_bytes(b"y" * 1024)
+                (base / "notes.mp4").write_bytes(b"z" * 2048)
+                (base / "20261206-120000.mp4").write_bytes(b"s")
                 view._open_footage()
                 root.update()
-                titled = [
-                    child
-                    for child in root.winfo_children()
-                    if child.winfo_class() == "Toplevel"
-                    and child.title() == "Footage"
-                ]
-                self.assertEqual(len(titled), 1)
-                view._footage.window.destroy()
-                root.update()
-                view._open_footage()
-                root.update()
-                self.assertTrue(view._footage.window.winfo_exists())
-                self.assertEqual(view._footage.window.title(), "Footage")
+                self.assertEqual(len(launched), 1)
+                self.assertIn("--playlist-start=1", launched[0])
+                self.assertIn("--volume=70", launched[0])
+                self.assertNotIn("rtmp", " ".join(launched[0]).lower())
                 self.assertEqual(
-                    view._footage.motion.get(), "Sampled still"
+                    view.status.get(), "Playing the saved footage."
                 )
+                self.assertTrue(view.watch.get())
+                self.assertIsNone(view._player)
                 titled = [
                     child
                     for child in root.winfo_children()
                     if child.winfo_class() == "Toplevel"
-                    and child.title() == "Footage"
                 ]
-                self.assertEqual(len(titled), 1)
+                self.assertEqual(titled, [])
+                view._open_footage()
+                root.update()
+                self.assertTrue(players[0].stopped)
+                self.assertEqual(len(launched), 2)
+                view._player_lookup = lambda: None
+                view._open_footage()
+                self.assertEqual(
+                    view.status.get(), "No video player is installed"
+                )
+                self.assertEqual(len(launched), 2)
         finally:
             root.destroy()
 
@@ -1831,6 +1873,42 @@ class ReviewTests(unittest.TestCase):
             ("mpv", "mpv"),
         )
         self.assertIsNone(find_player(which=lambda _name: None, extra=()))
+
+    def test_playlist_starts_at_the_newest_copy(self):
+        from mipc_local.archive import saved_copies
+        from mipc_local.review import playlist_command
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            older = root / "20261206-100000.mp4"
+            newer = root / "20261206-110000.mp4"
+            older.write_bytes(b"x" * 1024)
+            newer.write_bytes(b"y" * 2048)
+            (root / "note.txt").write_bytes(b"z" * 2048)
+            (root / "clip.mp4").write_bytes(b"z" * 2048)
+            (root / "20261206-120000.mp4").write_bytes(b"s")
+            self.assertEqual(saved_copies(root), (older, newer))
+            command = playlist_command("mpv", "mpv", root, 70)
+            self.assertIn("--playlist-start=1", command)
+            self.assertIn("--volume=70", command)
+            listing = Path(command[-1].split("=", 1)[1])
+            text = listing.read_text(encoding="utf-8")
+            self.assertIn(str(older.resolve()), text)
+            self.assertLess(
+                text.index(str(older.resolve())),
+                text.index(str(newer.resolve())),
+            )
+            self.assertNotIn("rtmp", text.lower())
+            self.assertNotIn("note", text)
+            played = playlist_command("ffplay", "ffplay", root, 80)
+            self.assertEqual(played[-1], str(newer.resolve()))
+            self.assertNotIn("--playlist", " ".join(played))
+            with self.assertRaises(ValueError):
+                playlist_command("mpv", "mpv", root, True)
+            empty = root / "empty"
+            empty.mkdir()
+            with self.assertRaises(ValueError):
+                playlist_command("mpv", "mpv", empty, 70)
 
     def test_play_opens_the_saved_copy_in_a_player(self):
         import tkinter as tk
