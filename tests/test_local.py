@@ -4,6 +4,9 @@ import io
 import json
 import os
 import tempfile
+import threading
+import time
+import tkinter as tk
 import unittest
 from pathlib import Path
 
@@ -11,6 +14,7 @@ from PIL import Image
 
 from mipc_local.config import load_config, save_config, window_size
 from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.review import CardAudio, Clip, FootageWindow
 from mipc_local.session import (
     REQUEST_TIMEOUT,
     PasswordError,
@@ -2130,11 +2134,6 @@ class ReviewTests(unittest.TestCase):
             root.destroy()
 
     def test_resume_holds_the_mark_until_a_picture(self) -> None:
-        import time
-        import tkinter as tk
-
-        from mipc_local.review import FootageWindow
-
         root = tk.Tk()
         root.withdraw()
         try:
@@ -2170,10 +2169,6 @@ class ReviewTests(unittest.TestCase):
             root.destroy()
 
     def test_a_stall_does_not_keep_the_lead(self) -> None:
-        import tkinter as tk
-
-        from mipc_local.review import FootageWindow
-
         root = tk.Tk()
         root.withdraw()
         try:
@@ -2198,10 +2193,6 @@ class ReviewTests(unittest.TestCase):
             root.destroy()
 
     def test_a_gap_click_does_not_steal_the_clock(self) -> None:
-        import tkinter as tk
-
-        from mipc_local.review import Clip, FootageWindow
-
         root = tk.Tk()
         root.withdraw()
         try:
@@ -2220,11 +2211,9 @@ class ReviewTests(unittest.TestCase):
                 window._play_base = 5.0
                 window._frame_at = 0.0
                 window._play_gen = 1
-
-                class Click:
-                    x: int = 320
-
-                window._on_bar(Click())
+                click = tk.Event()
+                click.x = 320
+                window._on_bar(click)
                 self.assertEqual(window._cursor, 5.0)
                 self.assertEqual(
                     window.status.get(), "No recording in that gap."
@@ -2236,7 +2225,7 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(window._play_base, 5.0)
                 self.assertGreater(window._frame_at, 0.0)
                 window._alive = False
-                window._on_bar(Click())
+                window._on_bar(click)
                 self.assertAlmostEqual(window._cursor, 15.0)
                 window.close()
                 root.update()
@@ -2244,10 +2233,6 @@ class ReviewTests(unittest.TestCase):
             root.destroy()
 
     def test_stopping_old_sound_does_not_set_run(self) -> None:
-        import threading
-
-        from mipc_local.review import CardAudio
-
         flag = threading.Event()
         pipe = rf"\\.\pipe\mipc-test-{os.getpid()}-hold"
         audio = CardAudio(pipe, lambda: 0, flag)

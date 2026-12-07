@@ -26,10 +26,10 @@ from urllib.parse import urlparse
 from mipc_local.archive import FOOTAGE, saved_copies
 from mipc_local.guard import assert_lan_host
 from mipc_local.play import (
+    MotionMeter,
     drain,
     find_ffmpeg,
     frame_bytes,
-    MotionMeter,
     motion_word,
     next_frame,
     open_player,
