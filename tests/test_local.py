@@ -1,5 +1,6 @@
 """Checks that do not need a camera."""
 
+import contextlib
 import io
 import json
 import os
@@ -11,17 +12,25 @@ import time
 import tkinter as tk
 import unittest
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, cast
 
 from PIL import Image
 
 import mipc_local.play as play
+import mipc_local.review as review
 from mipc_local.app import Viewer
 from mipc_local.config import load_config, save_config, window_size
 from mipc_local.guard import LanOnlyError, assert_lan_host
 from mipc_local.play import find_ffmpeg
-from mipc_local.review import CardAudio, Clip, FootageWindow
+from mipc_local.review import (
+    CardAudio,
+    Clip,
+    FootageWindow,
+    local_at,
+    local_clips,
+)
 from mipc_local.session import (
     REQUEST_TIMEOUT,
     PasswordError,
@@ -1967,6 +1976,57 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(len(gaps), 1)
             self.assertGreater(gaps[0][1] - gaps[0][0], 60)
 
+    def test_overlap_keeps_the_later_file(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            start = datetime(2026, 12, 6, 10, 0, 0).timestamp()
+            first = root / "20261206-100000.mp4"
+            second = root / "20261206-100100.mp4"
+            first.write_bytes(b"x" * 2048)
+            second.write_bytes(b"y" * 2048)
+            os.utime(first, (start + 180, start + 180))
+            os.utime(second, (start + 90, start + 90))
+            clips = local_clips(root)
+            self.assertEqual(clips[0].end, start + 60)
+            self.assertEqual(clips[1].path, second)
+            early = local_at(clips, start + 10)
+            self.assertIsNotNone(early)
+            assert early is not None
+            self.assertEqual(early[0].path, first)
+            self.assertEqual(early[1], 10.0)
+            hit = local_at(clips, start + 60)
+            self.assertIsNotNone(hit)
+            assert hit is not None
+            self.assertEqual(hit[0].path, second)
+            self.assertEqual(hit[1], 0.0)
+            later = local_at(clips, start + 70)
+            self.assertIsNotNone(later)
+            assert later is not None
+            self.assertEqual(later[0].path, second)
+            self.assertEqual(later[1], 10.0)
+
+    def test_seek_prefers_the_later_clip(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                base = Path(folder)
+                window._clips = (
+                    Clip(base / "a.mp4", 0.0, 60.0),
+                    Clip(base / "b.mp4", 60.0, 90.0),
+                )
+                chosen = window._seek_target(60.0)
+                self.assertIsNotNone(chosen)
+                assert chosen is not None
+                self.assertEqual(chosen[0].path, base / "b.mp4")
+                self.assertEqual(chosen[1], 0.0)
+                window.close()
+        finally:
+            root.destroy()
+
     def test_bar_marks_a_saved_file_without_inventing_motion(self):
         import tkinter as tk
         from datetime import datetime
@@ -2503,6 +2563,144 @@ class ReviewTests(unittest.TestCase):
         audio.start()
         audio.stop()
         self.assertFalse(flag.is_set())
+
+    def test_old_failure_leaves_the_newer_play(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                window._play_gen = 2
+                window._alive = True
+                window._run.set()
+                window.transport.set("Pause")
+                window._play_failed("Playback stopped", 1)
+                self.assertTrue(window._alive)
+                self.assertTrue(window._run.is_set())
+                self.assertEqual(window.transport.get(), "Pause")
+                window._play_failed("Playback stopped", 2)
+                self.assertFalse(window._alive)
+                self.assertFalse(window._run.is_set())
+                self.assertEqual(window.transport.get(), "Start")
+                self.assertEqual(
+                    window.status.get(), "Playback stopped"
+                )
+                window.close()
+        finally:
+            root.destroy()
+
+    def test_local_play_does_not_hold_the_stream(self) -> None:
+        def refuse(
+            _command: list[str],
+            _stdin: BinaryIO | int | None = None,
+        ) -> subprocess.Popen[bytes]:
+            raise OSError("closed")
+
+        root = tk.Tk()
+        root.withdraw()
+        previous = review.open_player
+        install(review, "open_player", refuse)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                window._play_gen = 1
+                window._play_loop(
+                    1, None, "ffmpeg", "", ["ffmpeg"]
+                )
+                self.assertFalse(window._opened)
+                root.update()
+                self.assertFalse(window._opened)
+                window.close()
+        finally:
+            install(review, "open_player", previous)
+            root.destroy()
+
+    def test_local_player_close_does_not_hold(self) -> None:
+        held: list[str] = []
+        stopped: list[object] = []
+
+        def hold() -> None:
+            held.append("hold")
+
+        def ignore(player: object) -> None:
+            stopped.append(player)
+
+        root = tk.Tk()
+        root.withdraw()
+        previous = review.stop_player
+        install(review, "stop_player", ignore)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                base = Path(folder)
+                local = FootageWindow(
+                    root, session=None, folder=base, hold=hold
+                )
+                marker = object()
+                install(local, "_player", marker)
+                local._opened = False
+                local.close()
+                self.assertEqual(stopped, [marker])
+                self.assertEqual(held, [])
+                card = FootageWindow(
+                    root, session=None, folder=base, hold=hold
+                )
+                install(card, "_player", marker)
+                card._opened = True
+                card.close()
+                self.assertEqual(held, ["hold"])
+        finally:
+            install(review, "stop_player", previous)
+            root.destroy()
+
+    def test_draw_error_does_not_say_stopped(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=None, folder=Path(folder)
+                )
+                window._alive = True
+                window._run.set()
+                window.status.set("Playing")
+                window._draw_frame(b"not-a-frame", 2, 2)
+                self.assertEqual(window.status.get(), "Playing")
+                self.assertTrue(window._alive)
+                self.assertTrue(window._run.is_set())
+                window.close()
+        finally:
+            root.destroy()
+
+    def test_main_close_stops_the_footage_window(self) -> None:
+        root = tk.Tk()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+                calls: list[str] = []
+
+                class Window:
+                    def winfo_exists(self) -> bool:
+                        return True
+
+                class Footage:
+                    def __init__(self) -> None:
+                        self.window = Window()
+
+                    def close(self) -> None:
+                        calls.append("close")
+
+                install(view, "_footage", Footage())
+                view._close()
+                self.assertEqual(calls, ["close"])
+        finally:
+            with contextlib.suppress(tk.TclError):
+                root.destroy()
 
     def test_phone_page_night_and_password_match_the_window(self) -> None:
         page = app_page(

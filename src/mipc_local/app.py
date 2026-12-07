@@ -1,5 +1,6 @@
 """Local window for one MIPC camera. No vendor account and no cloud address."""
 
+import contextlib
 import hmac
 import io
 import re
@@ -1516,6 +1517,15 @@ class Viewer:
             threading.Thread(
                 target=browser.shutdown, name="mipc-web-stop", daemon=True
             ).start()
+        footage = getattr(self, "_footage", None)
+        if footage is not None:
+            try:
+                exists = bool(footage.window.winfo_exists())
+            except tk.TclError:
+                exists = False
+            if exists:
+                with contextlib.suppress(tk.TclError):
+                    footage.close()
         self._stop_watch()
         self._stop_copy()
         self._cancel_window_timer()
