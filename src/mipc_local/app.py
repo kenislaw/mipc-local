@@ -362,10 +362,16 @@ class Viewer:
         root.title("MIPC local")
         root.minsize(880, 640)
         stored = {"host": "", "username": ""}
+        start_note = "Enter the camera LAN address"
         try:
             stored = load_config(self.config_file)
-        except (OSError, ValueError):
-            stored = {"host": "", "username": ""}
+        except ValueError:
+            start_note = (
+                "Settings could not be read. The old file is kept as "
+                "config.json.broken"
+            )
+        except OSError:
+            pass
         self.host = tk.StringVar(value=stored["host"])
         self.username = tk.StringVar(value=stored["username"])
         self.password = tk.StringVar()
@@ -420,7 +426,7 @@ class Viewer:
         self._record_button = None
         self._window_job = None
         self._restored = window_size(stored)
-        self.status = tk.StringVar(value="Enter the camera LAN address")
+        self.status = tk.StringVar(value=start_note)
         self._build()
 
     def _build(self) -> None:

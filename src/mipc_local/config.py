@@ -42,6 +42,11 @@ def config_path() -> Path:
     return root / "mipc-local" / "config.json"
 
 
+def broken_path(path: Path) -> Path:
+    """Where an unreadable config.json is kept when it is replaced."""
+    return path.with_name(path.name + ".broken")
+
+
 def _read(path: Path) -> dict:
     if not path.exists():
         return {}
@@ -167,7 +172,9 @@ def save_config(
     try:
         previous = _read(file)
     except ValueError:
-        # A broken or unsafe file is replaced, not kept forever.
+        # A broken or unsafe file would block every save. Keep it beside
+        # the new one so the owner can copy settings back by hand.
+        os.replace(file, broken_path(file))
         previous = {}
     payload: dict[str, object] = {"host": host, "username": username}
     if width is None and height is None:
