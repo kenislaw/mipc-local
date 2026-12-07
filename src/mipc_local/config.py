@@ -42,6 +42,11 @@ def config_path() -> Path:
     return root / "mipc-local" / "config.json"
 
 
+def broken_path(path: Path) -> Path:
+    """Where an unreadable config.json is kept when it is replaced."""
+    return path.with_name(path.name + ".broken")
+
+
 def _read(path: Path) -> dict:
     if not path.exists():
         return {}
@@ -164,7 +169,13 @@ def save_config(
     lan: bool | None = None,
 ) -> None:
     file = Path(path)
-    previous = _read(file)
+    try:
+        previous = _read(file)
+    except ValueError:
+        # A broken or unsafe file would block every save. Keep it beside
+        # the new one so the owner can copy settings back by hand.
+        os.replace(file, broken_path(file))
+        previous = {}
     payload: dict[str, object] = {"host": host, "username": username}
     if width is None and height is None:
         size = window_size(previous)
@@ -208,6 +219,21 @@ def save_config(
     if chosen is not None:
         payload["picture_size"] = chosen
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(
-        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-    )
+    _write_whole(file, json.dumps(payload, indent=2) + "\n")
+
+
+def _write_whole(file: Path, text: str) -> None:
+    """Write beside the file, then replace it in one step.
+
+    A crash or a full disk leaves the old file or the new one, never half.
+    """
+    temp = file.with_name(file.name + ".tmp")
+    try:
+        with temp.open("w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, file)
+    except OSError:
+        temp.unlink(missing_ok=True)
+        raise

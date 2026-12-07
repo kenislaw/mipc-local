@@ -952,6 +952,66 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config(path)
 
+    def test_a_broken_file_is_replaced_in_one_step(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text('{"host": "10.0.0.', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+            save_config(path, "192.168.1.20", "admin")
+            self.assertEqual(load_config(path)["host"], "192.168.1.20")
+            path.write_text(
+                '{"host":"10.0.0.1","password":"no"}\n', encoding="utf-8"
+            )
+            save_config(path, "192.168.1.20", "admin")
+            self.assertNotIn("password", path.read_text(encoding="utf-8"))
+            kept = Path(folder) / "config.json.broken"
+            self.assertIn('"password"', kept.read_text(encoding="utf-8"))
+            self.assertEqual(
+                sorted(p.name for p in Path(folder).iterdir()),
+                ["config.json", "config.json.broken"],
+            )
+
+    def test_a_failed_save_leaves_the_old_file_whole(self) -> None:
+        import mipc_local.config as config
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            save_config(path, "192.168.1.20", "admin")
+            before = path.read_bytes()
+
+            def refuse(_src: object, _dst: object) -> None:
+                raise PermissionError("in use")
+
+            real = config.os.replace
+            config.os.replace = refuse  # type: ignore[assignment]
+            try:
+                with self.assertRaises(OSError):
+                    save_config(path, "10.0.0.5", "other")
+            finally:
+                config.os.replace = real  # type: ignore[assignment]
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(
+                [p.name for p in Path(folder).iterdir()], ["config.json"]
+            )
+
+    def test_the_window_keeps_a_broken_file_and_says_so(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            text = '{"host": "192.168.1.20", "footage_dir": "D:/x",}\n'
+            path.write_text(text, encoding="utf-8")
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                view = Viewer(root, config_file=path)
+                self.assertIn("config.json.broken", view.status.get())
+                view._remember()
+            finally:
+                root.destroy()
+            broken = Path(folder) / "config.json.broken"
+            self.assertEqual(broken.read_text(encoding="utf-8"), text)
+            self.assertEqual(load_config(path)["host"], "")
+
     def test_window_size_is_kept_and_password_still_blocks(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"
