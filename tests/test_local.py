@@ -14,6 +14,7 @@ from PIL import Image
 
 from mipc_local.config import load_config, save_config, window_size
 from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.play import find_ffmpeg
 from mipc_local.review import CardAudio, Clip, FootageWindow
 from mipc_local.session import (
     REQUEST_TIMEOUT,
@@ -436,9 +437,7 @@ class PlayTests(unittest.TestCase):
             "ffmpeg",
         )
 
-    def test_ffmpeg_candidate_when_path_misses(self):
-        from mipc_local.play import find_ffmpeg
-
+    def test_ffmpeg_candidate_when_path_misses(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder) / "ffmpeg.exe"
             binary.write_bytes(b"")
