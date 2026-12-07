@@ -102,12 +102,12 @@ class Gate:
         return hmac.compare_digest(saved, csrf)
 
 
-def _cookie_token(header: str | None) -> str:
+def _cookie_token(header: str | None, name: str = "mipc") -> str:
     if not header:
         return ""
     for part in header.split(";"):
-        name, sep, value = part.strip().partition("=")
-        if sep and name == "mipc":
+        key, sep, value = part.strip().partition("=")
+        if sep and key == name:
             return value
     return ""
 
@@ -130,11 +130,12 @@ def _page(title: str, body: str) -> bytes:
     return text.encode("utf-8")
 
 
-def login_page(note: str) -> bytes:
+def login_page(note: str, token: str) -> bytes:
     body = (
         f"<p>{html.escape(note)}</p>"
         "<form method=\"post\" action=\"/login\">"
-        "<p><label>IP address <input name=\"host\"></label></p>"
+        + _hidden("login", token)
+        + "<p><label>IP address <input name=\"host\"></label></p>"
         "<p><label>Username <input name=\"username\"></label></p>"
         "<p><label>Password <input name=\"password\" "
         "type=\"password\"></label></p>"
@@ -380,10 +381,14 @@ class BrowserHandler(BaseHTTPRequestHandler):
             self._send(404, b"Not found", "text/plain")
             return
         if csrf is None:
+            token, cookie = self._login_cookie()
             self._send(
                 200,
-                login_page("Sign in with the camera password."),
+                login_page(
+                    "Sign in with the camera password.", token
+                ),
                 "text/html; charset=utf-8",
+                cookie,
             )
             return
         self._send(
@@ -423,12 +428,40 @@ class BrowserHandler(BaseHTTPRequestHandler):
             "text/html; charset=utf-8",
         )
 
+    def _login_cookie(self) -> tuple[str, str]:
+        token = secrets.token_urlsafe(32)
+        cookie = (
+            f"mipc_login={token}; HttpOnly; SameSite=Strict; Path=/"
+        )
+        return token, cookie
+
+    def _login_matches(self, form: dict[str, str]) -> bool:
+        saved = _cookie_token(
+            self.headers.get("Cookie"), "mipc_login"
+        )
+        given = form.get("login", "")
+        if not saved or not given:
+            return False
+        return hmac.compare_digest(saved, given)
+
     def _login(self, form: dict[str, str], now: float) -> None:
+        token, cookie = self._login_cookie()
         if self.gate.too_many(now):
             self._send(
                 429,
-                login_page("Wait a moment, then try again."),
+                login_page("Wait a moment, then try again.", token),
                 "text/html; charset=utf-8",
+                cookie,
+            )
+            return
+        if not self._login_matches(form):
+            self._send(
+                403,
+                login_page(
+                    "Sign in with the camera password.", token
+                ),
+                "text/html; charset=utf-8",
+                cookie,
             )
             return
         password = form.get("password", "")
@@ -443,10 +476,12 @@ class BrowserHandler(BaseHTTPRequestHandler):
             ok = False
         if not ok:
             self.gate.reject(now)
+            token, cookie = self._login_cookie()
             self._send(
                 401,
-                login_page("The camera refused the request"),
+                login_page("The camera refused the request", token),
                 "text/html; charset=utf-8",
+                cookie,
             )
             return
         self.gate.clear_fails()
