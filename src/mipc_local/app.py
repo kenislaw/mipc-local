@@ -349,6 +349,7 @@ def watch_status(
     last_motion: str = "",
     zoom: float = 1.0,
     editing: bool = False,
+    zones: int = 0,
 ) -> str:
     if live <= 0 and average <= 0:
         text = "Watching"
@@ -370,6 +371,9 @@ def watch_status(
         text += f", zoom {zoom:g}x"
     if editing:
         text += ". " + ZONE_HINT
+    elif zones:
+        # Zones are hidden unless edited: say that some are in use.
+        text += f", {zones} zones ignored"
     return text
 
 
@@ -502,7 +506,7 @@ class Viewer:
         self.edit_zones = tk.BooleanVar(value=False)
         # True marks zones, False clears them, None: no drag under way.
         self._zone_paint: bool | None = None
-        self._zone_last = (0, 0)
+        self._zone_last: tuple[int, int] | None = None
         self._last_motion = ""
         self._title = "MIPC local"
         self._fullscreen = False
@@ -1846,7 +1850,12 @@ class Viewer:
             return None
         zone = self._zone_under(event.x, event.y)
         if zone is None:
+            # Off the picture: a drag that comes back starts a new line,
+            # not one across zones the pointer never crossed.
+            self._zone_last = None
             return "break"
+        if self._zone_last is None:
+            self._zone_last = zone
         # A quick drag skips zones between two events: fill the line.
         (c0, r0), (c1, r1) = self._zone_last, zone
         steps = max(abs(c1 - c0), abs(r1 - r0), 1)
@@ -1892,6 +1901,8 @@ class Viewer:
         self._zone_paint = None
         if self.edit_zones.get():
             self.status.set(ZONE_HINT)
+        elif self.status.get() == ZONE_HINT:
+            self.status.set("")
         self._draw_zones()
 
     def _save_zones(self) -> None:
@@ -2119,8 +2130,11 @@ class Viewer:
 
     def _toggle_view(self, _event: object = None) -> str:
         if self.edit_zones.get():
-            # A quick double drag while marking zones is not a view change.
-            return "break"
+            # Tk sends a quick second press here only: it is a zone press,
+            # not a view change.
+            if _event is None:
+                return "break"
+            return self._zone_press(_event) or "break"
         self.picture_only.set(not self.picture_only.get())
         self._apply_view()
         return "break"
@@ -2513,6 +2527,7 @@ class Viewer:
                 self._last_motion,
                 self._zoom,
                 editing=bool(self.edit_zones.get()),
+                zones=len(self._motion.ignore),
             )
         )
         with self._frame_lock:
@@ -2562,6 +2577,7 @@ class Viewer:
                 last_motion=self._last_motion,
                 zoom=self._zoom,
                 editing=bool(self.edit_zones.get()),
+                zones=len(self._motion.ignore),
             )
         )
 

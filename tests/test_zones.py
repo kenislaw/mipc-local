@@ -177,15 +177,37 @@ class ViewerZoneTests(unittest.TestCase):
     def test_zoomed_view_marks_the_zone_under_the_cursor(self) -> None:
         self.viewer.edit_zones.set(True)
         self.viewer._zoom = 2.0
-        self.viewer._focus = (0.0, 0.0)
+        self.viewer._focus = (1.0, 1.0)
         self.viewer._draw()
         left, top, shown_w, shown_h, crop = self.viewer._placed
-        self.assertEqual(crop, (0, 0, 640, 360))
-        # The middle of the zoomed view is picture pixel 320, 180.
+        self.assertEqual(crop, (640, 360, 1280, 720))
+        # The middle of the zoomed view is picture pixel 960, 540.
         press = mock.Mock(x=left + shown_w // 2, y=top + shown_h // 2)
         self.viewer._zone_press(press)
         self.viewer._zone_release(press)
-        self.assertIn((8, 4), self.viewer._motion.ignore)
+        self.assertIn((24, 13), self.viewer._motion.ignore)
+
+    def test_a_drag_back_into_the_picture_starts_a_new_line(self) -> None:
+        self.viewer.edit_zones.set(True)
+        left, top, _w, _h, _crop = self.viewer._placed
+        self.viewer._zone_press(self.point(0, 0))
+        self.viewer._zone_drag(mock.Mock(x=left - 5, y=top - 5))
+        self.viewer._zone_drag(self.point(10, 10))
+        self.viewer._zone_release(None)
+        self.assertEqual(
+            self.viewer._motion.ignore, frozenset({(0, 0), (10, 10), (30, 16)})
+        )
+
+    def test_quick_second_press_is_a_zone_press(self) -> None:
+        self.viewer.edit_zones.set(True)
+        self.viewer._zone_press(self.point(4, 4))
+        self.viewer._zone_release(None)
+        self.assertIn((4, 4), self.viewer._motion.ignore)
+        # Tk sends the second press of a double-click to the double binding.
+        self.viewer._toggle_view(self.point(4, 4))
+        self.viewer._zone_release(None)
+        self.assertNotIn((4, 4), self.viewer._motion.ignore)
+        self.assertFalse(self.viewer.picture_only.get())
 
     def test_press_beside_the_picture_marks_nothing(self) -> None:
         self.viewer.edit_zones.set(True)
@@ -208,9 +230,13 @@ class ViewerZoneTests(unittest.TestCase):
         self.assertEqual(self.viewer.status.get(), ZONE_HINT)
         self.assertIn(ZONE_HINT, watch_status(14.0, 14.0, None, False, editing=True))
         self.assertNotIn(ZONE_HINT, watch_status(14.0, 14.0, None, False))
+        self.assertIn(
+            "3 zones ignored", watch_status(14.0, 14.0, None, False, zones=3)
+        )
         self.viewer.edit_zones.set(False)
         self.viewer._apply_zone_edit()
         self.assertEqual(self.viewer.stage.find_withtag("zones"), ())
+        self.assertEqual(self.viewer.status.get(), "")
 
 
 if __name__ == "__main__":
