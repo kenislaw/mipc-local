@@ -2105,8 +2105,11 @@ class Viewer:
                         return
                     try:
                         prune(folder)
-                    except OSError:
-                        return
+                    except OSError as exc:
+                        # The copy goes on; the next pass tries again.
+                        self.root.after(
+                            0, lambda e=exc, g=gen: self._copy_fail(g, e)
+                        )
             finally:
                 if self._copy_player is player:
                     self._copy_player = None

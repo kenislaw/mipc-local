@@ -620,14 +620,17 @@ class PlayTests(unittest.TestCase):
         self.assertNotIn("secret", str(caught.exception))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            old = root / "old.mp4"
-            new = root / "new.mp4"
+            old = root / "20000101-000000.mp4"
+            new = root / "20330101-000000.mp4"
+            mine = root / "holiday.mp4"
             old.write_bytes(b"old")
             new.write_bytes(b"new")
+            mine.write_bytes(b"owner's own video")
             old_time = 1_000_000.0
             new_time = 2_000_000_000.0
             os.utime(old, (old_time, old_time))
             os.utime(new, (new_time, new_time))
+            os.utime(mine, (old_time, old_time))
             removed = prune(root, now=new_time, keep_days=30, reserve=0)
             self.assertEqual(removed, 1)
             self.assertFalse(old.exists())
@@ -641,6 +644,7 @@ class PlayTests(unittest.TestCase):
             )
             self.assertEqual(gone, 1)
             self.assertFalse(new.exists())
+            self.assertTrue(mine.exists())
 
 
 class WatchPaceTests(unittest.TestCase):
