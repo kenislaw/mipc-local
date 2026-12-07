@@ -23,7 +23,7 @@ from pathlib import Path
 from tkinter import ttk
 from urllib.parse import urlparse
 
-from mipc_local.archive import FOOTAGE
+from mipc_local.archive import FOOTAGE, saved_copies
 from mipc_local.guard import assert_lan_host
 from mipc_local.play import (
     drain,
@@ -37,6 +37,7 @@ from mipc_local.play import (
     watch_stderr,
 )
 
+PLAY_VOLUME = 70
 EVENT_BIT = 8
 FILE_COLOR = "#3d7ea6"
 MOTION_COLOR = "#e07a1f"
@@ -682,6 +683,48 @@ def player_command(
         return [exe, "--play-and-exit", f"--start-time={start}", str(chosen)]
     if kind == "ffplay":
         return [exe, "-ss", start, "-autoexit", str(chosen)]
+    raise ValueError("No video player is installed")
+
+
+def _write_playlist(folder: Path, files: tuple[Path, ...]) -> Path:
+    dest = folder / ".finalize" / "playlist.m3u"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    text = "\n".join(str(path) for path in files) + "\n"
+    dest.write_text(text, encoding="utf-8")
+    return dest
+
+
+def playlist_command(
+    kind: str,
+    exe: str,
+    folder: Path,
+    volume: int,
+) -> list[str]:
+    """Open every saved copy. Playback starts at the newest file."""
+    if isinstance(volume, bool) or not isinstance(volume, int):
+        raise ValueError("Bad footage volume")
+    if volume < 0:
+        volume = 0
+    if volume > 100:
+        volume = 100
+    copies = saved_copies(folder)
+    if not copies:
+        raise ValueError("No saved footage")
+    chosen = tuple(_footage_file(path, folder) for path in copies)
+    if kind == "mpv":
+        listing = _write_playlist(folder, chosen)
+        start = str(len(chosen) - 1)
+        return [
+            exe,
+            "--no-terminal",
+            f"--volume={volume}",
+            f"--playlist-start={start}",
+            f"--playlist={listing}",
+        ]
+    if kind == "vlc":
+        return [exe, "--play-and-exit", str(chosen[-1])]
+    if kind == "ffplay":
+        return [exe, "-autoexit", str(chosen[-1])]
     raise ValueError("No video player is installed")
 
 

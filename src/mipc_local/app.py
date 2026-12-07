@@ -3,6 +3,7 @@
 import hmac
 import io
 import re
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -334,6 +335,7 @@ class Viewer:
         self._ping_known = False
         self._ping_gen = 0
         self._player = None
+        self._external: subprocess.Popen[bytes] | None = None
         self._latest = None
         self._paint_due = False
         self._frame_lock = threading.Lock()
@@ -499,25 +501,61 @@ class Viewer:
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
     def _open_footage(self) -> None:
-        from mipc_local.review import FootageWindow
+        from mipc_local.archive import saved_copies
+        from mipc_local.review import PLAY_VOLUME, playlist_command
 
-        current = getattr(self, "_footage", None)
-        if current is not None:
-            try:
-                alive = bool(current.window.winfo_exists())
-            except tk.TclError:
-                alive = False
-            if alive:
-                current.window.lift()
-                return
-        self._footage = FootageWindow(
-            self.root,
-            _SpanSource(self),
-            folder=self._footage_path(),
-            begin=self._begin_card,
-            hold=self._hold_card,
-            end=self._end_card,
-            notice=self._open_notice,
+        folder = self._footage_path()
+        if not saved_copies(folder):
+            self.status.set("No saved footage")
+            return
+        found = self._player_lookup()
+        if found is None:
+            self.status.set("No video player is installed")
+            return
+        kind, exe = found
+        try:
+            command = playlist_command(kind, exe, folder, PLAY_VOLUME)
+        except ValueError as exc:
+            if str(exc) == "No saved footage":
+                self.status.set("No saved footage")
+            else:
+                self.status.set("Playback stopped")
+            return
+        except OSError:
+            self.status.set("Playback stopped")
+            return
+        self._stop_external()
+        try:
+            self._external = self._spawn_external(command)
+        except OSError:
+            self._external = None
+            self.status.set("Playback stopped")
+            return
+        self.status.set("Playing the saved footage.")
+
+    def _player_lookup(self) -> tuple[str, str] | None:
+        from mipc_local.review import find_player
+
+        return find_player()
+
+    def _stop_external(self) -> None:
+        player = self._external
+        self._external = None
+        if player is None:
+            return
+        try:
+            if player.poll() is None:
+                player.terminate()
+        except OSError:
+            return
+
+    def _spawn_external(self, command: list[str]) -> subprocess.Popen[bytes]:
+        # A GUI player must keep its window. Do not hide it.
+        return subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
 
     def _field(

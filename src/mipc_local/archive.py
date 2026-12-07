@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 from mipc_local.config import SEGMENT_MINUTES
 from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.play import RTMP_BUFFER_MS
 
 FOOTAGE = Path("D:/mipc-footage")
 KEEP_DAYS = 30
@@ -61,6 +62,8 @@ def copy_command(
         "1000000",
         "-probesize",
         "32768",
+        "-rtmp_buffer",
+        RTMP_BUFFER_MS,
         "-i",
         url,
         "-map",
@@ -111,6 +114,8 @@ def tee_command(
         "1000000",
         "-probesize",
         "32768",
+        "-rtmp_buffer",
+        RTMP_BUFFER_MS,
         "-i",
         url,
         "-map",
@@ -200,6 +205,25 @@ def finalize_command(ffmpeg: str, source: Path, dest: Path) -> list[str]:
         FASTSTART_FLAGS,
         str(dest),
     ]
+
+
+def saved_copies(folder: Path) -> tuple[Path, ...]:
+    """Dated mp4 copies of at least 1024 bytes, oldest name first."""
+    if not folder.is_dir():
+        return ()
+    found: list[Path] = []
+    for path in folder.glob("*.mp4"):
+        if _SEGMENT_NAME.match(path.name) is None:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size < 1024:
+            continue
+        found.append(path)
+    found.sort(key=lambda path: path.name)
+    return tuple(found)
 
 
 def newest_segment(folder: Path) -> Path | None:
