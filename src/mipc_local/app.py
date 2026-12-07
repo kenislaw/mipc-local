@@ -1232,6 +1232,7 @@ class Viewer:
             self._connecting = False
 
     def _finish_connect(self, notice: object) -> None:
+        previous = self.session
         self._ping_gen += 1
         self._ping_ms = None
         self._ping_known = False
@@ -1264,13 +1265,13 @@ class Viewer:
             time.sleep(0.02)
         error = holder.get("error")
         if isinstance(error, BaseException):
-            self.session = None
-            self.status.set(_status_text(error))
+            self._restore_session(previous, _status_text(error))
             return
         session = holder.get("session")
         if session is None:
-            self.session = None
-            self.status.set("The camera refused the request")
+            self._restore_session(
+                previous, "The camera refused the request"
+            )
             return
         notice.set_text("Reading the camera")
         try:
@@ -1298,6 +1299,20 @@ class Viewer:
             self._sync_copy()
         if hasattr(session, "stream_url"):
             self._start_ping()
+
+    def _restore_session(self, previous: object, text: str) -> None:
+        self.session = previous
+        self.status.set(text)
+        if previous is None:
+            return
+        if (
+            self.watch.get()
+            and hasattr(previous, "stream_url")
+            and not self._card
+        ):
+            self._start_watch()
+            return
+        self._sync_copy()
 
     def _enter_connect(self, _event: object) -> str:
         self.connect()
@@ -2232,21 +2247,31 @@ class Viewer:
 
     def web_login(self, host: str, username: str, password: str) -> bool:
         def run() -> bool:
-            self.host.set(host.strip())
-            self.username.set(username.strip())
+            old_host = self.host.get()
+            old_user = self.username.get()
+            old_password = self.password.get()
+            host_text = host.strip()
+            user_text = username.strip()
             signed = self._signed_password
             if (
                 self.session is not None
                 and signed
+                and host_text == old_host.strip()
+                and user_text == old_user.strip()
                 and hmac.compare_digest(password, signed)
             ):
                 return True
+            previous = self.session
+            self.host.set(host_text)
+            self.username.set(user_text)
             self.password.set(password)
             self.connect()
-            signed = self._signed_password
-            if self.session is None or not signed:
-                return False
-            return hmac.compare_digest(password, signed)
+            if self.session is not None and self.session is not previous:
+                return True
+            self.host.set(old_host)
+            self.username.set(old_user)
+            self.password.set(old_password)
+            return False
 
         return bool(self.web_invoke(run))
 

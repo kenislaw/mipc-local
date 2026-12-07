@@ -45,6 +45,13 @@ def install(obj: object, name: str, value: object) -> None:
     setattr(obj, name, value)
 
 
+def login_value(body: bytes) -> str:
+    marker = b'name="login" value="'
+    start = body.index(marker) + len(marker)
+    end = body.index(b'"', start)
+    return body[start:end].decode("ascii")
+
+
 def tiny_jpeg():
     buf = io.BytesIO()
     Image.new("RGB", (2, 2), "red").save(buf, "JPEG")
@@ -1487,6 +1494,107 @@ class WindowTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_failed_reconnect_keeps_the_session(self) -> None:
+        class Fake:
+            def __init__(
+                self, host: str, username: str, password: str
+            ) -> None:
+                self.host = host
+
+            def connect(self) -> None:
+                raise RuntimeError("offline")
+
+        class Old:
+            def stream_url(self) -> str:
+                return "rtmp://192.168.1.9/live"
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=Path(folder) / "config.json",
+                )
+                old = Old()
+                view.session = old
+                view.host.set("10.0.0.8")
+                view.username.set("admin")
+                view.password.set("secret")
+                started: list[str] = []
+                copied: list[str] = []
+
+                def start_watch() -> None:
+                    started.append("watch")
+
+                def sync_copy() -> None:
+                    copied.append("copy")
+
+                install(view, "_start_watch", start_watch)
+                install(view, "_sync_copy", sync_copy)
+                view.connect()
+                self.assertIs(view.session, old)
+                self.assertEqual(view.host.get(), "10.0.0.8")
+                self.assertEqual(view.password.get(), "secret")
+                self.assertEqual(view.status.get(), "offline")
+                self.assertEqual(started, ["watch"])
+                self.assertEqual(copied, [])
+                view.watch.set(False)
+                started.clear()
+                view.connect()
+                self.assertIs(view.session, old)
+                self.assertEqual(started, [])
+                self.assertEqual(copied, ["copy"])
+        finally:
+            root.destroy()
+
+    def test_failed_phone_login_restores_the_fields(self) -> None:
+        class Fake:
+            def __init__(
+                self, host: str, username: str, password: str
+            ) -> None:
+                self.host = host
+
+            def connect(self) -> None:
+                raise RuntimeError("offline")
+
+        class Old:
+            pass
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=Path(folder) / "config.json",
+                )
+                old = Old()
+                view.session = old
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("")
+                view._signed_password = "secret"
+                same = view.web_login(
+                    "192.168.1.20", "admin", "secret"
+                )
+                self.assertTrue(same)
+                self.assertIs(view.session, old)
+                self.assertEqual(view.host.get(), "192.168.1.20")
+                other = view.web_login(
+                    "10.0.0.9", "other", "secret"
+                )
+                self.assertFalse(other)
+                self.assertIs(view.session, old)
+                self.assertEqual(view.host.get(), "192.168.1.20")
+                self.assertEqual(view.username.get(), "admin")
+                self.assertEqual(view.password.get(), "")
+                self.assertEqual(view._signed_password, "secret")
+        finally:
+            root.destroy()
+
     def test_scales_show_percent_and_range(self):
         import tkinter as tk
 
@@ -2710,7 +2818,9 @@ class ReviewTests(unittest.TestCase):
         self.assertIn(b'value="Off"', page)
         self.assertIn(b'value="On"', page)
         self.assertNotIn(b'value="auto"', page)
-        self.assertNotIn(b"video player", login_page("Sign in"))
+        page_login = login_page("Sign in", "tok")
+        self.assertNotIn(b"video player", page_login)
+        self.assertIn(b'name="login" value="tok"', page_login)
 
         class Fake:
             def __init__(self) -> None:
@@ -2762,6 +2872,7 @@ class ReviewTests(unittest.TestCase):
         class Fake:
             def __init__(self) -> None:
                 self.secret = "secret-token"
+                self.calls = 0
 
             def web_view(self) -> dict[str, str]:
                 return {
@@ -2792,6 +2903,7 @@ class ReviewTests(unittest.TestCase):
             def web_login(
                 self, host: str, username: str, password: str
             ) -> bool:
+                self.calls += 1
                 return password == self.secret
 
             def web_control(self, action: str, form: dict[str, str]) -> str:
@@ -2804,23 +2916,59 @@ class ReviewTests(unittest.TestCase):
         server, _urls = start_browser(fake, "127.0.0.1", 0)
         try:
             port = int(server.server_address[1])
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", port, timeout=5
+            )
+            form_type = "application/x-www-form-urlencoded"
             conn.request(
                 "POST",
                 "/login",
                 "host=192.168.1.9&username=cam&password=nope",
-                {"Content-Type": "application/x-www-form-urlencoded"},
+                {"Content-Type": form_type},
+            )
+            blocked = conn.getresponse()
+            blocked.read()
+            self.assertEqual(blocked.status, 403)
+            self.assertEqual(fake.calls, 0)
+            conn.request("GET", "/")
+            form_page = conn.getresponse()
+            form_body = form_page.read()
+            self.assertEqual(form_page.status, 200)
+            login_cookie = form_page.getheader("Set-Cookie") or ""
+            token = login_value(form_body)
+            self.assertIn("mipc_login=", login_cookie)
+            denied_body_text = (
+                "host=192.168.1.9&username=cam&password=nope&login="
+                + token
+            )
+            conn.request(
+                "POST",
+                "/login",
+                denied_body_text,
+                {
+                    "Content-Type": form_type,
+                    "Cookie": login_cookie.split(";", 1)[0],
+                },
             )
             denied = conn.getresponse()
             denied_body = denied.read()
             self.assertEqual(denied.status, 401)
             self.assertNotIn(fake.secret.encode(), denied_body)
             self.assertNotIn(b"nope", denied_body)
+            self.assertEqual(fake.calls, 1)
+            login_cookie = denied.getheader("Set-Cookie") or ""
+            token = login_value(denied_body)
             conn.request(
                 "POST",
                 "/login",
-                "host=192.168.1.9&username=cam&password=" + fake.secret,
-                {"Content-Type": "application/x-www-form-urlencoded"},
+                "host=192.168.1.9&username=cam&password="
+                + fake.secret
+                + "&login="
+                + token,
+                {
+                    "Content-Type": form_type,
+                    "Cookie": login_cookie.split(";", 1)[0],
+                },
             )
             allowed = conn.getresponse()
             page = allowed.read()
