@@ -100,7 +100,32 @@ class TransportClient(Client):
         return super().run_rpc(name, data)
 
 
+class MissingCallClient(Client):
+    """Answers 404 for the first call, the way requests reports it."""
+
+    def run_rpc(self, name: str, data: dict) -> dict:
+        if name == "ccm_cap_get":
+            self.calls.append((name, dict(data)))
+            error = OSError(
+                "404 Client Error: Not Found for url: http://192.168.1.9/"
+                f"ccm/{name}.js?dsess_nid=nid-secret&dsess_sn={SERIAL}"
+            )
+            error.response = mock.Mock(status_code=404)
+            raise error
+        return super().run_rpc(name, data)
+
+
 class TransportTests(unittest.TestCase):
+    def test_a_missing_call_does_not_stop_the_rest(self) -> None:
+        client = MissingCallClient()
+        session = Session("192.168.1.9", "admin", "secret")
+        session._client = client
+        details = session.read_details()
+        self.assertEqual(details["ccm_cap_get"], {"http_status": 404})
+        self.assertEqual(len(client.calls), len(DETAIL_CALLS))
+        self.assertEqual(details["ccm_motion_mask_get"]["conf"]["matrix_width"], 22)
+        self.assertNotIn("192.168.1.9", json.dumps(details))
+
     def test_a_transport_error_keeps_no_url_and_stops(self) -> None:
         client = TransportClient()
         session = Session("192.168.1.9", "admin", "secret")

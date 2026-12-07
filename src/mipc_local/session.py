@@ -441,8 +441,15 @@ class Session:
                 found[name] = {"refused": str(exc)}
             except Exception as exc:
                 # Transport errors carry the request URL: address, session
-                # id and serial. Keep the kind only, and stop: a camera
-                # that does not answer would hold the lock for every call.
+                # id and serial. Keep the kind or the HTTP status only.
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if isinstance(status, int):
+                    # The camera answered, for example 404 for a call
+                    # this firmware lacks: go on with the next call.
+                    found[name] = {"http_status": status}
+                    continue
+                # No answer: stop, or a camera that is gone would hold
+                # the lock for every call.
                 found[name] = {"no_answer": type(exc).__name__}
                 stopped = True
         cleaned = redact(found, serial)
