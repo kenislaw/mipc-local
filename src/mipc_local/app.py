@@ -9,6 +9,7 @@ import time
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 from tkinter import filedialog, messagebox, ttk
 
 from mipc_local.archive import FOOTAGE
@@ -37,6 +38,8 @@ from mipc_local.hardware import (
 )
 from mipc_local.play import MotionMeter
 from mipc_local.session import Session
+
+_T = TypeVar("_T")
 
 # A failed frame waits this long, then Watch tries again.
 # A good frame does not wait. The camera, not this gap, sets the pace.
@@ -909,12 +912,47 @@ class Viewer:
             self.status.set("Connect first")
             return
         try:
-            with self._camera:
-                action()
+            self._camera_call(action)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
         self.status.set(status)
+
+    def _camera_call(self, fn: Callable[[], _T]) -> _T:
+        """Run one camera request without stopping the window.
+
+        A request can take up to the session timeout, and a Watch or Copy
+        thread may hold the camera lock for one of its own. The request
+        runs on a worker and the window keeps drawing and taking input.
+        The worker never touches Tk: read every variable before calling.
+        """
+        if threading.current_thread() is not threading.main_thread():
+            with self._camera:
+                return fn()
+        box: dict[str, object] = {}
+
+        def work() -> None:
+            try:
+                with self._camera:
+                    box["value"] = fn()
+            except BaseException as exc:
+                box["error"] = exc
+
+        thread = threading.Thread(target=work, name="mipc-camera", daemon=True)
+        thread.start()
+        pump = True
+        while thread.is_alive():
+            if pump:
+                try:
+                    if self.root.winfo_viewable():
+                        self.root.update()
+                except tk.TclError:
+                    pump = False
+            thread.join(0.02)
+        error = box.get("error")
+        if isinstance(error, BaseException):
+            raise error
+        return box.get("value")  # type: ignore[return-value]
 
     def _slider_map(self) -> dict[str, tk.IntVar]:
         return {
@@ -987,8 +1025,7 @@ class Viewer:
 
         for action in (send_image, send_mic, send_speaker, send_motion):
             try:
-                with self._camera:
-                    action()
+                self._camera_call(action)
             except Exception as exc:
                 return _status_text(exc)
         return ""
@@ -1200,16 +1237,15 @@ class Viewer:
         if read is None:
             return ""
         try:
-            with self._camera:
-                state = read()
+            state = self._camera_call(read)
         except Exception as exc:
             return _status_text(exc)
         self._show_hardware(state)
         note = self._restore_sliders(state)
         if state.disk.present and state.disk.enabled:
+            session = self.session
             try:
-                with self._camera:
-                    self.session.set_record(True)
+                self._camera_call(lambda: session.set_record(True))
             except Exception as exc:
                 return note or _status_text(exc)
         return note
@@ -1358,9 +1394,9 @@ class Viewer:
         if not old:
             self.status.set("Type the current password")
             return
+        session = self.session
         try:
-            with self._camera:
-                self.session.set_password(old, new)
+            self._camera_call(lambda: session.set_password(old, new))
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
@@ -1375,9 +1411,9 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
+        session = self.session
         try:
-            with self._camera:
-                data = self.session.snapshot()
+            data = self._camera_call(session.snapshot)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
@@ -1404,9 +1440,9 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
+        session = self.session
         try:
-            with self._camera:
-                self.session.nudge(tilt_x, tilt_y)
+            self._camera_call(lambda: session.nudge(tilt_x, tilt_y))
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
@@ -1720,12 +1756,12 @@ class Viewer:
         if gen != self._watch_gen or self._watch_stop.is_set():
             return True
         try:
+            # Tk first: the window thread may be waiting for this lock.
+            token = _picture_token(self.picture.get())
             with self._camera:
                 if gen != self._watch_gen or self.session is None:
                     return True
-                url = self.session.stream_url(
-                    _picture_token(self.picture.get())
-                )
+                url = self.session.stream_url(token)
         except Exception:
             return False
         return self._decode_stream(gen, ffmpeg, url, copying)
@@ -2076,16 +2112,17 @@ class Viewer:
                 folder = prepare_folder(self._footage_path())
                 prune(folder)
                 seconds = segment_seconds(self._minutes())
+                # Tk first: the window thread may be waiting for this lock.
+                watching = bool(self.watch.get())
+                token = _picture_token(self.picture.get())
                 with self._camera:
                     if (
                         gen != self._copy_gen
                         or self.session is None
-                        or self.watch.get()
+                        or watching
                     ):
                         return
-                    url = self.session.stream_url(
-                        _picture_token(self.picture.get())
-                    )
+                    url = self.session.stream_url(token)
                 player = open_player(
                     copy_command(
                         ffmpeg, url, segment_pattern(folder), seconds
