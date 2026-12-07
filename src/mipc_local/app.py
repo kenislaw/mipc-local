@@ -356,6 +356,33 @@ def watch_status(
     return text
 
 
+ZOOM_STEPS = (1.0, 1.5, 2.0, 3.0, 4.0)
+
+
+def zoom_box(
+    width: int, height: int, zoom: float, fx: float, fy: float
+) -> tuple[int, int, int, int]:
+    """Part of a width x height picture shown at this zoom.
+
+    (fx, fy) is the wanted center as a fraction of the picture. The box
+    is moved, not shrunk, to stay inside the picture.
+    """
+    crop_w = max(1, round(width / zoom))
+    crop_h = max(1, round(height / zoom))
+    left = round(fx * width - crop_w / 2)
+    top = round(fy * height - crop_h / 2)
+    left = min(max(0, left), width - crop_w)
+    top = min(max(0, top), height - crop_h)
+    return left, top, left + crop_w, top + crop_h
+
+
+def next_zoom(zoom: float, closer: bool) -> float:
+    steps = ZOOM_STEPS
+    if closer:
+        return next((step for step in steps if step > zoom), steps[-1])
+    return next((step for step in reversed(steps) if step < zoom), steps[0])
+
+
 class Viewer:
     def __init__(self, root, session_factory=Session, config_file=None):
         self.root = root
@@ -387,6 +414,11 @@ class Viewer:
         self._web_sent = -1
         self._picture = None
         self._drawn = (0, 0)
+        self._zoom = 1.0
+        self._focus = (0.5, 0.5)
+        # Where the last picture went on the stage: left, top, shown
+        # width and height, and the part of the picture it shows.
+        self._placed: tuple[int, int, int, int, tuple[int, int, int, int]] | None = None
         root.title("MIPC local")
         root.minsize(880, 640)
         stored = {"host": "", "username": ""}
@@ -586,6 +618,8 @@ class Viewer:
         ).grid(row=0, column=1, sticky="e")
         self._panels = (controls, bottom)
         self.stage.bind("<Double-Button-1>", self._toggle_view)
+        self.stage.bind("<MouseWheel>", self._wheel)
+        self.stage.bind("<Button-3>", self._zoom_reset)
         self.root.bind("<F11>", self._toggle_fullscreen)
         self.root.bind("<Escape>", self._leave_views)
         self._show_panels()
@@ -1677,12 +1711,33 @@ class Viewer:
         if self._picture is None:
             return
         width, height = self._box()
-        frame = self._picture.copy()
-        # Bilinear is the preview. The saved file keeps the camera picture.
-        frame.thumbnail((width, height), Image.BILINEAR)
+        source_w, source_h = self._picture.size
+        crop = (0, 0, source_w, source_h)
+        if self._zoom > 1:
+            crop = zoom_box(
+                source_w, source_h, self._zoom, *self._focus
+            )
+            part = self._picture.crop(crop)
+            fit = min(width / part.width, height / part.height)
+            frame = part.resize(
+                (max(1, int(part.width * fit)), max(1, int(part.height * fit))),
+                Image.BILINEAR,
+            )
+        else:
+            frame = self._picture.copy()
+            # Bilinear is the preview. The saved file keeps the camera
+            # picture.
+            frame.thumbnail((width, height), Image.BILINEAR)
         self._photo = ImageTk.PhotoImage(frame)
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
+        self._placed = (
+            center_x - frame.width // 2,
+            center_y - frame.height // 2,
+            frame.width,
+            frame.height,
+            crop,
+        )
         self.stage.delete("pic")
         self.stage.create_image(
             center_x,
@@ -1691,28 +1746,65 @@ class Viewer:
             anchor="center",
             tags="pic",
         )
-        self._draw_motion(frame.size, center_x, center_y)
+        self._draw_motion(frame.size, center_x, center_y, crop)
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
+
+    def _wheel(self, event: tk.Event) -> str:
+        placed = self._placed
+        picture = self._picture
+        if placed is None or picture is None or event.delta == 0:
+            return "break"
+        left, top, shown_w, shown_h, crop = placed
+        # The point under the cursor becomes the center of the new view.
+        inside_x = min(max(event.x - left, 0), shown_w) / max(shown_w, 1)
+        inside_y = min(max(event.y - top, 0), shown_h) / max(shown_h, 1)
+        source_w, source_h = picture.size
+        self._focus = (
+            (crop[0] + inside_x * (crop[2] - crop[0])) / source_w,
+            (crop[1] + inside_y * (crop[3] - crop[1])) / source_h,
+        )
+        self._zoom = next_zoom(self._zoom, event.delta > 0)
+        if self._zoom == 1:
+            self._focus = (0.5, 0.5)
+        self.status.set(f"Zoom {self._zoom:g}x. Right-click for the whole picture.")
+        self._draw()
+        return "break"
+
+    def _zoom_reset(self, _event: object = None) -> str:
+        self._zoom = 1.0
+        self._focus = (0.5, 0.5)
+        self._draw()
+        return "break"
 
     def _draw_motion(
         self,
         shown: tuple[int, int],
         center_x: int,
         center_y: int,
+        crop: tuple[int, int, int, int] | None = None,
     ) -> None:
         box = self._motion_box
         source_w, source_h = self._frame_size
         if box is None or source_w < 1 or source_h < 1:
             return
-        scale = shown[0] / source_w
+        if crop is None:
+            crop = (0, 0, source_w, source_h)
+        # The motion box is in frame pixels; the crop is in picture
+        # pixels. They are the same size unless the picture was a JPEG
+        # of another size, so scale the crop to the frame first.
+        picture_w = self._picture.width if self._picture is not None else source_w
+        ratio = source_w / max(picture_w, 1)
+        crop_left = crop[0] * ratio
+        crop_top = crop[1] * ratio
+        scale = shown[0] / max((crop[2] - crop[0]) * ratio, 1)
         left = center_x - shown[0] // 2
         top = center_y - shown[1] // 2
         x0, y0, x1, y1 = box
         self.stage.create_rectangle(
-            left + int(x0 * scale),
-            top + int(y0 * scale),
-            left + int(x1 * scale),
-            top + int(y1 * scale),
+            left + int((x0 - crop_left) * scale),
+            top + int((y0 - crop_top) * scale),
+            left + int((x1 - crop_left) * scale),
+            top + int((y1 - crop_top) * scale),
             outline="#e07a1f",
             width=2,
             tags="pic",

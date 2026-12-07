@@ -1,0 +1,89 @@
+import tempfile
+import tkinter as tk
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image
+
+from mipc_local.app import Viewer, next_zoom, zoom_box
+
+
+class ZoomMathTests(unittest.TestCase):
+    def test_zoom_box(self) -> None:
+        self.assertEqual(zoom_box(1280, 720, 1.0, 0.5, 0.5), (0, 0, 1280, 720))
+        self.assertEqual(zoom_box(1280, 720, 2.0, 0.5, 0.5), (320, 180, 960, 540))
+        # Near an edge the box moves inside, it does not shrink.
+        self.assertEqual(zoom_box(1280, 720, 2.0, 0.0, 0.0), (0, 0, 640, 360))
+        self.assertEqual(zoom_box(1280, 720, 4.0, 1.0, 1.0), (960, 540, 1280, 720))
+
+    def test_next_zoom(self) -> None:
+        self.assertEqual(next_zoom(1.0, True), 1.5)
+        self.assertEqual(next_zoom(4.0, True), 4.0)
+        self.assertEqual(next_zoom(2.0, False), 1.5)
+        self.assertEqual(next_zoom(1.0, False), 1.0)
+
+
+class ViewerZoomTests(unittest.TestCase):
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk unavailable: {exc}")
+        self.root.withdraw()
+        self.folder = tempfile.TemporaryDirectory()
+        self.viewer = Viewer(
+            self.root, config_file=Path(self.folder.name) / "config.json"
+        )
+        self.viewer._present(Image.new("RGB", (1280, 720)))
+
+    def tearDown(self) -> None:
+        self.root.destroy()
+        self.folder.cleanup()
+
+    def wheel(self, x: int, y: int, delta: int) -> None:
+        self.viewer._wheel(mock.Mock(x=x, y=y, delta=delta))
+
+    def test_wheel_zooms_around_the_cursor_and_right_click_resets(self) -> None:
+        left, top, shown_w, shown_h, crop = self.viewer._placed
+        self.assertEqual(crop, (0, 0, 1280, 720))
+        self.wheel(left, top, 120)
+        self.assertEqual(self.viewer._zoom, 1.5)
+        self.assertEqual(self.viewer._placed[4][:2], (0, 0))
+        self.assertIn("Zoom 1.5x", self.viewer.status.get())
+        # The point under the cursor, the corner of the 1.5x view at
+        # (853, 480), becomes the center of the 2x view.
+        left, top, shown_w, shown_h, _crop = self.viewer._placed
+        self.wheel(left + shown_w, top + shown_h, 120)
+        self.assertEqual(self.viewer._zoom, 2.0)
+        self.assertEqual(self.viewer._placed[4], (533, 300, 1173, 660))
+        self.wheel(left, top, -120)
+        self.assertEqual(self.viewer._zoom, 1.5)
+        self.viewer._zoom_reset()
+        self.assertEqual(self.viewer._zoom, 1.0)
+        self.assertEqual(self.viewer._placed[4], (0, 0, 1280, 720))
+
+    def test_motion_box_follows_the_zoom(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._frame_size = (1280, 720)
+        # A box exactly on the zoomed part must cover the shown picture.
+        self.viewer._motion_box = (320, 180, 960, 540)
+        self.viewer._draw()
+        left, top, shown_w, shown_h, crop = self.viewer._placed
+        self.assertEqual(crop, (320, 180, 960, 540))
+        boxes = [
+            item
+            for item in self.viewer.stage.find_withtag("pic")
+            if self.viewer.stage.type(item) == "rectangle"
+        ]
+        self.assertEqual(len(boxes), 1)
+        coords = [round(value) for value in self.viewer.stage.coords(boxes[0])]
+        self.assertEqual(coords, [left, top, left + shown_w, top + shown_h])
+
+    def test_saved_picture_is_whole(self) -> None:
+        self.wheel(*self.viewer._placed[:2], 120)
+        self.assertEqual(self.viewer._picture.size, (1280, 720))
+
+
+if __name__ == "__main__":
+    unittest.main()
