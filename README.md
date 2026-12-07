@@ -13,6 +13,8 @@ The window talks only to that address. It does not use an MIPC account. An addre
 - Move with the arrow keys when no text field has focus. Store up to four positions, go back to one with a click (also from the browser page), and turn on Patrol to visit the stored positions in turn.
 - Open Settings to see the model and firmware, set the camera clock from this PC, choose the date, time and label drawn on the picture, rename the camera, or restart it. The clock matters because a camera with no internet route cannot set its own. A part the camera refuses shows the camera's reason and the other parts still work.
 
+[docs/hardware-map.md](docs/hardware-map.md) lists every camera part in the protocol, where the viewer shows it, and why some are left out.
+
 The camera protocol comes from the BSD-3-Clause package [mipc-camera-client](https://github.com/pan-maruda/mipc-camera-client-python) 0.1.3. This repository does not copy that package. Login uses `http://<camera>/ccm/` on the address you typed.
 
 ## What this does not do
