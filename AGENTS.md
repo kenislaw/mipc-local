@@ -61,7 +61,9 @@ Run this on the commit the latest review read, before the merge:
 4. `python -m unittest discover -s tests` passes.
 5. No commit was pushed after that review. A new head needs its own review first.
 
-If any step fails, leave `needs review` on and do not merge.
+If any step fails before `merge ready` is set, leave `needs review`
+on, leave `merge ready` off, and do not merge. A pull request that
+already has `merge ready` follows the next section.
 
 ## When a pull request is already merge ready
 
