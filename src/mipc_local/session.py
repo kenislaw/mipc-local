@@ -1,8 +1,19 @@
 """A camera session that can talk only to a LAN address."""
 
 import logging
+from datetime import datetime
 from urllib.parse import urlparse
 
+from mipc_local.device import (
+    DeviceFacts,
+    Overlay,
+    clock_set,
+    name_set,
+    overlay_set,
+    parse_clock,
+    parse_device,
+    parse_overlay,
+)
 from mipc_local.guard import LanOnlyError, assert_lan_host, pin_stream
 from mipc_local.hardware import (
     AlarmSetup,
@@ -373,6 +384,46 @@ class Session:
             client,
             "ccm_curise_set",
             patrol_set(client.nid(), client.get_device_sn(), enabled),
+    def read_device(self) -> DeviceFacts:
+        return parse_device(self._sess_rpc("ccm_dev_info_get"))
+
+    def read_clock(self) -> datetime:
+        return parse_clock(self._sess_rpc("ccm_date_get"))
+
+    def set_clock(self, now: datetime) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_date_set",
+            clock_set(client.nid(), client.get_device_sn(), now),
+        )
+
+    def read_overlay(self) -> Overlay:
+        return parse_overlay(self._sess_rpc("ccm_osd_get"))
+
+    def set_overlay(self, overlay: Overlay) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_osd_set",
+            overlay_set(client.nid(), client.get_device_sn(), overlay),
+        )
+
+    def set_name(self, name: str) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_nick_set",
+            name_set(client.nid(), client.get_device_sn(), name),
+        )
+
+    def restart(self) -> None:
+        self._sess_rpc("ccm_reboot")
+
+    def _sess_rpc(self, name: str) -> dict:
+        client = self._hardware_client()
+        return self._hardware_rpc(
+            client, name, sess(client.nid(), client.get_device_sn())
         )
 
     def _hardware_client(self):
