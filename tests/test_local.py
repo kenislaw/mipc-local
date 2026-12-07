@@ -2619,6 +2619,43 @@ class ReviewTests(unittest.TestCase):
             install(review, "open_player", previous)
             root.destroy()
 
+    def test_local_player_close_does_not_hold(self) -> None:
+        held: list[str] = []
+        stopped: list[object] = []
+
+        def hold() -> None:
+            held.append("hold")
+
+        def ignore(player: object) -> None:
+            stopped.append(player)
+
+        root = tk.Tk()
+        root.withdraw()
+        previous = review.stop_player
+        install(review, "stop_player", ignore)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                base = Path(folder)
+                local = FootageWindow(
+                    root, session=None, folder=base, hold=hold
+                )
+                marker = object()
+                install(local, "_player", marker)
+                local._opened = False
+                local.close()
+                self.assertEqual(stopped, [marker])
+                self.assertEqual(held, [])
+                card = FootageWindow(
+                    root, session=None, folder=base, hold=hold
+                )
+                install(card, "_player", marker)
+                card._opened = True
+                card.close()
+                self.assertEqual(held, ["hold"])
+        finally:
+            install(review, "stop_player", previous)
+            root.destroy()
+
     def test_draw_error_does_not_say_stopped(self) -> None:
         root = tk.Tk()
         root.withdraw()

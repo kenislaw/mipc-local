@@ -1368,7 +1368,7 @@ class FootageWindow:
         with self._lock:
             player = self._player
             self._player = None
-            had = player is not None or self._opened
+            had = self._opened
         if player is not None:
             stop_player(player)
         if had and self._hold is not None:
