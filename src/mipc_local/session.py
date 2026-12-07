@@ -24,6 +24,9 @@ from mipc_local.hardware import (
     misc_set,
     motion_set,
     parse_hardware,
+    parse_patrol,
+    patrol_set,
+    position_set,
     record_task_set,
     replay_open,
     replay_token,
@@ -348,6 +351,29 @@ class Session:
         if parsed.scheme != "rtmp" or not parsed.hostname:
             raise StreamError("Camera did not return a stream URL")
         return pin_stream(url, resolver=self._resolver)
+
+    def read_patrol(self) -> bool:
+        client = self._hardware_client()
+        data = self._hardware_rpc(
+            client, "ccm_curise_get", sess(client.nid(), client.get_device_sn())
+        )
+        return parse_patrol(data)
+
+    def position(self, action: str, slot: int) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_curise_set",
+            position_set(client.nid(), client.get_device_sn(), action, slot),
+        )
+
+    def patrol(self, enabled: bool) -> None:
+        client = self._hardware_client()
+        self._hardware_rpc(
+            client,
+            "ccm_curise_set",
+            patrol_set(client.nid(), client.get_device_sn(), enabled),
+        )
 
     def _hardware_client(self):
         if self._client is None:

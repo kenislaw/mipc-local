@@ -10,6 +10,7 @@ The window talks only to that address. It does not use an MIPC account. An addre
 - Take a JPEG snapshot and save it.
 - Repeat the snapshot while Watch is on.
 - Nudge pan and tilt, on a camera that has those motors.
+- Move with the arrow keys when no text field has focus. Store up to four positions, go back to one with a click (also from the browser page), and turn on Patrol to visit the stored positions in turn.
 
 The camera protocol comes from the BSD-3-Clause package [mipc-camera-client](https://github.com/pan-maruda/mipc-camera-client-python) 0.1.3. This repository does not copy that package. Login uses `http://<camera>/ccm/` on the address you typed.
 
