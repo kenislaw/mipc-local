@@ -322,9 +322,29 @@ def prepare_folder(folder: Path | None = None) -> Path:
 def _inside(folder: Path, path: Path) -> bool:
     try:
         path.resolve().relative_to(folder.resolve())
-    except ValueError:
+    except (OSError, ValueError):
         return False
     return path.is_file()
+
+
+def _own_copies(folder: Path) -> list[tuple[float, Path]]:
+    """Files this viewer wrote: dated names only, oldest first.
+
+    The folder can be one the owner also uses, so any other mp4 in it
+    is not footage of this camera and is never deleted.
+    """
+    found: list[tuple[float, Path]] = []
+    for path in folder.glob("*.mp4"):
+        if _SEGMENT_NAME.match(path.name) is None:
+            continue
+        if not _inside(folder, path):
+            continue
+        try:
+            found.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    found.sort(key=lambda item: item[0])
+    return found
 
 
 def prune(
@@ -336,16 +356,10 @@ def prune(
 ) -> int:
     moment = time.time() if now is None else now
     cutoff = moment - keep_days * 24 * 60 * 60
-    files = [
-        path
-        for path in folder.glob("*.mp4")
-        if _inside(folder, path)
-    ]
-    files.sort(key=lambda path: path.stat().st_mtime)
     removed = 0
     kept: list[Path] = []
-    for path in files:
-        if path.stat().st_mtime < cutoff:
+    for modified, path in _own_copies(folder):
+        if modified < cutoff:
             try:
                 path.unlink()
             except OSError:
