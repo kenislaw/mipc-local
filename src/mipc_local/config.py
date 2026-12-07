@@ -144,6 +144,39 @@ def picture_choice(data: dict) -> str | None:
     return str(value)
 
 
+def motion_zones(data: dict) -> frozenset[tuple[int, int]]:
+    """Ignored motion zones, stored as rows of "." and "#"."""
+    from mipc_local.play import ZONE_COLUMNS, ZONE_ROWS
+
+    rows = data.get("motion_ignore")
+    if not isinstance(rows, list) or len(rows) != ZONE_ROWS:
+        return frozenset()
+    found: set[tuple[int, int]] = set()
+    for row, line in enumerate(rows):
+        if (
+            not isinstance(line, str)
+            or len(line) != ZONE_COLUMNS
+            or set(line) - {".", "#"}
+        ):
+            return frozenset()
+        found.update(
+            (column, row) for column, mark in enumerate(line) if mark == "#"
+        )
+    return frozenset(found)
+
+
+def zone_rows(zones: frozenset[tuple[int, int]]) -> list[str]:
+    from mipc_local.play import ZONE_COLUMNS, ZONE_ROWS
+
+    return [
+        "".join(
+            "#" if (column, row) in zones else "."
+            for column in range(ZONE_COLUMNS)
+        )
+        for row in range(ZONE_ROWS)
+    ]
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -162,6 +195,9 @@ def load_config(path) -> dict:
         loaded["picture_only"] = True
     if motion_alert(data):
         loaded["motion_alert"] = True
+    zones = motion_zones(data)
+    if zones:
+        loaded["motion_ignore"] = zone_rows(zones)
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -191,6 +227,7 @@ def save_config(
     lan: bool | None = None,
     only_picture: bool | None = None,
     alert: bool | None = None,
+    zones: frozenset[tuple[int, int]] | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -232,6 +269,13 @@ def save_config(
         alert = motion_alert(previous)
     if alert is True:
         payload["motion_alert"] = True
+    if zones is None:
+        zones = motion_zones(previous)
+    else:
+        # Through the row form, so only zones inside the grid are kept.
+        zones = motion_zones({"motion_ignore": zone_rows(zones)})
+    if zones:
+        payload["motion_ignore"] = zone_rows(zones)
     if sliders is None:
         kept = slider_values(previous)
     else:

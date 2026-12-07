@@ -31,7 +31,7 @@ This page lists the parts of the camera that its local protocol can read or set.
 | Camera name | `ccm_nick_set` | Settings | not tried |
 | Restart | `ccm_reboot` | Settings | not tried |
 
-The viewer also has controls that use no camera call. They work on this PC: Picture only, full screen, the zoom and the fit to the window, copy to this PC, the motion percent and box drawn from the decoded picture, the motion alert, and the browser page.
+The viewer also has controls that use no camera call. They work on this PC: Picture only, full screen, the zoom and the fit to the window, copy to this PC, the motion percent and box drawn from the decoded picture, the motion zones that leave parts of the picture out of them, the motion alert, and the browser page.
 
 ## Not in the viewer yet
 
@@ -39,7 +39,7 @@ Each row says what is missing before the part can be added. Save camera details,
 
 | Part | Calls | What is missing |
 |:--|:--|:--|
-| Motion zones: parts of the picture that motion ignores | `ccm_motion_mask_get`, `ccm_motion_mask_set` | The definition gives a grid width and height and one bitmap per row. The grid size this camera uses is not known until a read. |
+| Motion zones on the camera: parts of the picture that the camera's own motion detection ignores | `ccm_motion_mask_get`, `ccm_motion_mask_set` | The definition gives a grid width and height and one bitmap of up to 100 `int8` values per row. A read must show this camera's grid size and whether a bitmap holds one value per cell or 8 cells per byte. The viewer's own zones (Edit zones) work on this PC only. |
 | Record schedule: days and hours instead of always | `ccm_record_task_get`, `ccm_record_task_set` (`sch.times`: weekday mask, start and end seconds) | The viewer sends only full-time recording, on or off. A read of the current task would show whether this firmware keeps time ranges. |
 | Alarm and motion schedule | `ccm_schedule_get`, `ccm_schedule_set` | The schedule is a base64 string of 2-bit samples per hour. Its bit order is not known. |
 | Event list: motion, face and alarm events | `ccm_msg_get` | The fields of one event item are not in the definition. |

@@ -12,6 +12,7 @@ The window talks only to that address. It does not use an MIPC account. An addre
 - Nudge pan and tilt, on a camera that has those motors.
 - Turn the mouse wheel over the picture to zoom in on this PC, up to 4x, centered on the point under the cursor. The status line shows the zoom while Watch runs. Right-click shows the whole picture again. The camera picture, snapshots and copies are not changed.
 - Tick Motion alert to hear a beep on this PC when the live picture changes enough to draw the motion box, at most once in 30 seconds. The time shows in the title and the status line, and on the browser page. A light switched on or night vision switching also counts. Nothing is sent to the camera or anywhere else.
+- Tick Edit zones to mark parts of the picture that motion ignores, for example a window, a TV or a curtain that moves. Drag over the picture to mark a 32 by 18 grid. A drag that starts on a mark clears marks, and Delete clears them all. Marked zones count for nothing: no sampled motion, no motion box and no alert. The zones stay in the settings file on this PC. The camera's own motion mask is not changed.
 - Tick Picture only, or double-click the picture, to hide the control panels so the picture fills the window. The choice is kept for the next start. F11 toggles full screen. Esc leaves both.
 - Move with the arrow keys when no text field has focus. Store up to four positions, go back to one with a click (also from the browser page), and turn on Patrol to visit the stored positions in turn.
 - Open Settings to see the model and firmware, set the camera clock from this PC, choose the date, time and label drawn on the picture, rename the camera, or restart it. The clock matters because a camera with no internet route cannot set its own. A part the camera refuses shows the camera's reason and the other parts still work. Save camera details writes the camera's answers to read calls to a JSON file, without the serial, addresses, network names or passwords, so the next controls can be built from this camera's real values.
@@ -24,7 +25,9 @@ The window talks only to that address. It does not use an MIPC account. An addre
 | Click the picture | Give it the keys, so the arrows pan |
 | Mouse wheel | Zoom in or out on this PC, up to 4x |
 | Right-click | Show the whole picture again |
-| Double-click | Picture only on or off |
+| Double-click | Picture only on or off, except while Edit zones is ticked |
+| Drag, with Edit zones ticked | Mark or clear the zones motion ignores |
+| Delete, with Edit zones ticked | Clear all zones |
 | F11 | Full screen on or off |
 | Esc | Leave full screen and Picture only |
 

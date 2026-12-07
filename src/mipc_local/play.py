@@ -217,6 +217,21 @@ STALE_S = 5.0
 
 ALERT_GAP_S = 30.0
 
+# Motion zones split the picture into this grid at any picture size.
+# A zone the owner marks is left out of the motion measure.
+ZONE_COLUMNS = 32
+ZONE_ROWS = 18
+
+
+def zone_at(x: int, y: int, width: int, height: int) -> tuple[int, int]:
+    """The (column, row) of the zone that holds picture pixel x, y."""
+    column = x * ZONE_COLUMNS // max(width, 1)
+    row = y * ZONE_ROWS // max(height, 1)
+    return (
+        min(max(column, 0), ZONE_COLUMNS - 1),
+        min(max(row, 0), ZONE_ROWS - 1),
+    )
+
 
 class MotionAlert:
     """Say when motion reaches the box mark, at most once per gap."""
@@ -243,6 +258,8 @@ class MotionMeter:
         self.peak = 0
         self.peak_at = 0.0
         self.box: tuple[int, int, int, int] | None = None
+        # Zones whose change does not count. A reset keeps them.
+        self.ignore: frozenset[tuple[int, int]] = frozenset()
 
     def reset(self) -> None:
         self.reference = None
@@ -260,7 +277,9 @@ class MotionMeter:
     ) -> int:
         if self.reference is not None and now - self.ref_at > STALE_S:
             self.reset()
-        percent, box = motion_peak(self.reference, frame, width, height)
+        percent, box = motion_peak(
+            self.reference, frame, width, height, self.ignore
+        )
         if self.reference is None or now - self.ref_at >= REFERENCE_S:
             self.reference = frame
             self.ref_at = now
@@ -307,8 +326,12 @@ def motion_peak(
     current: bytes,
     width: int,
     height: int,
+    ignore: frozenset[tuple[int, int]] = frozenset(),
 ) -> tuple[int, tuple[int, int, int, int] | None]:
-    """Peak change in one 16-pixel cell, and the box around those cells."""
+    """Peak change in one 16-pixel cell, and the box around those cells.
+
+    A cell whose center is in an ignored zone does not count.
+    """
     if (
         previous is None
         or len(previous) != len(current)
@@ -328,6 +351,11 @@ def motion_peak(
         x0 = 0
         while x0 < width:
             x1 = min(width, x0 + 16)
+            if ignore and zone_at(
+                (x0 + x1) // 2, (y0 + y1) // 2, width, height
+            ) in ignore:
+                x0 = x1
+                continue
             score = _cell_percent(
                 previous, current, width, x0, y0, x1, y1
             )
