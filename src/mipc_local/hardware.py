@@ -283,6 +283,8 @@ def replay_open(nid: str, serial: str, token: str) -> dict[str, object]:
 
 
 POSITION_SLOTS = 4
+# The vendor app has 8 points, so the camera may hold points 5 to 8.
+CAMERA_POINTS = 8
 POSITION_ACTIONS = ("move", "store", "delete")
 
 
@@ -291,7 +293,8 @@ def position_set(
 ) -> dict[str, object]:
     """Go to, store, or delete a pan/tilt point (vendor ``ccm_curise_set``).
 
-    Slots are 1 to 4 on screen and 0 to 3 on the camera.
+    Slots are 1 to 4 on screen and on the camera. The vendor app numbers
+    its 8 points from 1 and never sends 0 (#126).
     """
     if action not in POSITION_ACTIONS:
         raise HardwareError("Unknown position action")
@@ -299,16 +302,39 @@ def position_set(
         raise HardwareError("Position must be 1 to 4")
     if slot < 1 or slot > POSITION_SLOTS:
         raise HardwareError("Position must be 1 to 4")
-    return {**sess(nid, serial), "dtype": action, "dindex": slot - 1}
+    return {**sess(nid, serial), "dtype": action, "dindex": slot}
 
 
-def patrol_set(nid: str, serial: str, enabled: bool) -> dict[str, object]:
-    # Patrol visits the stored points in turn.
+def patrol_set(
+    nid: str, serial: str, enabled: bool, slot: int = 1
+) -> dict[str, object]:
+    # Patrol visits the stored points in turn. The vendor app sends a
+    # stored point with it, never 0 (#126). That point may be 5 to 8.
+    if isinstance(slot, bool) or not isinstance(slot, int):
+        raise HardwareError("Point must be 1 to 8")
+    if slot < 1 or slot > CAMERA_POINTS:
+        raise HardwareError("Point must be 1 to 8")
     return {
         **sess(nid, serial),
         "dtype": "enable" if enabled else "disable",
-        "dindex": 0,
+        "dindex": slot,
     }
+
+
+def parse_points(data: object) -> frozenset[int]:
+    """The point numbers the camera has stored."""
+    info = data.get("curise_info") if isinstance(data, dict) else None
+    points = info.get("points") if isinstance(info, dict) else None
+    if not isinstance(points, list):
+        return frozenset()
+    return frozenset(
+        point["index"]
+        for point in points
+        if isinstance(point, dict)
+        and isinstance(point.get("index"), int)
+        and not isinstance(point.get("index"), bool)
+        and _bit(point.get("enable"))
+    )
 
 
 def parse_patrol(data: object) -> bool:
