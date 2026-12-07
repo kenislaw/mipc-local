@@ -2,14 +2,16 @@
 
 Orange marks a segment whose flag has bit 8. Ordinary recording
 is 0. The high bits are a counter, so a truthy flag is not motion.
-Playback opens one card segment. It does not keep the live picture.
-Copy to this PC is a different folder and is not this window.
+A click opens the saved copy in a video player. The card stream
+stays closed, and Watch keeps the live picture.
 """
 
 import array
 import ctypes
 import os
 import queue
+import shutil
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -619,6 +621,70 @@ def _footage_file(path: Path, folder: Path) -> Path:
     return chosen
 
 
+def _player_files() -> tuple[tuple[str, Path], ...]:
+    found: list[tuple[str, Path]] = []
+    program = os.environ.get("ProgramFiles")
+    if program:
+        found.append(("mpv", Path(program) / "MPV Player" / "mpv.exe"))
+        found.append(("vlc", Path(program) / "VideoLAN" / "VLC" / "vlc.exe"))
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        found.append(("mpv", Path(local) / "Programs" / "mpv" / "mpv.exe"))
+    return tuple(found)
+
+
+def find_player(
+    which: Callable[[str], str | None] = shutil.which,
+    extra: tuple[tuple[str, Path], ...] | None = None,
+) -> tuple[str, str] | None:
+    """mpv, then VLC, then ffplay. None when this PC has no player."""
+    for kind in ("mpv", "vlc", "ffplay"):
+        found = which(kind)
+        if found:
+            return kind, found
+    paths = _player_files() if extra is None else extra
+    for kind, path in paths:
+        if path.is_file():
+            return kind, str(path)
+    return None
+
+
+def player_command(
+    kind: str,
+    exe: str,
+    path: Path,
+    folder: Path,
+    offset: float,
+    volume: int,
+) -> list[str]:
+    """Open one saved copy. The player supplies seek, pause, and volume."""
+    if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+        raise ValueError("Bad footage offset")
+    if isinstance(volume, bool) or not isinstance(volume, int):
+        raise ValueError("Bad footage volume")
+    if offset < 0:
+        offset = 0.0
+    if volume < 0:
+        volume = 0
+    if volume > 100:
+        volume = 100
+    chosen = _footage_file(path, folder)
+    start = f"{float(offset):.3f}"
+    if kind == "mpv":
+        return [
+            exe,
+            "--no-terminal",
+            f"--start={start}",
+            f"--volume={volume}",
+            str(chosen),
+        ]
+    if kind == "vlc":
+        return [exe, "--play-and-exit", f"--start-time={start}", str(chosen)]
+    if kind == "ffplay":
+        return [exe, "-ss", start, "-autoexit", str(chosen)]
+    raise ValueError("No video player is installed")
+
+
 def file_command(
     ffmpeg: str, path: Path, folder: Path, offset: float
 ) -> list[str]:
@@ -1049,6 +1115,7 @@ class FootageWindow:
         self._span = 1.0
         self._play_gen = 0
         self._player = None
+        self._external: subprocess.Popen[bytes] | None = None
         self._cursor = 0.0
         self._play_base = 0.0
         self._play_started = 0.0
@@ -1410,13 +1477,8 @@ class FootageWindow:
         if offset < 0:
             offset = 0.0
         moment = clip.start + float(offset)
-        ffmpeg = find_ffmpeg()
-        if ffmpeg is None:
-            self.status.set("ffmpeg is not on PATH")
-            return
         cover = local_at(local_clips(self.folder), moment)
         self._play_gen += 1
-        generation = self._play_gen
         with self._lock:
             previous = self._player
             self._player = None
@@ -1433,13 +1495,64 @@ class FootageWindow:
                 "The card sends no picture."
             )
             return
-        path, seek = cover
+        saved, seek = cover
+        found = self._player_lookup()
+        if found is None:
+            self._alive = False
+            self._from_copy = False
+            self._run.clear()
+            self.transport.set("Start")
+            self.status.set("No video player is installed")
+            return
+        kind, exe = found
         try:
-            command = file_command(ffmpeg, path, self.folder, seek)
-        except ValueError:
+            command = player_command(
+                kind,
+                exe,
+                saved.path,
+                self.folder,
+                seek,
+                int(self.volume.get()),
+            )
+        except (ValueError, tk.TclError):
             self.status.set("Playback stopped")
             return
-        self._start_file(generation, command, moment)
+        self._from_copy = True
+        self._alive = False
+        self._cursor = moment
+        self._play_base = moment
+        self._run.clear()
+        self.transport.set("Start")
+        self.status.set("Playing the copy in the video player.")
+        self._stop_external()
+        try:
+            self._external = self._spawn(command)
+        except OSError:
+            self._external = None
+            self.status.set("Playback stopped")
+
+    def _stop_external(self) -> None:
+        player = self._external
+        self._external = None
+        if player is None:
+            return
+        try:
+            if player.poll() is None:
+                player.terminate()
+        except OSError:
+            return
+
+    def _player_lookup(self) -> tuple[str, str] | None:
+        return find_player()
+
+    def _spawn(self, command: list[str]) -> subprocess.Popen[bytes]:
+        # A GUI player must keep its window. Do not hide it.
+        return subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def _start_file(
         self,
