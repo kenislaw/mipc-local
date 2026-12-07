@@ -78,14 +78,25 @@ def _picture_token(label: str) -> str:
     return "p0"
 
 
+# The signed-in camera's serial. It must not reach the status line.
+_PRIVATE: set[str] = set()
+
+
+def hide_in_status(value: object) -> None:
+    """Refuse any later status text that contains this value."""
+    if isinstance(value, str) and len(value.strip()) >= 6:
+        _PRIVATE.add(value.strip().lower())
+
+
 def _status_text(exc: BaseException) -> str:
     text = " ".join(str(exc).split())
     text = re.sub(r"https?://\S+", "[camera]", text)
     text = re.sub(r"rtmp://\S+", "[camera]", text)
+    lowered = text.lower()
     leaked = (
         "{" in text
         or "}" in text
-        or re.search(r"1jfieg", text, re.IGNORECASE) is not None
+        or any(value in lowered for value in _PRIVATE)
         or re.search(r"[A-Za-z0-9+/]{24,}", text) is not None
     )
     if leaked:
@@ -1255,7 +1266,7 @@ class Viewer:
         def work() -> None:
             try:
                 session = self.session_factory(host, username, password)
-                session.connect()
+                holder["serial"] = session.connect()
                 holder["session"] = session
             except Exception as exc:
                 holder["error"] = exc
@@ -1287,6 +1298,7 @@ class Viewer:
             self.root.update_idletasks()
         except tk.TclError:
             return
+        hide_in_status(holder.get("serial"))
         self.session = session
         self._signed_password = password
         self.password.set("")
