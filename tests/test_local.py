@@ -3,15 +3,20 @@
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
 import tkinter as tk
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO, cast
 
 from PIL import Image
 
+import mipc_local.play as play
 from mipc_local.app import Viewer
 from mipc_local.config import load_config, save_config, window_size
 from mipc_local.guard import LanOnlyError, assert_lan_host
@@ -654,12 +659,18 @@ class WatchPaceTests(unittest.TestCase):
             root.destroy()
 
     def test_a_stopped_watch_does_not_extend_the_gap(self) -> None:
-        import mipc_local.play as play
-
         root = tk.Tk()
         root.withdraw()
         previous = play.find_ffmpeg
-        play.find_ffmpeg = lambda: "ffmpeg"
+
+        def found(
+            which: Callable[[str], str | None] = shutil.which,
+            candidates: tuple[str, ...] | None = None,
+        ) -> str | None:
+            del which, candidates
+            return "ffmpeg"
+
+        play.find_ffmpeg = found
         try:
             with tempfile.TemporaryDirectory() as folder:
                 view = Viewer(root, config_file=Path(folder) / "c.json")
@@ -669,9 +680,15 @@ class WatchPaceTests(unittest.TestCase):
                 view._watch_gen += 1
                 return False
 
-            view._stream_loop = stream
-            view._hold_stream = lambda: log.append("hold")
-            view._one_snapshot = lambda _gen: log.append("snap")
+            def hold() -> None:
+                log.append("hold")
+
+            def snap(_gen: int) -> None:
+                log.append("snap")
+
+            view._stream_loop = stream  # type: ignore[method-assign]
+            view._hold_stream = hold  # type: ignore[method-assign]
+            view._one_snapshot = snap  # type: ignore[method-assign]
             view._watch_gen = 1
             view._watch_stop.clear()
             view._stream_free_at = 0
@@ -710,10 +727,9 @@ class WatchPaceTests(unittest.TestCase):
             root.destroy()
 
     def test_copy_waits_out_the_gap_and_drops_a_late_open(self) -> None:
-        import mipc_local.play as play
-
         class Cam:
             def stream_url(self, token: str = "p0") -> str:
+                del token
                 return "rtmp://192.168.1.9/live"
 
         class Dummy:
@@ -724,16 +740,28 @@ class WatchPaceTests(unittest.TestCase):
         previous_open = play.open_player
         previous_find = play.find_ffmpeg
         previous_stop = play.stop_player
+
+        def found(
+            which: Callable[[str], str | None] = shutil.which,
+            candidates: tuple[str, ...] | None = None,
+        ) -> str | None:
+            del which, candidates
+            return "ffmpeg"
+
         try:
             with tempfile.TemporaryDirectory() as folder:
                 view = Viewer(root, config_file=Path(folder) / "c.json")
                 view.footage_dir.set(folder)
             view.watch.set(False)
             view.session = Cam()
-            play.find_ffmpeg = lambda: "ffmpeg"
+            play.find_ffmpeg = found
             opened: list[float] = []
 
-            def open_player(_command: list[str]) -> object:
+            def open_player(
+                command: list[str],
+                stdin: BinaryIO | int | None = None,
+            ) -> subprocess.Popen[bytes]:
+                del command, stdin
                 opened.append(time.monotonic())
                 view._copy_gen += 1
                 raise OSError("stopped")
@@ -746,17 +774,21 @@ class WatchPaceTests(unittest.TestCase):
             view._copy_loop(1)
             self.assertEqual(len(opened), 1)
             self.assertGreaterEqual(opened[0], start + 0.2)
-            stopped: list[object] = []
+            stopped: list[subprocess.Popen[bytes]] = []
 
-            def open_late(_command: list[str]) -> Dummy:
+            def open_late(
+                command: list[str],
+                stdin: BinaryIO | int | None = None,
+            ) -> subprocess.Popen[bytes]:
+                del command, stdin
                 view._copy_gen += 1
-                return Dummy()
+                return cast(subprocess.Popen[bytes], Dummy())
 
-            def stop_player(player: object) -> None:
+            def halt(player: subprocess.Popen[bytes]) -> None:
                 stopped.append(player)
 
             play.open_player = open_late
-            play.stop_player = stop_player
+            play.stop_player = halt
             view._stream_free_at = 0
             view._copy_gen = 1
             view._copy_stop.clear()
@@ -1724,14 +1756,22 @@ class WindowTests(unittest.TestCase):
 
             class Cam:
                 def stream_url(self, token: str = "p0") -> str:
+                    del token
                     return "rtmp://192.168.1.9/live"
 
             view.watch.set(False)
             view.copy_pc.set(True)
             view.session = Cam()
             calls: list[str] = []
-            view._start_copy = lambda: calls.append("copy")
-            view._start_watch = lambda: calls.append("watch")
+
+            def start_copy() -> None:
+                calls.append("copy")
+
+            def start_watch() -> None:
+                calls.append("watch")
+
+            view._start_copy = start_copy  # type: ignore[method-assign]
+            view._start_watch = start_watch  # type: ignore[method-assign]
             view._apply_picture()
             self.assertEqual(calls, ["copy"])
             self.assertEqual(
@@ -1752,7 +1792,9 @@ class WindowTests(unittest.TestCase):
             view._frame_size = (1280, 720)
             view._show(tiny_jpeg())
             self.assertIsNone(view._motion_box)
-            self.assertTrue(view._jpeg.startswith(b"\xff\xd8"))
+            jpeg = view._jpeg
+            assert isinstance(jpeg, bytes)
+            self.assertTrue(jpeg.startswith(b"\xff\xd8"))
         finally:
             root.destroy()
 
