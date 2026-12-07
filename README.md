@@ -43,6 +43,8 @@ Start the window with the last command.
 
 Enter the camera's LAN address, then the local username and password. Connect, then Snapshot.
 
+The window also serves a browser page at `http://127.0.0.1:8780`. It signs in only to the session the window already has, with the same address, username and password. It never connects to a camera itself. By default only this PC can open it. Tick "Browser page for other devices" to let a phone on the same network open it. The page is plain HTTP, so the password crosses that network unencrypted. Reconnecting or changing the password signs every browser out.
+
 ## Checks
 
 ```

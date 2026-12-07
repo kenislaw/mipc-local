@@ -6,6 +6,7 @@ The page asks for the camera password. It does not store it.
 
 import hmac
 import html
+import ipaddress
 import json
 import secrets
 import socket
@@ -28,6 +29,26 @@ def client_ok(ip: str) -> bool:
     except LanOnlyError:
         return False
     return True
+
+
+def host_ok(header: str | None) -> bool:
+    """Accept localhost or a LAN IPv4 address in the Host header.
+
+    A page on another site can point its own name at this PC (DNS
+    rebinding). Its requests then carry that name, so names are refused.
+    """
+    if not header:
+        return False
+    name = header.strip()
+    if name.count(":") == 1:
+        name = name.split(":", 1)[0]
+    if name.lower() == "localhost":
+        return True
+    try:
+        ipaddress.IPv4Address(name)
+    except ValueError:
+        return False
+    return client_ok(name)
 
 
 def lan_urls(port: int) -> tuple[str, ...]:
@@ -85,6 +106,17 @@ class Gate:
             self._until[token] = now + _SESSION_S
             self._csrf[token] = csrf
         return token, csrf
+
+    def close(self, token: str) -> None:
+        with self._lock:
+            self._until.pop(token, None)
+            self._csrf.pop(token, None)
+
+    def close_all(self) -> None:
+        """End every browser session, for a reconnect or a new password."""
+        with self._lock:
+            self._until.clear()
+            self._csrf.clear()
 
     def csrf_for(self, token: str, now: float) -> str | None:
         with self._lock:
@@ -221,6 +253,8 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
             csrf,
             "password",
             "Set password",
+            "<label>Current password <input name=\"current\" "
+            "type=\"password\"></label> "
             "<label>New password <input name=\"new\" "
             "type=\"password\"></label> "
             "<label>Confirm <input name=\"confirm\" "
@@ -313,6 +347,9 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
         ),
         _form(csrf, "defaults", "Defaults"),
         f"<p>{html.escape(state.get('motion_help', ''))}</p>",
+        "<form method=\"post\" action=\"/logout\">"
+        + _hidden("csrf", csrf)
+        + "<button type=\"submit\">Sign out</button></form>",
     ]
     return _page("MIPC local", "".join(controls))
 
@@ -338,7 +375,9 @@ class BrowserHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _reject_peer(self) -> bool:
-        if client_ok(self.client_address[0]):
+        if client_ok(self.client_address[0]) and host_ok(
+            self.headers.get("Host")
+        ):
             return False
         self._send(403, b"Forbidden", "text/plain")
         return True
@@ -407,6 +446,9 @@ class BrowserHandler(BaseHTTPRequestHandler):
         now = time.time()
         if path == "/login":
             self._login(form, now)
+            return
+        if path == "/logout":
+            self._logout(form, now)
             return
         if path != "/control":
             self._send(404, b"Not found", "text/plain")
@@ -495,6 +537,20 @@ class BrowserHandler(BaseHTTPRequestHandler):
             cookie,
         )
 
+    def _logout(self, form: dict[str, str], now: float) -> None:
+        token = self._token()
+        if not self.gate.allow(token, form.get("csrf", ""), now):
+            self._send(403, b"Forbidden", "text/plain")
+            return
+        self.gate.close(token)
+        login, cookie = self._login_cookie()
+        self._send(
+            200,
+            login_page("Signed out.", login),
+            "text/html; charset=utf-8",
+            cookie,
+        )
+
     def _live(self) -> None:
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
@@ -504,8 +560,9 @@ class BrowserHandler(BaseHTTPRequestHandler):
         )
         self.end_headers()
         previous = b""
+        token = self._token()
         try:
-            while True:
+            while self.gate.csrf_for(token, time.time()) is not None:
                 frame = _jpeg(self.viewer)
                 if frame and frame != previous:
                     previous = frame
@@ -564,7 +621,7 @@ def make_handler(viewer: object, gate: Gate) -> type[BrowserHandler]:
 
 def start_browser(
     viewer: object,
-    host: str = "0.0.0.0",
+    host: str = "127.0.0.1",
     port: int = WEB_PORT,
 ) -> tuple[ThreadingHTTPServer, tuple[str, ...]]:
     server = ThreadingHTTPServer((host, port), make_handler(viewer, Gate()))

@@ -1604,10 +1604,13 @@ class WindowTests(unittest.TestCase):
             root.destroy()
 
     def test_failed_phone_login_restores_the_fields(self) -> None:
+        made: list[str] = []
+
         class Fake:
             def __init__(
                 self, host: str, username: str, password: str
             ) -> None:
+                made.append(host)
                 self.host = host
 
             def connect(self) -> None:
@@ -1646,6 +1649,43 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(view.username.get(), "admin")
                 self.assertEqual(view.password.get(), "")
                 self.assertEqual(view._signed_password, "secret")
+                self.assertFalse(
+                    view.web_login("192.168.1.20", "admin", "s\u00e9cret")
+                )
+                self.assertEqual(made, [])
+                view.session = None
+                self.assertFalse(
+                    view.web_login("192.168.1.20", "admin", "secret")
+                )
+                self.assertEqual(made, [])
+        finally:
+            root.destroy()
+
+    def test_browser_password_change_needs_the_current_one(self) -> None:
+        class Client:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, str]] = []
+
+            def set_password(self, old: str, new: str) -> None:
+                self.calls.append((old, new))
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "config.json"
+                )
+                client = Client()
+                view.session = client
+                view._signed_password = "secret"
+                form = {"new": "next", "confirm": "next", "current": "x"}
+                view._web_action("password", form)
+                self.assertEqual(client.calls, [])
+                form["current"] = "secret"
+                view._web_action("password", form)
+                self.assertEqual(client.calls, [("secret", "next")])
+                self.assertEqual(view._signed_password, "next")
         finally:
             root.destroy()
 
@@ -2901,14 +2941,20 @@ class ReviewTests(unittest.TestCase):
             view._signed_password = "secret"
             view.password.set("")
             view._web_action(
-                "password", {"new": "next-one", "confirm": "other"}
+                "password",
+                {"new": "next-one", "confirm": "other", "current": "secret"},
             )
             self.assertEqual(fake.calls, [])
             self.assertEqual(
                 view.status.get(), "New password does not match"
             )
             view._web_action(
-                "password", {"new": "next-one", "confirm": "next-one"}
+                "password",
+                {
+                    "new": "next-one",
+                    "confirm": "next-one",
+                    "current": "secret",
+                },
             )
             self.assertEqual(fake.calls, [("secret", "next-one")])
             self.assertEqual(view._signed_password, "next-one")
@@ -3054,6 +3100,115 @@ class ReviewTests(unittest.TestCase):
             blocked = conn.getresponse()
             blocked.read()
             self.assertEqual(blocked.status, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class WebSignInTests(unittest.TestCase):
+    def test_host_header_must_be_an_address(self) -> None:
+        from mipc_local.web import host_ok
+
+        self.assertTrue(host_ok("127.0.0.1:8780"))
+        self.assertTrue(host_ok("localhost:8780"))
+        self.assertTrue(host_ok("192.168.1.5:8780"))
+        self.assertTrue(host_ok("192.168.1.5"))
+        self.assertFalse(host_ok("evil.example:8780"))
+        self.assertFalse(host_ok("8.8.8.8:8780"))
+        self.assertFalse(host_ok("[::1]:8780"))
+        self.assertFalse(host_ok(""))
+        self.assertFalse(host_ok(None))
+
+    def test_gate_close_all_ends_every_session(self) -> None:
+        from mipc_local.web import Gate
+
+        gate = Gate()
+        token, csrf = gate.open(100.0)
+        other, _ = gate.open(100.0)
+        self.assertTrue(gate.allow(token, csrf, 101.0))
+        gate.close(other)
+        self.assertIsNone(gate.csrf_for(other, 101.0))
+        gate.close_all()
+        self.assertFalse(gate.allow(token, csrf, 101.0))
+
+    def test_browser_lan_is_off_until_chosen(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            save_config(path, "192.168.1.20", "admin")
+            self.assertNotIn("browser_lan", load_config(path))
+            save_config(path, "192.168.1.20", "admin", lan=True)
+            self.assertTrue(load_config(path)["browser_lan"])
+            save_config(path, "192.168.1.20", "admin")
+            self.assertTrue(load_config(path)["browser_lan"])
+            save_config(path, "192.168.1.20", "admin", lan=False)
+            self.assertNotIn("browser_lan", load_config(path))
+
+    def test_page_refuses_names_and_signs_out(self) -> None:
+        import http.client
+
+        from mipc_local.web import start_browser
+
+        class Fake:
+            def web_view(self) -> dict[str, str]:
+                return {"status": "Connected"}
+
+            def web_login(
+                self, host: str, username: str, password: str
+            ) -> bool:
+                return password == "secret"
+
+            def web_control(self, action: str, form: dict[str, str]) -> str:
+                return "Connected"
+
+            def web_jpeg(self) -> bytes:
+                return b""
+
+        server, urls = start_browser(Fake(), port=0)
+        try:
+            self.assertEqual(server.server_address[0], "127.0.0.1")
+            port = int(server.server_address[1])
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/", headers={"Host": f"evil.example:{port}"})
+            named = conn.getresponse()
+            named.read()
+            self.assertEqual(named.status, 403)
+            conn.request("GET", "/")
+            first = conn.getresponse()
+            body = first.read()
+            login_cookie = (first.getheader("Set-Cookie") or "").split(";")[0]
+            form_type = "application/x-www-form-urlencoded"
+            conn.request(
+                "POST",
+                "/login",
+                "host=&username=&password=secret&login=" + login_value(body),
+                {"Content-Type": form_type, "Cookie": login_cookie},
+            )
+            signed = conn.getresponse()
+            page = signed.read()
+            self.assertEqual(signed.status, 200)
+            self.assertIn(b'action="/logout"', page)
+            self.assertIn(b'name="current"', page)
+            cookie = (signed.getheader("Set-Cookie") or "").split(";")[0]
+            marker = b'name="csrf" value="'
+            start = page.index(marker) + len(marker)
+            csrf = page[start:page.index(b'"', start)].decode()
+            conn.request("GET", "/state", headers={"Cookie": cookie})
+            state = conn.getresponse()
+            state.read()
+            self.assertEqual(state.status, 200)
+            conn.request(
+                "POST",
+                "/logout",
+                "csrf=" + csrf,
+                {"Content-Type": form_type, "Cookie": cookie},
+            )
+            out = conn.getresponse()
+            out.read()
+            self.assertEqual(out.status, 200)
+            conn.request("GET", "/state", headers={"Cookie": cookie})
+            after = conn.getresponse()
+            after.read()
+            self.assertEqual(after.status, 401)
         finally:
             server.shutdown()
             server.server_close()

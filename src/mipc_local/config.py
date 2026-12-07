@@ -74,6 +74,11 @@ def copy_enabled(data: dict) -> bool:
     return value
 
 
+def browser_lan(data: dict) -> bool:
+    """Other devices may open the browser page. Off unless chosen."""
+    return data.get("browser_lan") is True
+
+
 def segment_choice(data: dict) -> int:
     value = data.get("segment_minutes")
     if isinstance(value, bool) or value not in SEGMENT_MINUTES:
@@ -128,6 +133,8 @@ def load_config(path) -> dict:
         loaded["window_height"] = size[1]
     if isinstance(data.get("copy_to_pc"), bool):
         loaded["copy_to_pc"] = data["copy_to_pc"]
+    if browser_lan(data):
+        loaded["browser_lan"] = True
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -154,6 +161,7 @@ def save_config(
     sliders: dict[str, int] | None = None,
     footage_dir: str | None = None,
     picture_size: str | None = None,
+    lan: bool | None = None,
 ) -> None:
     file = Path(path)
     previous = _read(file)
@@ -177,6 +185,10 @@ def save_config(
             payload["copy_to_pc"] = previous["copy_to_pc"]
     elif isinstance(copy, bool):
         payload["copy_to_pc"] = copy
+    if lan is None:
+        lan = browser_lan(previous)
+    if lan is True:
+        payload["browser_lan"] = True
     if sliders is None:
         kept = slider_values(previous)
     else:
