@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 from mipc_local.archive import FOOTAGE, saved_copies
 from mipc_local.guard import assert_lan_host
 from mipc_local.play import (
+    READ_TIMEOUT_US,
     MotionMeter,
     drain,
     find_ffmpeg,
@@ -973,6 +974,8 @@ def card_command(ffmpeg: str, url: str, pipe: str | None) -> list[str]:
         "1000000",
         "-probesize",
         "32768",
+        "-rw_timeout",
+        READ_TIMEOUT_US,
         "-i",
         url,
         "-map",
