@@ -21,6 +21,7 @@ from mipc_local.config import (
     footage_choice,
     load_config,
     picture_choice,
+    picture_only,
     save_config,
     segment_choice,
     slider_values,
@@ -406,6 +407,8 @@ class Viewer:
         self.alarm = tk.BooleanVar(value=False)
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
+        self.picture_only = tk.BooleanVar(value=picture_only(stored))
+        self._fullscreen = False
         self.segment = tk.StringVar(
             value=f"{segment_choice(stored)} min"
         )
@@ -526,9 +529,23 @@ class Viewer:
             secret, text="Set password", command=self.change_password
         ).grid(row=2, column=1, sticky="ew", pady=(8, 0))
         self._hardware_form(bottom)
-        ttk.Label(
-            self.root, textvariable=self.status, padding=(12, 8)
-        ).grid(row=3, column=0, sticky="ew")
+        line = ttk.Frame(self.root, padding=(12, 7))
+        line.grid(row=3, column=0, sticky="ew")
+        line.columnconfigure(0, weight=1)
+        ttk.Label(line, textvariable=self.status).grid(
+            row=0, column=0, sticky="ew"
+        )
+        ttk.Checkbutton(
+            line,
+            text="Picture only",
+            variable=self.picture_only,
+            command=self._apply_view,
+        ).grid(row=0, column=1, sticky="e")
+        self._panels = (controls, bottom)
+        self.stage.bind("<Double-Button-1>", self._toggle_view)
+        self.root.bind("<F11>", self._toggle_fullscreen)
+        self.root.bind("<Escape>", self._leave_views)
+        self._show_panels()
         size = self._restored
         if size is None:
             self.root.geometry(DEFAULT_WINDOW)
@@ -1602,8 +1619,53 @@ class Viewer:
         except tk.TclError:
             return
 
+    def _show_panels(self) -> None:
+        for panel in self._panels:
+            if self.picture_only.get():
+                panel.grid_remove()
+            else:
+                panel.grid()
+
+    def _apply_view(self) -> None:
+        self._show_panels()
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                only_picture=bool(self.picture_only.get()),
+            )
+        except (OSError, ValueError):
+            return
+
+    def _toggle_view(self, _event: object = None) -> str:
+        self.picture_only.set(not self.picture_only.get())
+        self._apply_view()
+        return "break"
+
+    def _set_fullscreen(self, on: bool) -> None:
+        self._fullscreen = on
+        try:
+            self.root.attributes("-fullscreen", on)
+        except tk.TclError:
+            self._fullscreen = False
+
+    def _toggle_fullscreen(self, _event: object = None) -> str:
+        self._set_fullscreen(not self._fullscreen)
+        return "break"
+
+    def _leave_views(self, _event: object = None) -> None:
+        if self._fullscreen:
+            self._set_fullscreen(False)
+        if self.picture_only.get():
+            self.picture_only.set(False)
+            self._apply_view()
+
     def _store_window(self) -> None:
         self._window_job = None
+        if self._fullscreen:
+            # Full screen is not the size to open with next time.
+            return
         size = window_size(
             {
                 "window_width": self.root.winfo_width(),
