@@ -22,7 +22,7 @@ import mipc_local.play as play
 import mipc_local.review as review
 from mipc_local.app import Viewer
 from mipc_local.config import load_config, save_config, window_size
-from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.guard import LanOnlyError, assert_lan_host, pin_stream
 from mipc_local.play import find_ffmpeg
 from mipc_local.review import (
     CardAudio,
@@ -102,6 +102,23 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(LanOnlyError):
             assert_lan_host("camera.lan", resolver=public)
         self.assertEqual(assert_lan_host("Camera.LAN", resolver=private), "192.168.0.8")
+
+    def test_pin_stream_keeps_an_ip_and_rewrites_a_name(self) -> None:
+        def one(
+            _host: str, _port: object
+        ) -> list[tuple[object, ...]]:
+            return [(None, None, None, None, ("192.168.1.9", 0))]
+
+        same = "rtmp://192.168.1.9/live"
+        self.assertEqual(pin_stream(same, one), same)
+        self.assertEqual(
+            pin_stream("rtmp://cam.example:1935/live/main", one),
+            "rtmp://192.168.1.9:1935/live/main",
+        )
+        with self.assertRaises(LanOnlyError) as caught:
+            pin_stream("http://192.168.1.9/live", one)
+        self.assertNotIn("http://", str(caught.exception))
+        self.assertNotIn("192.168.1.9", str(caught.exception))
 
 
 class TimeoutClient:
@@ -206,6 +223,39 @@ class SessionTests(unittest.TestCase):
             session.stream_url("p2")
         session.nudge(1, -1)
         self.assertEqual(session._client.moved, (1, -1))
+
+    def test_stream_url_pins_the_checked_address(self) -> None:
+        def one(
+            _host: str, _port: object
+        ) -> list[tuple[object, ...]]:
+            return [(None, None, None, None, ("192.168.1.9", 0))]
+
+        session = Session(
+            "10.1.1.1",
+            "admin",
+            "secret",
+            client_factory=ImageClient,
+            resolver=one,
+        )
+        session.connect()
+
+        def named(_token: str = "p0") -> str:
+            return "rtmp://cam.example:1935/live/main"
+
+        install(session._client, "get_rtmp_stream", named)
+        self.assertEqual(
+            session.stream_url(),
+            "rtmp://192.168.1.9:1935/live/main",
+        )
+
+        def web(_token: str = "p0") -> str:
+            return "http://192.168.1.9/live"
+
+        install(session._client, "get_rtmp_stream", web)
+        with self.assertRaises(StreamError) as caught:
+            session.stream_url()
+        self.assertNotIn("http://", str(caught.exception))
+        self.assertNotIn("192.168.1.9", str(caught.exception))
 
     def test_refuses_empty_login_and_early_snapshot(self):
         with self.assertRaises(LanOnlyError):
@@ -414,6 +464,10 @@ class PlayTests(unittest.TestCase):
             decode_command("ffmpeg", "rtmp://8.8.8.8/live/secret")
         self.assertNotIn("secret", str(caught.exception))
         self.assertNotIn("rtmp://", str(caught.exception))
+        with self.assertRaises(LanOnlyError) as http:
+            decode_command("ffmpeg", "http://192.168.1.9/live")
+        self.assertNotIn("http://", str(http.exception))
+        self.assertNotIn("192.168.1.9", str(http.exception))
 
     def test_parse_size_and_short_read(self):
         from io import BytesIO

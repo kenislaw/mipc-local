@@ -2,6 +2,8 @@
 
 import ipaddress
 import socket
+from collections.abc import Callable
+from urllib.parse import urlparse, urlunparse
 
 
 class LanOnlyError(ValueError):
@@ -82,3 +84,26 @@ def assert_lan_host(raw, resolver=None):
     # Use the address we checked, so a later DNS change cannot redirect the session.
     chosen = str(v4[0])
     return chosen if not port else f"{chosen}:{port}"
+
+
+def pin_stream(
+    url: str, resolver: Callable[..., object] | None = None
+) -> str:
+    """RTMP URL using the private IPv4 that was checked.
+
+    An address that is already that IPv4 is returned unchanged.
+    """
+    parsed = urlparse(url)
+    if (
+        parsed.scheme != "rtmp"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise LanOnlyError("Stream URL is not RTMP")
+    pinned = assert_lan_host(parsed.hostname, resolver=resolver)
+    host = pinned.split(":", 1)[0]
+    if parsed.hostname == host:
+        return url
+    port = f":{parsed.port}" if parsed.port else ""
+    return urlunparse(parsed._replace(netloc=host + port))

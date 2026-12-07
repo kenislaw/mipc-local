@@ -11,9 +11,8 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
-from urllib.parse import urlparse
 
-from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.guard import pin_stream
 
 CUDA_DEVICE = "0"
 START_TIMEOUT_S = 4
@@ -42,15 +41,12 @@ def find_ffmpeg(
     return None
 
 
-def _host(url: str) -> None:
-    host = urlparse(url).hostname
-    if not host:
-        raise LanOnlyError("Stream URL has no host")
-    assert_lan_host(host)
+def _host(url: str) -> str:
+    return pin_stream(url)
 
 
 def decode_command(ffmpeg: str, url: str) -> list[str]:
-    _host(url)
+    chosen = _host(url)
     return [
         ffmpeg,
         "-hide_banner",
@@ -70,7 +66,7 @@ def decode_command(ffmpeg: str, url: str) -> list[str]:
         "-rtmp_buffer",
         RTMP_BUFFER_MS,
         "-i",
-        url,
+        chosen,
         "-an",
         "-fps_mode",
         "passthrough",

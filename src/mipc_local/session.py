@@ -3,22 +3,20 @@
 import logging
 from urllib.parse import urlparse
 
-from mipc_local.guard import LanOnlyError, assert_lan_host
+from mipc_local.guard import LanOnlyError, assert_lan_host, pin_stream
 from mipc_local.hardware import (
+    AlarmSetup,
     HardwareError,
     HardwareState,
     ImageSetup,
     MicSetup,
     MiscSetup,
-    SpeakerSetup,
-    AlarmSetup,
     MotionSetup,
+    SpeakerSetup,
     ack_error,
     alarm_set,
     disk_action,
     disk_set,
-    replay_open,
-    replay_token,
     image_get,
     image_set,
     level as check_level,
@@ -27,6 +25,8 @@ from mipc_local.hardware import (
     motion_set,
     parse_hardware,
     record_task_set,
+    replay_open,
+    replay_token,
     sess,
     speaker_get,
     speaker_set,
@@ -117,11 +117,10 @@ class Session:
         url = self._client.get_rtmp_stream(token)
         if not isinstance(url, str) or not url:
             raise StreamError("Camera did not return a stream URL")
-        host = urlparse(url).hostname
-        if not host:
-            raise StreamError("Stream URL has no host")
-        assert_lan_host(host, resolver=self._resolver)
-        return url
+        parsed = urlparse(url)
+        if parsed.scheme != "rtmp" or not parsed.hostname:
+            raise StreamError("Camera did not return a stream URL")
+        return pin_stream(url, resolver=self._resolver)
 
     def nudge(self, tilt_x, tilt_y):
         if self._client is None:
@@ -345,11 +344,10 @@ class Session:
         url = data.get("url")
         if not isinstance(url, str) or not url:
             raise StreamError("Camera did not return a stream URL")
-        host = urlparse(url).hostname
-        if not host:
-            raise StreamError("Stream URL has no host")
-        assert_lan_host(host, resolver=self._resolver)
-        return url
+        parsed = urlparse(url)
+        if parsed.scheme != "rtmp" or not parsed.hostname:
+            raise StreamError("Camera did not return a stream URL")
+        return pin_stream(url, resolver=self._resolver)
 
     def _hardware_client(self):
         if self._client is None:
