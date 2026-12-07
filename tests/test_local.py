@@ -32,6 +32,10 @@ from mipc_local.session import (
 from mipc_local.web import app_page, login_page
 
 
+def install(obj: object, name: str, value: object) -> None:
+    setattr(obj, name, value)
+
+
 def tiny_jpeg():
     buf = io.BytesIO()
     Image.new("RGB", (2, 2), "red").save(buf, "JPEG")
@@ -686,9 +690,9 @@ class WatchPaceTests(unittest.TestCase):
             def snap(_gen: int) -> None:
                 log.append("snap")
 
-            setattr(view, "_stream_loop", stream)
-            setattr(view, "_hold_stream", hold)
-            setattr(view, "_one_snapshot", snap)
+            install(view, "_stream_loop", stream)
+            install(view, "_hold_stream", hold)
+            install(view, "_one_snapshot", snap)
             view._watch_gen = 1
             view._watch_stop.clear()
             view._stream_free_at = 0
@@ -1770,8 +1774,8 @@ class WindowTests(unittest.TestCase):
             def start_watch() -> None:
                 calls.append("watch")
 
-            setattr(view, "_start_copy", start_copy)
-            setattr(view, "_start_watch", start_watch)
+            install(view, "_start_copy", start_copy)
+            install(view, "_start_watch", start_watch)
             view._apply_picture()
             self.assertEqual(calls, ["copy"])
             self.assertEqual(
