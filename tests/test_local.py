@@ -3,15 +3,20 @@
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
 import tkinter as tk
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO, cast
 
 from PIL import Image
 
+import mipc_local.play as play
 from mipc_local.app import Viewer
 from mipc_local.config import load_config, save_config, window_size
 from mipc_local.guard import LanOnlyError, assert_lan_host
@@ -25,6 +30,10 @@ from mipc_local.session import (
     StreamError,
 )
 from mipc_local.web import app_page, login_page
+
+
+def install(obj: object, name: str, value: object) -> None:
+    setattr(obj, name, value)
 
 
 def tiny_jpeg():
@@ -651,6 +660,150 @@ class WatchPaceTests(unittest.TestCase):
             )
         finally:
             play.find_ffmpeg = previous
+            root.destroy()
+
+    def test_a_stopped_watch_does_not_extend_the_gap(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        previous = play.find_ffmpeg
+
+        def found(
+            which: Callable[[str], str | None] = shutil.which,
+            candidates: tuple[str, ...] | None = None,
+        ) -> str | None:
+            del which, candidates
+            return "ffmpeg"
+
+        play.find_ffmpeg = found
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            log: list[str] = []
+
+            def stream(_gen: int, _copying: bool) -> bool:
+                view._watch_gen += 1
+                return False
+
+            def hold() -> None:
+                log.append("hold")
+
+            def snap(_gen: int) -> None:
+                log.append("snap")
+
+            install(view, "_stream_loop", stream)
+            install(view, "_hold_stream", hold)
+            install(view, "_one_snapshot", snap)
+            view._watch_gen = 1
+            view._watch_stop.clear()
+            view._stream_free_at = 0
+            view._watch_loop(1)
+            self.assertEqual(log, [])
+        finally:
+            play.find_ffmpeg = previous
+            root.destroy()
+
+    def test_an_open_that_is_still_starting_keeps_the_gap(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        release = threading.Event()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+            started = threading.Event()
+
+            def hang() -> None:
+                started.set()
+                release.wait(2)
+
+            thread = threading.Thread(target=hang)
+            thread.start()
+            self.assertTrue(started.wait(2))
+            view._watch_thread = thread
+            view._player = None
+            view._decode = None
+            view._stream_free_at = 0
+            view._stop_watch()
+            self.assertGreater(
+                view._stream_free_at, time.monotonic() + 10
+            )
+        finally:
+            release.set()
+            root.destroy()
+
+    def test_copy_waits_out_the_gap_and_drops_a_late_open(self) -> None:
+        class Cam:
+            def stream_url(self, token: str = "p0") -> str:
+                del token
+                return "rtmp://192.168.1.9/live"
+
+        class Dummy:
+            stderr = None
+
+        root = tk.Tk()
+        root.withdraw()
+        previous_open = play.open_player
+        previous_find = play.find_ffmpeg
+        previous_stop = play.stop_player
+
+        def found(
+            which: Callable[[str], str | None] = shutil.which,
+            candidates: tuple[str, ...] | None = None,
+        ) -> str | None:
+            del which, candidates
+            return "ffmpeg"
+
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, config_file=Path(folder) / "c.json")
+                view.footage_dir.set(folder)
+            view.watch.set(False)
+            view.session = Cam()
+            play.find_ffmpeg = found
+            opened: list[float] = []
+
+            def open_player(
+                command: list[str],
+                stdin: BinaryIO | int | None = None,
+            ) -> subprocess.Popen[bytes]:
+                del command, stdin
+                opened.append(time.monotonic())
+                view._copy_gen += 1
+                raise OSError("stopped")
+
+            play.open_player = open_player
+            start = time.monotonic()
+            view._stream_free_at = start + 0.25
+            view._copy_gen = 1
+            view._copy_stop.clear()
+            view._copy_loop(1)
+            self.assertEqual(len(opened), 1)
+            self.assertGreaterEqual(opened[0], start + 0.2)
+            stopped: list[subprocess.Popen[bytes]] = []
+
+            def open_late(
+                command: list[str],
+                stdin: BinaryIO | int | None = None,
+            ) -> subprocess.Popen[bytes]:
+                del command, stdin
+                view._copy_gen += 1
+                return cast(subprocess.Popen[bytes], Dummy())
+
+            def halt(player: subprocess.Popen[bytes]) -> None:
+                stopped.append(player)
+
+            play.open_player = open_late
+            play.stop_player = halt
+            view._stream_free_at = 0
+            view._copy_gen = 1
+            view._copy_stop.clear()
+            view._copy_player = None
+            view._copy_loop(1)
+            self.assertIsNone(view._copy_player)
+            self.assertEqual(len(stopped), 1)
+        finally:
+            play.open_player = previous_open
+            play.find_ffmpeg = previous_find
+            play.stop_player = previous_stop
             root.destroy()
 
 
@@ -1593,6 +1746,59 @@ class WindowTests(unittest.TestCase):
                 view.session = listed
                 source.record_spans(1_700_000_000, 1_700_000_010)
                 self.assertTrue(listed.held)
+        finally:
+            root.destroy()
+
+    def test_picture_change_resumes_copy_when_watch_is_off(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "c.json"
+                )
+
+            class Cam:
+                def stream_url(self, token: str = "p0") -> str:
+                    del token
+                    return "rtmp://192.168.1.9/live"
+
+            view.watch.set(False)
+            view.copy_pc.set(True)
+            view.session = Cam()
+            calls: list[str] = []
+
+            def start_copy() -> None:
+                calls.append("copy")
+
+            def start_watch() -> None:
+                calls.append("watch")
+
+            install(view, "_start_copy", start_copy)
+            install(view, "_start_watch", start_watch)
+            view._apply_picture()
+            self.assertEqual(calls, ["copy"])
+            self.assertEqual(
+                view.status.get(), "Picture size saved."
+            )
+        finally:
+            root.destroy()
+
+    def test_snapshot_clears_the_motion_box(self) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root, config_file=Path(folder) / "c.json"
+                )
+            view._motion_box = (0, 0, 16, 16)
+            view._frame_size = (1280, 720)
+            view._show(tiny_jpeg())
+            self.assertIsNone(view._motion_box)
+            jpeg = view._jpeg
+            assert isinstance(jpeg, bytes)
+            self.assertTrue(jpeg.startswith(b"\xff\xd8"))
         finally:
             root.destroy()
 
