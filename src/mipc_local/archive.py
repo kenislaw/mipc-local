@@ -88,47 +88,24 @@ def copy_command(
     ]
 
 
-def tee_spec(pattern: str, seconds: int) -> str:
-    escaped = pattern.replace("\\", "/").replace(":", r"\:")
-    return (
-        "[f=segment:segment_time="
-        + str(seconds)
-        + ":segment_format=mp4:segment_format_options="
-        + SEGMENT_FLAGS
-        + ":reset_timestamps=1:strftime=1]"
-        + escaped
-        + "|[f=mpegts]pipe:1"
-    )
-
-
-def tee_command(
+def copy_pipe_command(
     ffmpeg: str, url: str, pattern: str, seconds: int
 ) -> list[str]:
-    chosen = _host(url)
-    segment_seconds(seconds // 60)
-    return [
-        ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-analyzeduration",
-        "1000000",
-        "-probesize",
-        "32768",
-        "-rw_timeout",
-        READ_TIMEOUT_US,
-        "-rtmp_buffer",
-        RTMP_BUFFER_MS,
-        "-i",
-        chosen,
+    """Copy to files, and send the picture alone to a pipe for Watch.
+
+    Two outputs, not one tee: a muxer with sound waits for sound before
+    it writes a picture, and the camera's sound has gaps (#119). NUT
+    marks where each packet ends, so the decoder need not wait for the
+    next picture as it must with MPEG-TS.
+    """
+    return copy_command(ffmpeg, url, pattern, seconds) + [
         "-map",
-        "0",
+        "0:v",
         "-c",
         "copy",
         "-f",
-        "tee",
-        tee_spec(pattern, seconds),
+        "nut",
+        "pipe:1",
     ]
 
 
@@ -149,6 +126,10 @@ def decode_pipe_command(ffmpeg: str) -> list[str]:
         "0",
         "-c:v",
         "h264_cuvid",
+        "-flags",
+        "low_delay",
+        "-f",
+        "nut",
         "-i",
         "pipe:0",
         "-an",
