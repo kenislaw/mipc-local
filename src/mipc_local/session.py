@@ -5,6 +5,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 from mipc_local.device import (
+    DETAIL_CALLS,
     DeviceFacts,
     Overlay,
     clock_set,
@@ -13,6 +14,7 @@ from mipc_local.device import (
     parse_clock,
     parse_device,
     parse_overlay,
+    redact,
 )
 from mipc_local.guard import LanOnlyError, assert_lan_host, pin_stream
 from mipc_local.hardware import (
@@ -417,6 +419,21 @@ class Session:
 
     def restart(self) -> None:
         self._sess_rpc("ccm_reboot")
+
+    def read_details(self) -> dict[str, object]:
+        """The camera's answers to read calls, private fields removed."""
+        client = self._hardware_client()
+        serial = str(client.get_device_sn() or "")
+        found: dict[str, object] = {}
+        for name, extra in DETAIL_CALLS:
+            data = {**sess(client.nid(), serial), **extra}
+            try:
+                found[name] = self._hardware_rpc(client, name, data)
+            except Exception as exc:
+                found[name] = {"refused": str(exc)}
+        cleaned = redact(found, serial)
+        assert isinstance(cleaned, dict)
+        return cleaned
 
     def _sess_rpc(self, name: str) -> dict:
         client = self._hardware_client()

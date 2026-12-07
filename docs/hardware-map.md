@@ -35,7 +35,7 @@ The viewer also has controls that use no camera call. They work on this PC: Pict
 
 ## Not in the viewer yet
 
-Each row says what is missing before the part can be added.
+Each row says what is missing before the part can be added. Save camera details, in Settings, saves the camera's answers to the read calls in this table, without private fields.
 
 | Part | Calls | What is missing |
 |:--|:--|:--|
