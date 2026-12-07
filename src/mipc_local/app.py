@@ -1516,6 +1516,17 @@ class Viewer:
             threading.Thread(
                 target=browser.shutdown, name="mipc-web-stop", daemon=True
             ).start()
+        footage = getattr(self, "_footage", None)
+        if footage is not None:
+            try:
+                exists = bool(footage.window.winfo_exists())
+            except tk.TclError:
+                exists = False
+            if exists:
+                try:
+                    footage.close()
+                except tk.TclError:
+                    pass
         self._stop_watch()
         self._stop_copy()
         self._cancel_window_timer()

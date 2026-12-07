@@ -572,7 +572,17 @@ def local_clips(folder: Path) -> tuple[Clip, ...]:
         end = _clip_end(path, start, stat.st_size, stat.st_mtime)
         found.append(Clip(path, start, end))
     found.sort(key=lambda clip: clip.start)
-    return tuple(found)
+    limited: list[Clip] = []
+    for index, clip in enumerate(found):
+        end = clip.end
+        if index + 1 < len(found) and end > found[index + 1].start:
+            end = found[index + 1].start
+        if end < clip.start:
+            end = clip.start
+        limited.append(
+            Clip(clip.path, clip.start, end, clip.cid, clip.sid)
+        )
+    return tuple(limited)
 
 
 def gap_intervals(
@@ -595,12 +605,13 @@ def gap_intervals(
 def local_at(
     clips: tuple[Clip, ...], moment: float
 ) -> tuple[Clip, float] | None:
-    """The copy that contains moment, and how far into that file."""
+    """The latest copy that contains moment, and how far into it."""
+    found: tuple[Clip, float] | None = None
     for clip in clips:
         end = clip.end if clip.end >= clip.start else clip.start
         if clip.start <= moment <= end:
-            return clip, max(0.0, moment - clip.start)
-    return None
+            found = (clip, max(0.0, moment - clip.start))
+    return found
 
 
 def card_clips(segments: SegmentList) -> tuple[Clip, ...]:
@@ -1009,6 +1020,8 @@ def _kernel():
     library.ReadFile.restype = wintypes.BOOL
     library.CloseHandle.argtypes = [wintypes.HANDLE]
     library.CloseHandle.restype = wintypes.BOOL
+    library.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    library.CancelIoEx.restype = wintypes.BOOL
     return library
 
 
@@ -1139,6 +1152,7 @@ class CardAudio:
         self._playing = playing
         self._quit = threading.Event()
         self._ready = threading.Event()
+        self._handle: object | None = None
         self._thread = threading.Thread(
             target=self._loop, name="mipc-replay-audio", daemon=True
         )
@@ -1150,6 +1164,9 @@ class CardAudio:
     def stop(self) -> None:
         self._quit.set()
         # This event is the shared run flag. Do not set it.
+        handle = self._handle
+        if handle is not None:
+            _kernel().CancelIoEx(handle, None)
         try:
             with open(self.path, "wb", buffering=0) as pipe:
                 pipe.write(b"")
@@ -1159,6 +1176,7 @@ class CardAudio:
 
     def _loop(self) -> None:
         handle = _create_pipe(self.path)
+        self._handle = handle
         self._ready.set()
         if handle is None:
             return
@@ -1603,10 +1621,13 @@ class FootageWindow:
         self._play(clip, offset)
 
     def _seek_target(self, moment: float) -> tuple[Clip, float] | None:
+        found: tuple[Clip, float] | None = None
         for clip in self._clips:
             end = clip.end if clip.end >= clip.start else clip.start
             if clip.start <= moment <= end:
-                return clip, max(0.0, moment - clip.start)
+                found = (clip, max(0.0, moment - clip.start))
+        if found is not None:
+            return found
         later = [clip for clip in self._clips if clip.start > moment]
         if later:
             return later[0], 0.0
@@ -1620,10 +1641,15 @@ class FootageWindow:
             return
         width = self._bar_width()
         moment = self._origin + (event.x / width) * self._span
+        chosen: Clip | None = None
+        offset = 0.0
         for clip in self._clips:
             if clip.start <= moment <= clip.end:
-                self._play(clip, max(0.0, moment - clip.start))
-                return
+                chosen = clip
+                offset = max(0.0, moment - clip.start)
+        if chosen is not None:
+            self._play(chosen, offset)
+            return
         self.status.set("No recording in that gap.")
         if self._alive:
             return
@@ -1780,14 +1806,18 @@ class FootageWindow:
                 return
             self._audio = audio
         try:
+            card = command is None
             if command is None:
                 if clip is None:
-                    self._fail_later("Playback stopped")
+                    self._fail_later("Playback stopped", generation)
                     return
-                command = self._card_command(clip, ffmpeg, pipe)
+                command = self._card_command(
+                    clip, ffmpeg, pipe, generation
+                )
             if command is None or generation != self._play_gen:
                 return
-            self._opened = True
+            if card:
+                self._opened = True
             player = open_player(command)
             with self._lock:
                 if generation != self._play_gen:
@@ -1824,8 +1854,9 @@ class FootageWindow:
                     pass
                 offer(None)
 
-            reader = threading.Thread(target=prime, daemon=True)
-            reader.start()
+            started = threading.Thread(target=prime, daemon=True)
+            reader = started
+            started.start()
             deadline = time.monotonic() + 4
             while "size" not in found and time.monotonic() < deadline:
                 if generation != self._play_gen or player.poll() is not None:
@@ -1845,9 +1876,11 @@ class FootageWindow:
                     try:
                         item = packets.get(timeout=0.2)
                     except queue.Empty:
+                        if generation != self._play_gen:
+                            return None
                         if (
-                            generation != self._play_gen
-                            or player.poll() is not None
+                            player.poll() is not None
+                            and not started.is_alive()
                         ):
                             return None
                         continue
@@ -1880,7 +1913,7 @@ class FootageWindow:
             natural = False
             incomplete = False
             if generation == self._play_gen:
-                self._fail_later("Playback stopped")
+                self._fail_later("Playback stopped", generation)
         finally:
             self._release_own(audio, player)
             if reader is not None:
@@ -1898,27 +1931,30 @@ class FootageWindow:
                     if local
                     else "The card sent no picture"
                 )
-                self._fail_later(note)
+                self._fail_later(note, generation)
             elif natural and generation == self._play_gen:
                 self._finish_later(generation)
 
     def _card_command(
-        self, clip: Clip, ffmpeg: str, pipe: str
+        self, clip: Clip, ffmpeg: str, pipe: str, generation: int
     ) -> list[str] | None:
         if self.session is None or not hasattr(self.session, "replay_url"):
-            self._fail_later("Connect first")
+            self._fail_later("Connect first", generation)
             return None
         try:
             url = self.session.replay_url(clip.cid, clip.sid)
             return card_command(ffmpeg, url, pipe)
         except Exception:
-            self._fail_later("Playback stopped")
+            self._fail_later("Playback stopped", generation)
             return None
 
-    def _fail_later(self, text: str) -> None:
+    def _fail_later(self, text: str, generation: int) -> None:
         try:
             self.window.after(
-                0, lambda note=text: self._play_failed(note)
+                0,
+                lambda note=text, gen=generation: self._play_failed(
+                    note, gen
+                ),
             )
         except tk.TclError:
             return
@@ -1939,7 +1975,9 @@ class FootageWindow:
         if player is not None:
             stop_player(player)
 
-    def _play_failed(self, text: str) -> None:
+    def _play_failed(self, text: str, generation: int) -> None:
+        if generation != self._play_gen:
+            return
         self._alive = False
         self._run.clear()
         self.transport.set("Start")
@@ -2004,4 +2042,4 @@ class FootageWindow:
             percent = self._motion.read(payload, time.monotonic())
             self.motion.set("Sampled " + motion_word(percent))
         except (tk.TclError, ValueError):
-            self.status.set("Playback stopped")
+            return
