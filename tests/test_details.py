@@ -54,7 +54,7 @@ class DetailTests(unittest.TestCase):
             {
                 "SN": "x",
                 "conf": [{"ssid": "home", "Password": "p", "level": 3}],
-                "text": f"cam {SERIAL}",
+                "note": f"cam {SERIAL}",
                 "nested": {"wifi": {"key": "k", "mode": "sta"}},
             },
             SERIAL,
@@ -63,7 +63,7 @@ class DetailTests(unittest.TestCase):
             cleaned,
             {
                 "conf": [{"level": 3}],
-                "text": "cam [serial]",
+                "note": "cam [serial]",
                 "nested": {"wifi": {"mode": "sta"}},
             },
         )
@@ -85,6 +85,65 @@ class DetailTests(unittest.TestCase):
         self.assertEqual(details["ccm_dev_info_get"]["model"], "C3")
         self.assertIn("[serial]", details["ccm_schedule_get"]["refused"])
         self.assertEqual(dict(client.calls)["ccm_img_get"]["dtoken"], "vs0")
+
+
+class TransportClient(Client):
+    """Raises like requests does: the message carries the request URL."""
+
+    def run_rpc(self, name: str, data: dict) -> dict:
+        self.calls.append((name, dict(data)))
+        if name == "ccm_motion_mask_get":
+            raise OSError(
+                "404 Client Error: Not Found for url: http://192.168.1.9/"
+                f"ccm/{name}.js?dsess_nid=nid-secret&dsess_sn={SERIAL}"
+            )
+        return super().run_rpc(name, data)
+
+
+class TransportTests(unittest.TestCase):
+    def test_a_transport_error_keeps_no_url_and_stops(self) -> None:
+        client = TransportClient()
+        session = Session("192.168.1.9", "admin", "secret")
+        session._client = client
+        details = session.read_details()
+        text = json.dumps(details)
+        for private in ("192.168.1.9", "nid-secret", SERIAL, "http"):
+            self.assertNotIn(private, text)
+        self.assertEqual(details["ccm_motion_mask_get"], {"no_answer": "OSError"})
+        names = [name for name, _data in client.calls]
+        self.assertEqual(names[-1], "ccm_motion_mask_get")
+        self.assertIn("not_read", details["ccm_alert_action_get"])
+
+    def test_no_serial_no_file(self) -> None:
+        client = Client()
+        client.get_device_sn = lambda: ""
+        session = Session("192.168.1.9", "admin", "secret")
+        session._client = client
+        with self.assertRaises(Exception):
+            session.read_details()
+        self.assertEqual(client.calls, [])
+
+    def test_partial_private_names(self) -> None:
+        cleaned = redact(
+            {
+                "wifi_mac": "aa",
+                "info": {"sys": ["pool.ntp.org"], "timezone": "UTC"},
+                "nick": "Our house",
+                "osd": {"text": "12 Some Street", "week": 1},
+                "p": [{"n": "SSID0", "v": "home"}, {"n": "fw", "v": "1"}],
+                "conf": {"matrix_width": 22},
+            },
+            SERIAL,
+        )
+        self.assertEqual(
+            cleaned,
+            {
+                "info": {"timezone": "UTC"},
+                "osd": {"week": 1},
+                "p": [{"n": "fw", "v": "1"}],
+                "conf": {"matrix_width": 22},
+            },
+        )
 
 
 class Host:

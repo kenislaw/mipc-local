@@ -424,13 +424,27 @@ class Session:
         """The camera's answers to read calls, private fields removed."""
         client = self._hardware_client()
         serial = str(client.get_device_sn() or "")
+        if not serial:
+            # Without it nothing could be replaced in free text.
+            raise HardwareError("Camera did not return its serial")
         found: dict[str, object] = {}
+        stopped = False
         for name, extra in DETAIL_CALLS:
+            if stopped:
+                found[name] = {"not_read": "an earlier call got no answer"}
+                continue
             data = {**sess(client.nid(), serial), **extra}
             try:
                 found[name] = self._hardware_rpc(client, name, data)
-            except Exception as exc:
+            except HardwareError as exc:
+                # The camera answered and refused: its reason is a code.
                 found[name] = {"refused": str(exc)}
+            except Exception as exc:
+                # Transport errors carry the request URL: address, session
+                # id and serial. Keep the kind only, and stop: a camera
+                # that does not answer would hold the lock for every call.
+                found[name] = {"no_answer": type(exc).__name__}
+                stopped = True
         cleaned = redact(found, serial)
         assert isinstance(cleaned, dict)
         return cleaned

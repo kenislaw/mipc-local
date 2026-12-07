@@ -236,31 +236,42 @@ PRIVATE_KEYS = frozenset(
         "user",
         "username",
         "local_ip",
+        # NTP servers, and text the owner typed: a house name can be there.
+        "sys",
+        "nick",
+        "text",
     )
 )
+# A key or pair name that contains one of these is private too, so
+# "wifi_mac" or "ssid0" goes with "mac" and "ssid".
+PRIVATE_PARTS = ("mac", "ssid", "passw", "psk", "mail", "phone")
+
+
+def _private(name: object) -> bool:
+    text = str(name).lower()
+    return text in PRIVATE_KEYS or any(part in text for part in PRIVATE_PARTS)
 
 
 def redact(value: object, serial: str) -> object:
     """Copy of a camera answer without private fields.
 
-    A key in PRIVATE_KEYS is dropped wherever it appears, and so is a
-    name/value pair (``{"n": ..., "v": ...}``) whose name is one. Any
-    other text that contains the serial has it replaced.
+    A private key (PRIVATE_KEYS, or a name containing PRIVATE_PARTS) is
+    dropped wherever it appears, and so is a name/value pair
+    (``{"n": ..., "v": ...}``) whose name is private. Any other text
+    that contains the serial has it replaced. This is a deny list: the
+    owner should still read the file before sharing it.
     """
     if isinstance(value, dict):
         return {
             str(key): redact(item, serial)
             for key, item in value.items()
-            if str(key).lower() not in PRIVATE_KEYS
+            if not _private(key)
         }
     if isinstance(value, list):
         return [
             redact(item, serial)
             for item in value
-            if not (
-                isinstance(item, dict)
-                and str(item.get("n", "")).lower() in PRIVATE_KEYS
-            )
+            if not (isinstance(item, dict) and _private(item.get("n", "")))
         ]
     if isinstance(value, str) and serial and serial in value:
         return value.replace(serial, "[serial]")
