@@ -2172,6 +2172,16 @@ class ReviewTests(unittest.TestCase):
             start = datetime(2026, 12, 6, 10, 0, 0).timestamp()
             os.utime(path, (start + 50_000, start + 50_000))
             self.assertEqual(media_seconds(path), 10.0)
+            whole = Path.read_bytes
+
+            def refuse(_self: Path) -> bytes:
+                raise AssertionError("read the whole clip")
+
+            Path.read_bytes = refuse  # type: ignore[method-assign]
+            try:
+                self.assertEqual(media_seconds(path), 10.0)
+            finally:
+                Path.read_bytes = whole  # type: ignore[method-assign]
             clips = local_clips(root)
             self.assertEqual(clips[0].end, start + 10)
             later = root / "20261206-110000.mp4"

@@ -524,7 +524,9 @@ def _mvhd_seconds(moov: bytes) -> float | None:
 def media_seconds(path: Path) -> float | None:
     """Play time from the movie header. None when the header has none."""
     try:
-        blob = path.read_bytes()[:262144]
+        # Only the head: a clip can be gigabytes and this runs per clip.
+        with path.open("rb") as handle:
+            blob = handle.read(262144)
     except OSError:
         return None
     offset = 0
