@@ -521,9 +521,20 @@ class PlayTests(unittest.TestCase):
         refused = _status_text(RuntimeError('login [{"sid":"x"}]'))
         self.assertEqual(refused, "The camera refused the request")
         self.assertNotIn("sid", refused)
-        serial = _status_text(RuntimeError("device 1jfiegexample"))
-        self.assertEqual(serial, "The camera refused the request")
-        self.assertNotIn("1jfieg", serial)
+        from mipc_local.app import _PRIVATE, hide_in_status
+
+        sample = "testcam0001"
+        plain = _status_text(RuntimeError("device " + sample))
+        self.assertIn(sample, plain)
+        hide_in_status(sample.upper())
+        try:
+            serial = _status_text(RuntimeError("device " + sample))
+            self.assertEqual(serial, "The camera refused the request")
+        finally:
+            _PRIVATE.discard(sample)
+        hide_in_status(None)
+        hide_in_status("ab")
+        self.assertEqual(_PRIVATE, set())
 
     def test_notice_sits_in_the_middle(self):
         from mipc_local.app import notice_origin
@@ -1663,6 +1674,37 @@ class WindowTests(unittest.TestCase):
                 )
                 self.assertEqual(made, [])
         finally:
+            root.destroy()
+
+    def test_connect_hides_the_signed_in_serial(self) -> None:
+        from mipc_local.app import _PRIVATE
+
+        class Fake:
+            def __init__(
+                self, host: str, username: str, password: str
+            ) -> None:
+                self.host = host
+
+            def connect(self) -> str:
+                return "testcam0002"
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=Path(folder) / "config.json",
+                )
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("secret")
+                view.connect()
+                self.assertIsInstance(view.session, Fake)
+                self.assertIn("testcam0002", _PRIVATE)
+        finally:
+            _PRIVATE.discard("testcam0002")
             root.destroy()
 
     def test_browser_password_change_needs_the_current_one(self) -> None:
