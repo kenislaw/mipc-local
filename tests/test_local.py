@@ -1101,6 +1101,8 @@ class WindowTests(unittest.TestCase):
                 view.watch.set(True)
                 view.connect()
                 self.assertEqual(view.status.get(), "Connected")
+                self.assertEqual(view.password.get(), "")
+                self.assertEqual(view._signed_password, "secret")
                 self.assertTrue(view.watch.get())
                 view.picture.set("Smaller")
                 view._apply_picture()
@@ -1165,6 +1167,87 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(
                     blocked.read_text(encoding="utf-8"), "x"
                 )
+                self.assertEqual(view.password.get(), "")
+        finally:
+            root.destroy()
+
+    def test_enter_submits_connect_and_clears_the_password(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        class Fake:
+            def __init__(self, host, username, password):
+                self.host = host
+
+            def connect(self):
+                return "abc"
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=Path(folder) / "config.json",
+                )
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("secret")
+                entries = []
+
+                def walk(widget):
+                    if widget.winfo_class() == "TEntry":
+                        if str(widget.cget("show")) == "*":
+                            entries.append(widget)
+                    for child in widget.winfo_children():
+                        walk(child)
+
+                walk(view.root)
+                self.assertGreaterEqual(len(entries), 1)
+                self.assertIn("break", entries[0].bind("<Return>"))
+                self.assertEqual(view._enter_connect(None), "break")
+                self.assertEqual(view.status.get(), "Connected")
+                self.assertEqual(view.password.get(), "")
+                self.assertEqual(view._signed_password, "secret")
+                saved = (Path(folder) / "config.json").read_text(
+                    encoding="utf-8"
+                )
+                self.assertNotIn("secret", saved)
+                self.assertNotIn("password", saved)
+        finally:
+            root.destroy()
+
+    def test_failed_connect_keeps_the_password(self):
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        class Fake:
+            def __init__(self, host, username, password):
+                self.host = host
+
+            def connect(self):
+                raise RuntimeError("offline")
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(
+                    root,
+                    session_factory=Fake,
+                    config_file=Path(folder) / "config.json",
+                )
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("secret")
+                view.connect()
+                self.assertEqual(view.password.get(), "secret")
+                self.assertEqual(view._signed_password, "")
+                self.assertEqual(view.status.get(), "offline")
+                self.assertNotIn("secret", view.status.get())
         finally:
             root.destroy()
 
@@ -1216,6 +1299,29 @@ class WindowTests(unittest.TestCase):
                     "Not on/off. Higher catches smaller motion.",
                     shown,
                 )
+                joined = "\n".join(shown)
+                self.assertIn("Higher catches smaller motion.", joined)
+                self.assertIn("Track turns toward it.", joined)
+                self.assertIn("Face does not name a person.", joined)
+                self.assertIn("Alarm can sound.", joined)
+                self.assertIn(
+                    "No orange on a continuous record.", joined
+                )
+                self.assertIn(
+                    "No debounce, PIR, or alarm jack.", joined
+                )
+                self.assertIn(
+                    "Format erases the card and cannot be undone.",
+                    joined,
+                )
+                self.assertIn("The card stays continuous.", joined)
+                self.assertIn(
+                    "50 Hz in Europe. 60 Hz in North America.", joined
+                )
+                self.assertIn(
+                    "Auto follows the light. On is infrared.", joined
+                )
+                self.assertIn("Smaller is the second stream.", joined)
         finally:
             root.destroy()
 
@@ -1250,7 +1356,9 @@ class WindowTests(unittest.TestCase):
                 root.update()
                 self.assertTrue(view._footage.window.winfo_exists())
                 self.assertEqual(view._footage.window.title(), "Footage")
-                self.assertEqual(view._footage.motion.get(), "Motion 0%")
+                self.assertEqual(
+                    view._footage.motion.get(), "Sampled still"
+                )
                 titled = [
                     child
                     for child in root.winfo_children()
@@ -1263,15 +1371,22 @@ class WindowTests(unittest.TestCase):
 
     def test_motion_percent_tracks_a_changed_picture(self):
         from mipc_local.app import watch_status
-        from mipc_local.play import motion_percent
+        from mipc_local.play import motion_percent, motion_word
 
         still = bytes(12)
         self.assertEqual(motion_percent(still, still), 0)
         self.assertEqual(motion_percent(None, still), 0)
         self.assertEqual(motion_percent(still, bytes(9)), 0)
         self.assertEqual(motion_percent(still, bytes([255]) * 12), 100)
+        self.assertEqual(motion_word(7), "still")
+        self.assertEqual(motion_word(8), "motion 8%")
         text = watch_status(14.0, 14.0, None, False, False, 40)
-        self.assertIn("motion 40%", text)
+        self.assertIn("sampled motion 40%", text)
+        quiet = watch_status(14.0, 14.0, None, False, False, 7)
+        self.assertIn("sampled still", quiet)
+        self.assertNotIn("motion", quiet)
+        marked = watch_status(14.0, 14.0, None, False, False, 8)
+        self.assertIn("sampled motion 8%", marked)
         self.assertNotIn("motion", watch_status(0, 0, None, False))
 
     def test_card_start_waits_less_than_the_live_hold(self):
@@ -1488,6 +1603,49 @@ class ReviewTests(unittest.TestCase):
                 self.assertTrue(window.bar.find_withtag("hover"))
                 window._on_leave(Pointer())
                 self.assertTrue(window.when.get().startswith("Now "))
+        finally:
+            root.destroy()
+
+    def test_bar_says_when_the_camera_marked_no_motion(self):
+        import time
+        import tkinter as tk
+
+        from mipc_local.review import FootageWindow
+
+        class Card:
+            def record_spans(self, start, end):
+                return {
+                    "segs_sdc": {
+                        "record_num": 1,
+                        "stm": [1_700_000_000_000],
+                        "etm": [1_700_000_010_000],
+                        "f": [0],
+                        "cid": [3],
+                        "sid": [4],
+                    }
+                }
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(
+                    root, session=Card(), folder=Path(folder)
+                )
+                seen = False
+                for _ in range(50):
+                    root.update()
+                    if window.bar.find_withtag("file"):
+                        seen = True
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(seen)
+                self.assertFalse(window.bar.find_withtag("motion"))
+                self.assertEqual(
+                    window.status.get(),
+                    "On the SD card. The camera marked no motion.",
+                )
+                self.assertEqual(window.motion.get(), "Sampled still")
         finally:
             root.destroy()
 

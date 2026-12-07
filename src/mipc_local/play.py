@@ -173,6 +173,17 @@ def read_frame(stream: BinaryIO, size: int) -> bytes | None:
     return b"".join(chunks)
 
 
+# Below this, sampled frame noise stays "still".
+MOTION_MARK = 8
+
+
+def motion_word(percent: int) -> str:
+    """Still, or motion plus the sampled percent."""
+    if percent < MOTION_MARK:
+        return "still"
+    return f"motion {percent}%"
+
+
 def motion_percent(previous: bytes | None, current: bytes) -> int:
     """Share of sampled color that changed, from 0 to 100."""
     if (
