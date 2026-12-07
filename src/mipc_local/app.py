@@ -383,6 +383,17 @@ def zoom_box(
     return left, top, left + crop_w, top + crop_h
 
 
+def pixel_doubling(upscale: float) -> bool:
+    """True when nearest is safe: a whole factor of 2 or more.
+
+    At a whole factor every camera pixel becomes the same square, so
+    nearest looks like bilinear's sharper twin and costs less. At 2.25x
+    it makes 2 and 3 px wide pixels, and on-picture text looks ragged.
+    """
+    whole = round(upscale)
+    return whole >= 2 and abs(upscale - whole) < 0.01
+
+
 def next_zoom(zoom: float, closer: bool) -> float:
     steps = ZOOM_STEPS
     if closer:
@@ -1736,12 +1747,12 @@ class Viewer:
         # size, so Picture only and full screen fill the screen. A zoomed
         # view has that same size, so "2x" is exactly twice the 1x view.
         # Bilinear is the preview. The saved file keeps the camera
-        # picture. At twice the camera size or more, nearest is pixel
-        # doubling: the same look at about half the cost (#113).
+        # picture. At a whole factor of 2 or more, nearest is pixel
+        # doubling: the same look at less cost (#113).
         base = min(width / source_w, height / source_h)
         size = (max(1, int(source_w * base)), max(1, int(source_h * base)))
         upscale = base * self._zoom
-        method = Image.NEAREST if upscale >= 2 else Image.BILINEAR
+        method = Image.NEAREST if pixel_doubling(upscale) else Image.BILINEAR
         if self._zoom > 1:
             crop = zoom_box(
                 source_w, source_h, self._zoom, *self._focus
