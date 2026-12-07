@@ -2103,7 +2103,11 @@ class ReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / "clip.mp4"
-            path.write_bytes(b"x")
+            handler = b"\x00" * 8 + b"soun"
+            hdlr = (8 + len(handler)).to_bytes(4, "big") + b"hdlr"
+            hdlr += handler
+            moov = (8 + len(hdlr)).to_bytes(4, "big") + b"moov" + hdlr
+            path.write_bytes(moov)
             command = file_command("ffmpeg", path, root, 1.5)
             self.assertLess(command.index("-ss"), command.index("-re"))
             self.assertLess(command.index("-re"), command.index("-i"))
@@ -2120,6 +2124,13 @@ class ReviewTests(unittest.TestCase):
             self.assertIn(pipe, with_sound)
             self.assertNotIn("-an", with_sound)
             self.assertNotIn("rtmp", " ".join(with_sound).lower())
+            silent = root / "silent.mp4"
+            silent.write_bytes(b"x")
+            quiet = file_command(
+                "ffmpeg", silent, root, 0, pipe
+            )
+            self.assertNotIn("s16le", quiet)
+            self.assertIn("-an", quiet)
             with self.assertRaises(ValueError):
                 file_command("ffmpeg", path, root, 0, "\\\\.\\pipe\\other")
             other = root.parent / "mipc-local-outside.mp4"
@@ -2536,7 +2547,12 @@ class ReviewTests(unittest.TestCase):
                 base = Path(folder)
                 start = datetime(2026, 12, 6, 15, 12, 18).timestamp()
                 path = base / "20261206-151218.mp4"
-                path.write_bytes(b"x" * 2048)
+                handler = b"\x00" * 8 + b"soun"
+                hdlr = (8 + len(handler)).to_bytes(4, "big")
+                hdlr += b"hdlr" + handler
+                moov = (8 + len(hdlr)).to_bytes(4, "big")
+                moov += b"moov" + hdlr
+                path.write_bytes(moov.ljust(2048, b"\x00"))
                 os.utime(path, (start + 30, start + 30))
                 window = FootageWindow(root, session=None, folder=base)
                 window._ffmpeg_lookup = lambda: "ffmpeg"

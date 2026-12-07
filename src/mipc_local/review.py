@@ -831,6 +831,51 @@ def playlist_command(
     raise ValueError("No video player is installed")
 
 
+def _moov_has_audio(payload: bytes) -> bool:
+    """True when a movie header names an audio handler."""
+    start = 0
+    while True:
+        at = payload.find(b"hdlr", start)
+        if at < 0 or at + 16 > len(payload):
+            return False
+        if payload[at + 12:at + 16] == b"soun":
+            return True
+        start = at + 4
+
+
+def _file_has_audio(path: Path) -> bool:
+    """True when the movie header, before the picture, names audio."""
+    try:
+        handle = path.open("rb")
+    except OSError:
+        return False
+    with handle:
+        offset = 0
+        while offset < 8_000_000:
+            handle.seek(offset)
+            header = handle.read(8)
+            if len(header) < 8:
+                return False
+            size = int.from_bytes(header[:4], "big")
+            kind = header[4:8]
+            header_len = 8
+            if size == 1:
+                extra = handle.read(8)
+                if len(extra) < 8:
+                    return False
+                size = int.from_bytes(extra, "big")
+                header_len = 16
+            if size < header_len or size > 8_000_000:
+                return False
+            if kind == b"mdat":
+                return False
+            if kind == b"moov":
+                payload = handle.read(size - header_len)
+                return _moov_has_audio(payload)
+            offset += size
+    return False
+
+
 def file_command(
     ffmpeg: str,
     path: Path,
@@ -840,8 +885,8 @@ def file_command(
 ) -> list[str]:
     """CPU decode of one local file. No live stream and no CUDA.
 
-    A pipe adds 48 kHz stereo sound in this same window. No pipe
-    means picture only.
+    A pipe adds 48 kHz stereo sound in this same window when the
+    file has an audio track. No track means picture only.
     """
     if isinstance(offset, bool) or not isinstance(offset, (int, float)):
         raise ValueError("Bad footage offset")
@@ -850,8 +895,11 @@ def file_command(
     if pipe is not None and not _pipe_name(pipe):
         raise ValueError("Playback stopped")
     chosen = _footage_file(path, folder)
+    audio: str | None = None
+    if pipe is not None and _file_has_audio(chosen):
+        audio = pipe
     command = [ffmpeg]
-    if pipe is not None:
+    if audio is not None:
         command.append("-y")
     command.extend(
         [
@@ -868,7 +916,7 @@ def file_command(
             "0:v:0",
         ]
     )
-    if pipe is None:
+    if audio is None:
         command.extend(
             ["-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
         )
@@ -888,7 +936,7 @@ def file_command(
             "48000",
             "-f",
             "s16le",
-            pipe,
+            audio,
         ]
     )
     return command
