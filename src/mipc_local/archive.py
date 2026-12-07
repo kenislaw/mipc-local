@@ -395,7 +395,12 @@ def prune(
     kept.sort(key=lambda path: path.name)
     while kept and free_bytes(folder) < reserve:
         started = _recorded_at(kept[0])
-        if started is None or started >= newest_kept:
+        if started is None:
+            # A dated-looking name with an impossible date was not made
+            # by this viewer. Keep it, and go on with the others.
+            kept.pop(0)
+            continue
+        if started >= newest_kept:
             break
         oldest = kept.pop(0)
         try:

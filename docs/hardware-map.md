@@ -31,11 +31,11 @@ This page lists the parts of the camera that its local protocol can read or set.
 | Camera name | `ccm_nick_set` | Settings | not tried |
 | Restart | `ccm_reboot` | Settings | not tried |
 
-The viewer also has controls that use no camera call. They work on this PC: Picture only, full screen, copy to this PC, the motion percent and box drawn from the decoded picture, and the browser page.
+The viewer also has controls that use no camera call. They work on this PC: Picture only, full screen, copy to this PC, the motion percent and box drawn from the decoded picture, the motion alert, and the browser page.
 
 ## Not in the viewer yet
 
-Each row says what is missing before the part can be added.
+Each row says what is missing before the part can be added. Save camera details, in Settings, saves the camera's answers to 13 read calls, without private fields. They include motion zones, the record task, the schedule and capabilities. The list is `DETAIL_CALLS` in `src/mipc_local/device.py`.
 
 | Part | Calls | What is missing |
 |:--|:--|:--|

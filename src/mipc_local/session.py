@@ -5,6 +5,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 from mipc_local.device import (
+    DETAIL_CALLS,
     DeviceFacts,
     Overlay,
     clock_set,
@@ -13,6 +14,7 @@ from mipc_local.device import (
     parse_clock,
     parse_device,
     parse_overlay,
+    redact,
 )
 from mipc_local.guard import LanOnlyError, assert_lan_host, pin_stream
 from mipc_local.hardware import (
@@ -417,6 +419,42 @@ class Session:
 
     def restart(self) -> None:
         self._sess_rpc("ccm_reboot")
+
+    def read_details(self) -> dict[str, object]:
+        """The camera's answers to read calls, private fields removed."""
+        client = self._hardware_client()
+        serial = str(client.get_device_sn() or "")
+        if not serial:
+            # Without it nothing could be replaced in free text.
+            raise HardwareError("Camera did not return its serial")
+        found: dict[str, object] = {}
+        stopped = False
+        for name, extra in DETAIL_CALLS:
+            if stopped:
+                found[name] = {"not_read": "an earlier call got no answer"}
+                continue
+            data = {**sess(client.nid(), serial), **extra}
+            try:
+                found[name] = self._hardware_rpc(client, name, data)
+            except HardwareError as exc:
+                # The camera answered and refused: its reason is a code.
+                found[name] = {"refused": str(exc)}
+            except Exception as exc:
+                # Transport errors carry the request URL: address, session
+                # id and serial. Keep the kind or the HTTP status only.
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if isinstance(status, int):
+                    # The camera answered, for example 404 for a call
+                    # this firmware lacks: go on with the next call.
+                    found[name] = {"http_status": status}
+                    continue
+                # No answer: stop, or a camera that is gone would hold
+                # the lock for every call.
+                found[name] = {"no_answer": type(exc).__name__}
+                stopped = True
+        cleaned = redact(found, serial)
+        assert isinstance(cleaned, dict)
+        return cleaned
 
     def _sess_rpc(self, name: str) -> dict:
         client = self._hardware_client()

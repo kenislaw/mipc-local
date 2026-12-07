@@ -60,7 +60,9 @@ class PictureOnlyTests(unittest.TestCase):
         viewer = Viewer(self.root, config_file=self.config)
         self.root.update()
         address = self.root.nametowidget(".!frame.!labelframe.!entry")
-        address.focus_force()
+        # focus_set, not focus_force: a test must not take the focus
+        # from the app the owner is using.
+        address.focus_set()
         self.root.update()
         viewer._toggle_view()
         self.root.update()

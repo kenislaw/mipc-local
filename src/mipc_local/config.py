@@ -98,6 +98,10 @@ def picture_only(data: dict) -> bool:
     return data.get("picture_only") is True
 
 
+def motion_alert(data: dict) -> bool:
+    return data.get("motion_alert") is True
+
+
 def segment_choice(data: dict) -> int:
     value = data.get("segment_minutes")
     if isinstance(value, bool) or value not in SEGMENT_MINUTES:
@@ -156,6 +160,8 @@ def load_config(path) -> dict:
         loaded["browser_lan"] = True
     if picture_only(data):
         loaded["picture_only"] = True
+    if motion_alert(data):
+        loaded["motion_alert"] = True
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -184,6 +190,7 @@ def save_config(
     picture_size: str | None = None,
     lan: bool | None = None,
     only_picture: bool | None = None,
+    alert: bool | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -221,6 +228,10 @@ def save_config(
         only_picture = picture_only(previous)
     if only_picture is True:
         payload["picture_only"] = True
+    if alert is None:
+        alert = motion_alert(previous)
+    if alert is True:
+        payload["motion_alert"] = True
     if sliders is None:
         kept = slider_values(previous)
     else:

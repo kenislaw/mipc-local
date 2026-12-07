@@ -20,6 +20,7 @@ from mipc_local.config import (
     default_sliders,
     footage_choice,
     load_config,
+    motion_alert,
     picture_choice,
     picture_only,
     save_config,
@@ -38,7 +39,7 @@ from mipc_local.hardware import (
     level,
     night_mode,
 )
-from mipc_local.play import MotionMeter
+from mipc_local.play import MotionAlert, MotionMeter
 from mipc_local.session import Session
 
 _T = TypeVar("_T")
@@ -338,6 +339,7 @@ def watch_status(
     copy_paused: bool,
     ping_known: bool = False,
     motion: int | None = None,
+    last_motion: str = "",
 ) -> str:
     if live <= 0 and average <= 0:
         text = "Watching"
@@ -353,6 +355,8 @@ def watch_status(
         from mipc_local.play import motion_word
 
         text += ", sampled " + motion_word(motion)
+    if last_motion:
+        text += f", last motion {last_motion}"
     return text
 
 
@@ -462,6 +466,10 @@ class Viewer:
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
         self.picture_only = tk.BooleanVar(value=picture_only(stored))
+        self.motion_alert = tk.BooleanVar(value=motion_alert(stored))
+        self._alert = MotionAlert()
+        self._last_motion = ""
+        self._title = "MIPC local"
         self._fullscreen = False
         self.segment = tk.StringVar(
             value=f"{segment_choice(stored)} min"
@@ -616,6 +624,12 @@ class Viewer:
             variable=self.picture_only,
             command=self._apply_view,
         ).grid(row=0, column=1, sticky="e")
+        ttk.Checkbutton(
+            line,
+            text="Motion alert",
+            variable=self.motion_alert,
+            command=self._apply_alert,
+        ).grid(row=0, column=2, sticky="e", padx=(10, 0))
         self._panels = (controls, bottom)
         self.stage.bind("<Double-Button-1>", self._toggle_view)
         self.stage.bind("<MouseWheel>", self._wheel)
@@ -1843,6 +1857,32 @@ class Viewer:
         except tk.TclError:
             return
 
+    def _set_title(self, text: str) -> None:
+        self._title = text
+        marker = f"Motion {self._last_motion} - " if self._last_motion else ""
+        self.root.title(marker + text)
+
+    def _on_motion(self) -> None:
+        self._last_motion = time.strftime("%H:%M:%S")
+        self._set_title(self._title)
+        with contextlib.suppress(tk.TclError):
+            self.root.bell()
+
+    def _apply_alert(self) -> None:
+        if not self.motion_alert.get():
+            self._last_motion = ""
+            self._alert = MotionAlert()
+            self._set_title(self._title)
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                alert=bool(self.motion_alert.get()),
+            )
+        except (OSError, ValueError):
+            return
+
     def _show_panels(self) -> None:
         hide = bool(self.picture_only.get())
         for panel in self._panels:
@@ -2257,6 +2297,7 @@ class Viewer:
                 paused,
                 self._ping_known,
                 self._motion_pct,
+                self._last_motion,
             )
         )
         with self._frame_lock:
@@ -2273,6 +2314,10 @@ class Viewer:
             data, time.monotonic(), width, height
         )
         self._motion_box = self._motion.box
+        if self.motion_alert.get() and self._alert.check(
+            self._motion_pct, time.monotonic()
+        ):
+            self._on_motion()
         self._frame_size = (width, height)
         self._present(Image.frombytes("RGB", (width, height), data))
 
@@ -2556,13 +2601,13 @@ class Viewer:
             )
         except OSError:
             self._browser = None
-            self.root.title("MIPC local")
+            self._set_title("MIPC local")
             self.status.set("Browser port is in use")
             return
         self._browser = server
         if not lan:
             urls = urls[:1]
-        self.root.title("MIPC local  " + "  ".join(urls))
+        self._set_title("MIPC local  " + "  ".join(urls))
 
     def _stop_browser(self) -> None:
         browser = getattr(self, "_browser", None)

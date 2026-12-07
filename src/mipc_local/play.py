@@ -209,6 +209,29 @@ def motion_word(percent: int) -> str:
 # One frame at 15 fps barely moves. Compare with a frame this old.
 REFERENCE_S = 0.5
 PEAK_S = 1.0
+# Frames refresh the reference every REFERENCE_S. One older than this
+# means the picture stopped: a new stream, a stall, a paused playback.
+# Light may have changed meanwhile, so the next frame starts afresh.
+STALE_S = 5.0
+
+
+ALERT_GAP_S = 30.0
+
+
+class MotionAlert:
+    """Say when motion reaches the box mark, at most once per gap."""
+
+    def __init__(self, gap: float = ALERT_GAP_S) -> None:
+        self.gap = gap
+        self.fired_at: float | None = None
+
+    def check(self, percent: int, now: float) -> bool:
+        if percent < MOTION_MARK:
+            return False
+        if self.fired_at is not None and now - self.fired_at < self.gap:
+            return False
+        self.fired_at = now
+        return True
 
 
 class MotionMeter:
@@ -235,6 +258,8 @@ class MotionMeter:
         width: int = 0,
         height: int = 0,
     ) -> int:
+        if self.reference is not None and now - self.ref_at > STALE_S:
+            self.reset()
         percent, box = motion_peak(self.reference, frame, width, height)
         if self.reference is None or now - self.ref_at >= REFERENCE_S:
             self.reference = frame

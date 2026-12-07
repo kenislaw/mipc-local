@@ -197,3 +197,84 @@ def name_set(nid: str, serial: str, name: str) -> dict[str, object]:
     if not text:
         raise HardwareError("Camera name is empty")
     return {**sess(nid, serial), "dnick": text}
+
+
+# Read calls only. No network read: the house network name must not
+# reach a file the owner may attach to an issue.
+DETAIL_CALLS = (
+    ("ccm_cap_get", {}),
+    ("ccm_motion_mask_get", {}),
+    ("ccm_record_task_get", {}),
+    ("ccm_schedule_get", {}),
+    ("ccm_ntp_get", {}),
+    ("ccm_curise_get", {}),
+    ("ccm_osd_get", {}),
+    ("ccm_date_get", {}),
+    ("ccm_dev_info_get", {}),
+    ("ccm_img_get", {"dtoken": "vs0"}),
+    ("ccm_misc_get", {}),
+    ("ccm_alert_dev_get", {}),
+    ("ccm_alert_action_get", {}),
+)
+PRIVATE_KEYS = frozenset(
+    (
+        "sn",
+        "dev_id",
+        "nid",
+        "mac",
+        "ip",
+        "dns",
+        "gw",
+        "gateway",
+        "ssid",
+        "key",
+        "psk",
+        "pwd",
+        "pass",
+        "passwd",
+        "password",
+        "user",
+        "username",
+        "local_ip",
+        # NTP servers, and text the owner typed: a house name can be there.
+        "sys",
+        "nick",
+        "text",
+    )
+)
+# A key or pair name that contains one of these is private too, so
+# "wifi_mac" or "ssid0" goes with "mac" and "ssid".
+PRIVATE_PARTS = ("mac", "ssid", "passw", "psk", "mail", "phone")
+
+
+def _private(name: object) -> bool:
+    text = str(name).lower()
+    return text in PRIVATE_KEYS or any(part in text for part in PRIVATE_PARTS)
+
+
+def redact(value: object, serial: str) -> object:
+    """Copy of a camera answer without private fields.
+
+    A private key (PRIVATE_KEYS, or a name containing PRIVATE_PARTS) is
+    dropped wherever it appears, and so is a name/value pair
+    (``{"n": ..., "v": ...}``) whose name is private. Any other text
+    that contains the serial has it replaced. This is a deny list: the
+    owner should still read the file before sharing it.
+    """
+    if isinstance(value, dict):
+        return {
+            str(key): redact(item, serial)
+            for key, item in value.items()
+            if not _private(key)
+        }
+    if isinstance(value, list):
+        return [
+            redact(item, serial)
+            for item in value
+            if not (isinstance(item, dict) and _private(item.get("n", "")))
+        ]
+    if isinstance(value, str) and serial and serial in value:
+        return value.replace(serial, "[serial]")
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
