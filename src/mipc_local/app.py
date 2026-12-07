@@ -21,6 +21,7 @@ from mipc_local.config import (
     footage_choice,
     load_config,
     motion_alert,
+    motion_zones,
     picture_choice,
     picture_only,
     save_config,
@@ -39,7 +40,13 @@ from mipc_local.hardware import (
     level,
     night_mode,
 )
-from mipc_local.play import MotionAlert, MotionMeter
+from mipc_local.play import (
+    ZONE_COLUMNS,
+    ZONE_ROWS,
+    MotionAlert,
+    MotionMeter,
+    zone_at,
+)
 from mipc_local.session import Session
 
 _T = TypeVar("_T")
@@ -341,6 +348,8 @@ def watch_status(
     motion: int | None = None,
     last_motion: str = "",
     zoom: float = 1.0,
+    editing: bool = False,
+    zones: int = 0,
 ) -> str:
     if live <= 0 and average <= 0:
         text = "Watching"
@@ -360,7 +369,18 @@ def watch_status(
         text += f", last motion {last_motion}"
     if zoom > 1:
         text += f", zoom {zoom:g}x"
+    if editing:
+        text += ". " + ZONE_HINT
+    elif zones:
+        # Zones are hidden unless edited: say that some are in use.
+        text += f", {zones} zones ignored"
     return text
+
+
+ZONE_HINT = (
+    "Zones: drag on the picture to mark what motion ignores, "
+    "drag over a mark to clear it, Delete clears all"
+)
 
 
 ZOOM_STEPS = (1.0, 1.5, 2.0, 3.0, 4.0)
@@ -482,6 +502,11 @@ class Viewer:
         self.picture_only = tk.BooleanVar(value=picture_only(stored))
         self.motion_alert = tk.BooleanVar(value=motion_alert(stored))
         self._alert = MotionAlert()
+        self._motion.ignore = motion_zones(stored)
+        self.edit_zones = tk.BooleanVar(value=False)
+        # True marks zones, False clears them, None: no drag under way.
+        self._zone_paint: bool | None = None
+        self._zone_last: tuple[int, int] | None = None
         self._last_motion = ""
         self._title = "MIPC local"
         self._fullscreen = False
@@ -644,6 +669,12 @@ class Viewer:
             variable=self.motion_alert,
             command=self._apply_alert,
         ).grid(row=0, column=2, sticky="e", padx=(10, 0))
+        ttk.Checkbutton(
+            line,
+            text="Edit zones",
+            variable=self.edit_zones,
+            command=self._apply_zone_edit,
+        ).grid(row=0, column=3, sticky="e", padx=(10, 0))
         self._panels = (controls, bottom)
         self.stage.bind("<Double-Button-1>", self._toggle_view)
         self.stage.bind("<MouseWheel>", self._wheel)
@@ -664,7 +695,10 @@ class Viewer:
                 f"<KeyPress-{key}>",
                 lambda event, pair=move: self._arrow(event, pair),
             )
-        self.stage.bind("<Button-1>", lambda _event: self.stage.focus_set())
+        self.stage.bind("<Button-1>", self._zone_press)
+        self.stage.bind("<B1-Motion>", self._zone_drag)
+        self.stage.bind("<ButtonRelease-1>", self._zone_release)
+        self.root.bind("<Delete>", self._zones_clear)
         self._arm_destroy()
 
     def _arm_destroy(self) -> None:
@@ -1781,7 +1815,168 @@ class Viewer:
             tags="pic",
         )
         self._draw_motion(frame.size, center_x, center_y, crop)
+        self._draw_zones()
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
+
+    def _zone_under(self, x: int, y: int) -> tuple[int, int] | None:
+        placed = self._placed
+        picture = self._picture
+        if placed is None or picture is None:
+            return None
+        left, top, shown_w, shown_h, crop = placed
+        if not (left <= x < left + shown_w and top <= y < top + shown_h):
+            return None
+        source_w, source_h = picture.size
+        picture_x = crop[0] + (x - left) * (crop[2] - crop[0]) / shown_w
+        picture_y = crop[1] + (y - top) * (crop[3] - crop[1]) / shown_h
+        return zone_at(int(picture_x), int(picture_y), source_w, source_h)
+
+    def _zone_press(self, event: tk.Event) -> str | None:
+        self.stage.focus_set()
+        if not self.edit_zones.get():
+            return None
+        zone = self._zone_under(event.x, event.y)
+        if zone is None:
+            self._zone_paint = None
+            return "break"
+        # The first zone decides: a drag that starts on a mark clears.
+        self._zone_paint = zone not in self._motion.ignore
+        self._zone_last = zone
+        self._set_zones([zone])
+        return "break"
+
+    def _zone_drag(self, event: tk.Event) -> str | None:
+        if not self.edit_zones.get() or self._zone_paint is None:
+            return None
+        zone = self._zone_under(event.x, event.y)
+        if zone is None:
+            # Off the picture: a drag that comes back starts a new line,
+            # not one across zones the pointer never crossed.
+            self._zone_last = None
+            return "break"
+        if self._zone_last is None:
+            self._zone_last = zone
+        # A quick drag skips zones between two events: fill the line.
+        (c0, r0), (c1, r1) = self._zone_last, zone
+        steps = max(abs(c1 - c0), abs(r1 - r0), 1)
+        self._set_zones(
+            [
+                (
+                    c0 + round((c1 - c0) * step / steps),
+                    r0 + round((r1 - r0) * step / steps),
+                )
+                for step in range(1, steps + 1)
+            ]
+        )
+        self._zone_last = zone
+        return "break"
+
+    def _zone_release(self, _event: object = None) -> str | None:
+        if self._zone_paint is None:
+            return None
+        self._zone_paint = None
+        self._save_zones()
+        return "break"
+
+    def _set_zones(self, zones: list[tuple[int, int]]) -> None:
+        if self._zone_paint:
+            changed = self._motion.ignore | frozenset(zones)
+        else:
+            changed = self._motion.ignore - frozenset(zones)
+        if changed != self._motion.ignore:
+            self._motion.ignore = changed
+            self._draw_zones()
+
+    def _zones_clear(self, event: tk.Event) -> str | None:
+        if not self.edit_zones.get() or isinstance(
+            event.widget, TYPING_WIDGETS
+        ):
+            return None
+        self._motion.ignore = frozenset()
+        self._draw_zones()
+        self._save_zones()
+        return "break"
+
+    def _apply_zone_edit(self) -> None:
+        self._zone_paint = None
+        if self.edit_zones.get():
+            self.status.set(ZONE_HINT)
+        elif self.status.get() == ZONE_HINT:
+            self.status.set("")
+        self._draw_zones()
+
+    def _save_zones(self) -> None:
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                zones=self._motion.ignore,
+            )
+        except (OSError, ValueError) as exc:
+            self.status.set(_status_text(exc))
+
+    def _draw_zones(self) -> None:
+        """Shade the ignored zones while they are edited."""
+        self.stage.delete("zones")
+        placed = self._placed
+        picture = self._picture
+        ignore = self._motion.ignore
+        if not self.edit_zones.get() or placed is None or picture is None:
+            return
+        left, top, shown_w, shown_h, crop = placed
+        source_w, source_h = picture.size
+        scale_x = shown_w / max(crop[2] - crop[0], 1)
+        scale_y = shown_h / max(crop[3] - crop[1], 1)
+
+        def place(value: float, start: int, origin: int, span: int, scale: float) -> int:
+            spot = origin + int((value - start) * scale)
+            return min(max(spot, origin), origin + span)
+
+        # A faint grid shows where the zones are before any is marked.
+        for column in range(1, ZONE_COLUMNS):
+            x = place(column * source_w / ZONE_COLUMNS, crop[0], left, shown_w, scale_x)
+            if left < x < left + shown_w:
+                self.stage.create_line(
+                    x, top, x, top + shown_h, fill="#9aa4b2", dash=(1, 3), tags="zones"
+                )
+        for row in range(1, ZONE_ROWS):
+            y = place(row * source_h / ZONE_ROWS, crop[1], top, shown_h, scale_y)
+            if top < y < top + shown_h:
+                self.stage.create_line(
+                    left, y, left + shown_w, y, fill="#9aa4b2", dash=(1, 3), tags="zones"
+                )
+        for row in range(ZONE_ROWS):
+            y0 = place(row * source_h / ZONE_ROWS, crop[1], top, shown_h, scale_y)
+            y1 = place(
+                (row + 1) * source_h / ZONE_ROWS, crop[1], top, shown_h, scale_y
+            )
+            column = 0
+            while column < ZONE_COLUMNS:
+                if (column, row) not in ignore:
+                    column += 1
+                    continue
+                # One rectangle per run of marked zones in a row.
+                start = column
+                while column < ZONE_COLUMNS and (column, row) in ignore:
+                    column += 1
+                x0 = place(
+                    start * source_w / ZONE_COLUMNS, crop[0], left, shown_w, scale_x
+                )
+                x1 = place(
+                    column * source_w / ZONE_COLUMNS, crop[0], left, shown_w, scale_x
+                )
+                if x1 > x0 and y1 > y0:
+                    self.stage.create_rectangle(
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        fill="#3b6fd8",
+                        stipple="gray25",
+                        outline="",
+                        tags="zones",
+                    )
 
     def _wheel(self, event: tk.Event) -> str:
         placed = self._placed
@@ -1934,6 +2129,12 @@ class Viewer:
             return
 
     def _toggle_view(self, _event: object = None) -> str:
+        if self.edit_zones.get():
+            # Tk sends a quick second press here only: it is a zone press,
+            # not a view change.
+            if _event is None:
+                return "break"
+            return self._zone_press(_event) or "break"
         self.picture_only.set(not self.picture_only.get())
         self._apply_view()
         return "break"
@@ -2325,6 +2526,8 @@ class Viewer:
                 self._motion_pct,
                 self._last_motion,
                 self._zoom,
+                editing=bool(self.edit_zones.get()),
+                zones=len(self._motion.ignore),
             )
         )
         with self._frame_lock:
@@ -2373,6 +2576,8 @@ class Viewer:
                 self._ping_known,
                 last_motion=self._last_motion,
                 zoom=self._zoom,
+                editing=bool(self.edit_zones.get()),
+                zones=len(self._motion.ignore),
             )
         )
 
