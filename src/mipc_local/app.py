@@ -2171,8 +2171,8 @@ class Viewer:
             prepare_folder,
             prune,
             segment_pattern,
+            copy_pipe_command,
             segment_seconds,
-            tee_command,
         )
         from mipc_local.play import (
             START_TIMEOUT_S,
@@ -2193,7 +2193,7 @@ class Viewer:
                 prune(folder)
                 seconds = segment_seconds(self._minutes())
                 player = open_player(
-                    tee_command(
+                    copy_pipe_command(
                         ffmpeg, url, segment_pattern(folder), seconds
                     )
                 )
