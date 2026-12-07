@@ -28,6 +28,7 @@ from mipc_local.play import (
     find_ffmpeg,
     frame_bytes,
     motion_percent,
+    motion_word,
     next_frame,
     open_player,
     stop_player,
@@ -944,7 +945,7 @@ class FootageWindow:
         self.when = tk.StringVar(value="")
         self.volume = tk.IntVar(value=70)
         self.sound = tk.StringVar(value="Sound 70%")
-        self.motion = tk.StringVar(value="Motion 0%")
+        self.motion = tk.StringVar(value="Sampled still")
         self._motion_sample: bytes | None = None
         self.stage = tk.Canvas(
             self.window, background="#101010", highlightthickness=0
@@ -1106,7 +1107,9 @@ class FootageWindow:
             return "No video on the SD card"
         if not self._segments.flag_known:
             return "On the SD card"
-        return "On the SD card. Orange is motion."
+        if any(mark.motion for mark in self._segments.marks):
+            return "On the SD card. Orange is motion."
+        return "On the SD card. The camera marked no motion."
 
     def _schedule_card(self) -> None:
         self._cancel_card()
@@ -1419,7 +1422,7 @@ class FootageWindow:
         self.transport.set("Pause")
         self.status.set("Playing")
         self._motion_sample = None
-        self.motion.set("Motion 0%")
+        self.motion.set("Sampled still")
         pipe = f"\\\\.\\pipe\\mipc-replay-{os.getpid()}-{generation}"
         threading.Thread(
             target=self._play_loop,
@@ -1639,6 +1642,6 @@ class FootageWindow:
             )
             percent = motion_percent(self._motion_sample, payload)
             self._motion_sample = payload
-            self.motion.set(f"Motion {percent}%")
+            self.motion.set("Sampled " + motion_word(percent))
         except (tk.TclError, ValueError):
             self.status.set("Playback stopped")

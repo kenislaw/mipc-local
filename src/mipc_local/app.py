@@ -48,10 +48,11 @@ DEFAULT_WINDOW = "1000x700"
 STAGE_W = 960
 STAGE_H = 540
 SD_HELP = (
-    "Record replaces the oldest video when full. Format erases "
+    "Record replaces the oldest when full. Format erases "
     "the card and cannot be undone. Repair keeps the video. "
     "Format and Repair may restart the camera. Unmount stops "
-    "the card until Mount, which uses the card again."
+    "until Mount. No orange on a continuous record. "
+    "No debounce, PIR, or alarm jack."
 )
 
 
@@ -306,7 +307,9 @@ def watch_status(
     if copy_paused:
         text += ", copy paused"
     if motion is not None:
-        text += f", motion {motion}%"
+        from mipc_local.play import motion_word
+
+        text += ", sampled " + motion_word(motion)
     return text
 
 
@@ -344,6 +347,7 @@ class Viewer:
         self.host = tk.StringVar(value=stored["host"])
         self.username = tk.StringVar(value=stored["username"])
         self.password = tk.StringVar()
+        self._signed_password = ""
         self.new_password = tk.StringVar()
         self.confirm_password = tk.StringVar()
         self.watch = tk.BooleanVar(value=True)
@@ -408,7 +412,8 @@ class Viewer:
         camera.rowconfigure(3, weight=1)
         self._field(camera, 0, "IP address", self.host, False)
         self._field(camera, 1, "Username", self.username, False)
-        self._field(camera, 2, "Password", self.password, True)
+        password = self._field(camera, 2, "Password", self.password, True)
+        password.bind("<Return>", self._enter_connect)
         ttk.Button(camera, text="Connect", command=self.connect).grid(
             row=3, column=1, sticky="sew", pady=(8, 0)
         )
@@ -515,13 +520,15 @@ class Viewer:
         label: str,
         variable: tk.StringVar,
         secret: bool,
-    ) -> None:
+    ) -> ttk.Entry:
         ttk.Label(form, text=label, width=14, anchor="w").grid(
             row=row, column=0, sticky="w", padx=(0, 8), pady=2
         )
-        ttk.Entry(
+        entry = ttk.Entry(
             form, textvariable=variable, show="*" if secret else ""
-        ).grid(row=row, column=1, sticky="ew", pady=2)
+        )
+        entry.grid(row=row, column=1, sticky="ew", pady=2)
+        return entry
 
     def _move(
         self,
@@ -672,7 +679,12 @@ class Viewer:
             row=0, column=0, sticky="w"
         )
         ttk.Label(
-            kept, text="Keeps 30 days. The file is the camera picture."
+            kept,
+            text=(
+                "Keeps 30 days. Increment splits this copy. "
+                "The card stays continuous."
+            ),
+            wraplength=420,
         ).grid(row=0, column=1, sticky="w", padx=(8, 0))
         self._scale(right, 6, "Day sensitivity", self.motion_day, "motion")
         self._scale(
@@ -704,10 +716,12 @@ class Viewer:
         ttk.Label(
             right,
             text=(
-                "Track follows motion. Face marks a face. "
-                "Alarm is the camera switch."
+                "Higher catches smaller motion. "
+                "Track turns toward it. "
+                "Face does not name a person. "
+                "Alarm can sound."
             ),
-            wraplength=260,
+            wraplength=300,
         ).grid(row=9, column=0, columnspan=2, sticky="w")
 
     def _scale(
@@ -1239,6 +1253,8 @@ class Viewer:
         except tk.TclError:
             return
         self.session = session
+        self._signed_password = password
+        self.password.set("")
         save_error = self._remember()
         note = self._load_hardware()
         self.status.set(save_error or note or "Connected")
@@ -1258,6 +1274,10 @@ class Viewer:
         if hasattr(session, "stream_url"):
             self._start_ping()
 
+    def _enter_connect(self, _event: object) -> str:
+        self.connect()
+        return "break"
+
     def change_password(self) -> None:
         if self.session is None:
             self.status.set("Connect first")
@@ -1266,12 +1286,17 @@ class Viewer:
         if new != self.confirm_password.get():
             self.status.set("New password does not match")
             return
+        old = self.password.get() or self._signed_password
+        if not old:
+            self.status.set("Type the current password")
+            return
         try:
             with self._camera:
-                self.session.set_password(self.password.get(), new)
+                self.session.set_password(old, new)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
+        self._signed_password = new
         self.password.set(new)
         self.new_password.set("")
         self.confirm_password.set("")
