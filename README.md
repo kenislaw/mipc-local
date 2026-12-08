@@ -10,7 +10,7 @@ The window talks only to that address. It does not use an MIPC account. An addre
 - Take a JPEG snapshot and save it.
 - Repeat the snapshot while Watch is on.
 - Nudge pan and tilt, on a camera that has those motors.
-- Turn the mouse wheel over the picture to zoom in on this PC, up to 4x, centered on the point under the cursor. The status line shows the zoom while Watch runs. Right-click shows the whole picture again. The camera picture, snapshots and copies are not changed.
+- Turn the mouse wheel over the picture to zoom in on this PC, up to 4x, centered on the point under the cursor. The status line shows the zoom while Watch runs. Hold the left button and drag to move the zoomed picture; with Edit zones ticked, the left button paints zones instead. Right-click shows the whole picture again. The camera picture, snapshots and copies are not changed.
 - Tick Motion alert to hear a beep on this PC when the live picture changes enough to draw the motion box, at most once in 30 seconds. The time shows in the title and the status line, and on the browser page. A light switched on or night vision switching also counts. Nothing is sent to the camera or anywhere else.
 - Night vision: Auto is the camera's own light sensor, which on this camera turns night vision on in a lit room. PC decides from the picture instead. When PC is chosen, and after each Connect, the camera turns to colour for a few seconds and night vision goes on if the room looks dark. In colour, night vision goes on when the picture stays dark for 30 seconds. In night vision, every 10 minutes it turns off for a few seconds to look at the room, staying off when the room is light. PC needs Watch on and this viewer open: it decides from the live picture, and when the viewer closes the camera keeps the last mode. It waits while a move runs, and the motion alert is quiet for a few seconds after a switch it made. The choice is kept for the next start. Night vision runs at about 15 fps against 25 in colour. Each switch is written to moves.log with the picture's brightness.
 - Tick Edit zones to mark parts of the picture that motion ignores, for example a window, a TV or a curtain that moves. Drag over the picture to mark a 32 by 18 grid. A drag that starts on a mark clears marks, and Delete clears them all. Marked zones count for nothing: no sampled motion, no motion box and no alert. While Watch runs, the status line says how many zones are ignored. The zones belong to the picture, not the room: after a pan or a move to a stored position, mark them again. The zones stay in the settings file on this PC. The camera's own motion mask is not changed.
@@ -25,6 +25,7 @@ The window talks only to that address. It does not use an MIPC account. An addre
 | Arrow keys | Pan and tilt the camera, when no text field has focus |
 | Click the picture | Give it the keys, so the arrows pan |
 | Mouse wheel | Zoom in or out on this PC, up to 4x |
+| Left-drag, zoomed in | Move the zoomed picture |
 | Right-click | Show the whole picture again |
 | Double-click | Picture only on or off, except while Edit zones is ticked |
 | Drag, with Edit zones ticked | Mark or clear the zones motion ignores |
