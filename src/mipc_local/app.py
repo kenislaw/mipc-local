@@ -142,10 +142,36 @@ def hide_in_status(value: object) -> None:
         _PRIVATE.add(value.strip().lower())
 
 
+def _transport_text(exc: BaseException) -> str | None:
+    """A plain kind for a request that failed on the way (#137).
+
+    Their text carries the request URL: the camera's address and the
+    session values (dsess_sn, dsess_nid). Only the kind is shown.
+    """
+    module = type(exc).__module__ or ""
+    if not module.startswith(("requests", "urllib3")):
+        return None
+    name = type(exc).__name__
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return f"The camera answered HTTP {status}"
+    if "Timeout" in name:
+        return "The camera did not answer in time"
+    if "Connection" in name:
+        return "The camera could not be reached"
+    return f"The camera request failed ({name})"
+
+
 def _status_text(exc: BaseException) -> str:
+    plain = _transport_text(exc)
+    if plain is not None:
+        return plain
     text = " ".join(str(exc).split())
     text = re.sub(r"https?://\S+", "[camera]", text)
     text = re.sub(r"rtmp://\S+", "[camera]", text)
+    # Whatever else carried a request: its address and its parameters.
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b", "[camera]", text)
+    text = re.sub(r"\S*\?\S*=\S*", "[request]", text)
     lowered = text.lower()
     leaked = (
         "{" in text
