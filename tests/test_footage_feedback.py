@@ -118,7 +118,11 @@ class FootageFeedbackTests(unittest.TestCase):
         window._sound_note = ""
         window._sound_check()
         self.assertEqual(window.sound.get(), "Sound 40% (no sound device)")
-        window._clock()  # the tick calls it
+        # The clock tick is what shows it.
+        window._sound_note = ""
+        window.sound.set("Sound 40%")
+        window._clock()
+        self.assertEqual(window.sound.get(), "Sound 40% (no sound device)")
         window._audio = None
         # A new play starts without the last clip's note, even when it
         # stops early (ffmpeg missing).
@@ -149,6 +153,38 @@ class FootageFeedbackTests(unittest.TestCase):
             audio._playing.wait.return_value = True
             audio._loop()
         self.assertEqual(audio.problem, "no sound device")
+
+    def test_ffmpeg_reasons_are_short_and_private(self) -> None:
+        import io
+
+        from mipc_local.review import _watch_errors, ffmpeg_reason, stopped
+
+        found: dict = {}
+        last: list[str] = []
+        _watch_errors(
+            io.BytesIO(
+                b"Stream #0:0: Video: h264, yuv420p, 1280x720\n"
+                b"[mov @ 0001] stream 0, offset 0x561dd: partial file\n"
+                b"frame=    0 fps=0.0 q=0.0 Lsize=       0KiB\n"
+            ),
+            found,
+            last,
+        )
+        self.assertEqual(found["size"], (1280, 720))
+        self.assertIn("partial", found)
+        self.assertEqual(ffmpeg_reason(last), "partial file")
+        self.assertEqual(stopped(last), "Playback stopped: partial file")
+        self.assertEqual(stopped([]), "Playback stopped")
+        self.assertEqual(ffmpeg_reason(["rtmp://10.1.2.3/x: Connection refused"]), "")
+
+    def test_the_first_picture_turns_opening_into_playing(self) -> None:
+        from mipc_local.review import OPENING, PLAYING
+
+        window = FootageWindow(self.root, session=None, folder=self.base)
+        window.status.set(OPENING)
+        window._latest = (window._play_gen, bytes(16 * 16 * 3), 16, 16)
+        window._paint(window._play_gen)
+        self.assertEqual(window.status.get(), PLAYING)
 
     def test_an_unreadable_copy_says_which(self) -> None:
         clip_path = self.base / "20261206-100000.mp4"
