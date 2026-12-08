@@ -855,7 +855,13 @@ def bar_ticks(
             break
         if moment < origin or (found and int((moment - origin) / span * width) <= found[-1][0]):
             continue
-        label = "24:00" if wall.date() > base.date() else wall.strftime("%H:%M")
+        # The label from the real moment: on a spring-forward day the
+        # missing hour's wall times would read an hour early.
+        label = (
+            "24:00"
+            if wall.date() > base.date()
+            else datetime.fromtimestamp(moment).strftime("%H:%M")
+        )
         found.append((int((moment - origin) / span * width), label))
     return tuple(found)
 

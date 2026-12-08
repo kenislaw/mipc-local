@@ -1533,9 +1533,13 @@ class Viewer:
 
     def _apply_image(self, status: str) -> bool:
         setup = self._image_setup()
-        # A new brightness or contrast changes the whole picture.
+        # A new brightness or contrast changes the whole picture: quiet
+        # from the send, and again from its answer.
         self._quiet_for(IMAGE_QUIET_S)
-        return self._run_hardware(lambda: self.session.set_image(setup), status)
+        try:
+            return self._run_hardware(lambda: self.session.set_image(setup), status)
+        finally:
+            self._quiet_for(IMAGE_QUIET_S)
 
     def _apply_night(self) -> None:
         if self._hold:
@@ -2764,6 +2768,8 @@ class Viewer:
 
     def _route_end(self, route: dict, exc: Exception | None = None) -> None:
         self._route = None
+        # A step whose call failed may still be turning.
+        self._quiet_for(self._step_wait(route.get("step") or (0, 0)))
         self._close_route_busy()
         # The kind only: a camera error carries the request URL, with the
         # camera's address and serial, and a save error the user's path.
