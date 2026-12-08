@@ -648,7 +648,8 @@ class PlayTests(unittest.TestCase):
             new.write_bytes(b"new")
             mine.write_bytes(b"owner's own video")
             old_time = 1_000_000.0
-            new_time = 2_000_000_000.0
+            # The age comes from the name (#186): a day after 2033-01-01.
+            new_time = time.mktime((2033, 1, 2, 0, 0, 0, 0, 0, -1))
             os.utime(old, (old_time, old_time))
             os.utime(new, (new_time, new_time))
             os.utime(mine, (old_time, old_time))
@@ -963,12 +964,15 @@ class WatchPaceTests(unittest.TestCase):
             view.session = Cam()
             play.find_ffmpeg = found
             opened: list[float] = []
+            envs: list[dict[str, str] | None] = []
 
             def open_player(
                 command: list[str],
                 stdin: BinaryIO | int | None = None,
+                env: dict[str, str] | None = None,
             ) -> subprocess.Popen[bytes]:
                 del command, stdin
+                envs.append(env)
                 opened.append(time.monotonic())
                 view._copy_gen += 1
                 raise OSError("stopped")
@@ -981,13 +985,16 @@ class WatchPaceTests(unittest.TestCase):
             view._copy_loop(1)
             self.assertEqual(len(opened), 1)
             self.assertGreaterEqual(opened[0], start + 0.2)
+            # The copy names its files in UTC (#186).
+            self.assertEqual(envs[0]["TZ"], "UTC0")
             stopped: list[subprocess.Popen[bytes]] = []
 
             def open_late(
                 command: list[str],
                 stdin: BinaryIO | int | None = None,
+                env: dict[str, str] | None = None,
             ) -> subprocess.Popen[bytes]:
-                del command, stdin
+                del command, stdin, env
                 view._copy_gen += 1
                 return cast(subprocess.Popen[bytes], Dummy())
 
