@@ -1732,9 +1732,11 @@ class FootageWindow:
                 piece = _span_piece(
                     clip.start, clip.end, self._origin, self._span, width, "file", ""
                 )
-                if piece.x <= event.x <= piece.x + piece.width:
+                if piece.x <= event.x < piece.x + piece.width:
+                    # By time the click is past this clip: play it from
+                    # its start, not its last frame (#161 review).
                     chosen = clip
-                    offset = min(max(0.0, moment - clip.start), max(0.0, clip.end - clip.start))
+                    offset = 0.0
         if chosen is not None:
             self._play(chosen, offset)
             return

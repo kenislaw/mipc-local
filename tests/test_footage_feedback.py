@@ -58,6 +58,17 @@ class FootageFeedbackTests(unittest.TestCase):
             window._on_bar(mock.Mock(x=x))
         play.assert_called_once()
         self.assertIs(play.call_args.args[0], first)
+        # From its start: the click is past its end by time.
+        self.assertEqual(play.call_args.args[1], 0.0)
+        # One pixel past the drawn piece is a gap.
+        from mipc_local.review import _span_piece
+
+        piece = _span_piece(
+            first.start, first.end, window._origin, window._span, window._bar_width(), "file", ""
+        )
+        with mock.patch.object(window, "_play") as play:
+            window._on_bar(mock.Mock(x=piece.x + piece.width))
+        play.assert_not_called()
 
     def test_a_gap_click_while_playing_keeps_playing(self) -> None:
         (self.base / "20261206-100000.mp4").write_bytes(b"x" * 4096)
