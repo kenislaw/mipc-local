@@ -65,9 +65,22 @@ class StatusTextTests(unittest.TestCase):
         self.assertNotIn("camera-name", text)
         self.assertIn("host=[camera]", text)
 
-    def test_a_version_is_not_an_address(self) -> None:
-        self.assertEqual(_status_text(RuntimeError("firmware v5.1.10.18")), "firmware v5.1.10.18")
-        self.assertIn("[camera]", _status_text(RuntimeError("no answer from 10.1.2.3")))
+    def test_an_address_never_passes(self) -> None:
+        for text in ("no answer from 10.1.2.3", "version 192.168.1.9", "10.1.2.3:80 refused"):
+            self.assertNotIn("10.1.2.3", _status_text(RuntimeError(text)))
+            self.assertNotIn("192.168.1.9", _status_text(RuntimeError(text)))
+
+    def test_an_implicitly_chained_request_error_shows_its_kind(self) -> None:
+        import requests
+
+        try:
+            try:
+                raise requests.ConnectionError("HTTPConnectionPool(host='x', port=80)")
+            except requests.ConnectionError:
+                raise RuntimeError("wrapped without from")
+        except RuntimeError as exc:
+            self.assertIsNone(exc.__cause__)
+            self.assertEqual(_status_text(exc), "The camera could not be reached")
 
 
 if __name__ == "__main__":

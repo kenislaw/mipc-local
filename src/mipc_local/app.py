@@ -177,12 +177,7 @@ def _status_text(exc: BaseException) -> str:
     text = re.sub(r"https?://\S+", "[camera]", text)
     text = re.sub(r"rtmp://\S+", "[camera]", text)
     # Whatever else carried a request: its address and its parameters.
-    # A version such as v5.1.10.18 is not an address.
-    text = re.sub(
-        r"(?<![vV])(?<!version )\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b",
-        "[camera]",
-        text,
-    )
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b", "[camera]", text)
     # A camera named by host name, as requests writes it (#125).
     text = re.sub(r"host=(['\"])[^'\"]*\1", "host=[camera]", text)
     text = re.sub(r"\S*\?\S*=\S*", "[request]", text)
@@ -1918,6 +1913,8 @@ class Viewer:
         except tk.TclError:
             return
         hide_in_status(holder.get("serial"))
+        # The camera's address too, whatever form an error writes it in.
+        hide_in_status(host.strip())
         self.session = session
         self._zoom = 1.0
         self._focus = (0.5, 0.5)
