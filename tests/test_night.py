@@ -83,6 +83,67 @@ class KeeperTests(unittest.TestCase):
         self.assertIsNone(keeper.update(12.0 + PROBE_S, 10))
         self.assertEqual(keeper.update(20.0 + PROBE_S, 10), "day")
 
+    # The owner's camera, 00:57 (#195): brightness every 0.33 s from the
+    # switch to colour in a dark room, and from the switch to night vision.
+    TO_COLOUR = [5.9, 1.8, 3.9, 5.2, 5.8, 6.3, 6.6, 6.6, 6.7, 6.6, 6.6, 6.6]
+    TO_NIGHT = [13.8, 13.8, 13.8, 13.8, 79.6, 100.0, 33.4, 36.0, 37.0, 37.2,
+                31.9, 31.4, 31.3, 31.0, 31.0, 31.0, 31.0, 31.0]
+
+    def test_the_look_ends_once_the_colour_picture_settles(self) -> None:
+        from mipc_local.night import LOOK_MIN_S
+
+        keeper = NightKeeper()
+        keeper.start(0.0)
+        decided = None
+        for n, value in enumerate(self.TO_COLOUR):
+            decided = keeper.update(n / 3, value)
+            if decided:
+                break
+        self.assertEqual(decided, "night")
+        self.assertGreaterEqual(n / 3, LOOK_MIN_S)
+        self.assertLess(n / 3, PROBE_LOOK_S)
+
+    def test_a_look_still_settling_waits(self) -> None:
+        keeper = NightKeeper()
+        keeper.start(0.0)
+        # Exposure still climbing: no early decision.
+        for n in range(int(PROBE_LOOK_S * 4)):
+            self.assertIsNone(keeper.update(n / 4, 10 + 3 * n))
+        # At the limit it decides on what it sees, as before.
+        self.assertIsNone(keeper.update(PROBE_LOOK_S, NIGHT_OFF + 10))
+        self.assertEqual(keeper.mode, "day")
+
+    def test_a_light_turned_off_switches_within_seconds(self) -> None:
+        from mipc_local.night import DARK_FAST_S
+
+        keeper = NightKeeper()
+        keeper.start(0.0)
+        self.assertIsNone(keeper.update(PROBE_LOOK_S, 120))
+        self.assertIsNone(keeper.update(10.0, 8))
+        self.assertIsNone(keeper.update(10.0 + DARK_FAST_S - 1, 8))
+        self.assertEqual(keeper.update(10.0 + DARK_FAST_S, 8), "night")
+        # Dim, not dark: the half minute still holds.
+        keeper.start(100.0)
+        self.assertIsNone(keeper.update(100.0 + PROBE_LOOK_S, 120))
+        self.assertIsNone(keeper.update(110.0, NIGHT_ON - 5))
+        self.assertIsNone(keeper.update(110.0 + DARK_FAST_S, NIGHT_ON - 5))
+        self.assertIsNone(keeper.update(110.0 + DARK_S - 1, NIGHT_ON - 5))
+        self.assertEqual(keeper.update(110.0 + DARK_S, NIGHT_ON - 5), "night")
+
+    def test_a_switch_settles_after_it_changed_the_picture(self) -> None:
+        from mipc_local.night import SwitchSettle
+
+        settle = SwitchSettle(0.0)
+        done = [settle.feed(n / 3, v) for n, v in enumerate(self.TO_NIGHT)]
+        first = done.index(True)
+        # Steady before the flash is the camera not switched yet.
+        self.assertGreater(first, 4)
+        # 31.9 to 31.0 over a second: settled about 1.3 s after it.
+        self.assertEqual(first, 13)
+        self.assertFalse(SwitchSettle(0.0).feed(5.0, 13.8))
+        unchanged = SwitchSettle(0.0)
+        self.assertFalse(any(unchanged.feed(n / 3, 13.8) for n in range(30)))
+
 
 class ViewerNightTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -196,6 +257,71 @@ class ViewerNightTests(unittest.TestCase):
             self.viewer._night_quiet_until = 0.0
             self.viewer._show_rgb(frame, 32, 18)
         alert.assert_called_once()
+
+    def _frames(self, values, start: float, every: float = 1 / 3) -> float:
+        """Show frames of these brightnesses; return the last frame's time."""
+        self.viewer._present = lambda image: None
+        at = start
+        for n, value in enumerate(values):
+            at = start + n * every
+            with mock.patch("mipc_local.app.time.monotonic", return_value=at):
+                self.viewer._show_rgb(bytes([round(value)]) * (32 * 18 * 3), 32, 18)
+        return at
+
+    def test_motion_is_judged_again_once_the_switch_settled(self) -> None:
+        from mipc_local.app import NIGHT_QUIET_S
+
+        self.viewer._switch_quiet(1000.0)
+        self.assertEqual(self.viewer._night_quiet_until, 1000.0 + NIGHT_QUIET_S)
+        self._frames(KeeperTests.TO_NIGHT, 1000.0)
+        # Settled at frame 13 (1004.3 s), not at 1008.
+        self.assertAlmostEqual(self.viewer._night_quiet_until, 1000.0 + 13 / 3, places=3)
+        self.assertIsNone(self.viewer._switch_settle)
+
+    def test_a_switch_that_never_shows_keeps_the_full_quiet(self) -> None:
+        from mipc_local.app import NIGHT_QUIET_S
+
+        self.viewer._switch_quiet(1000.0)
+        self._frames([40.0] * 40, 1000.0, every=0.25)
+        self.assertEqual(self.viewer._night_quiet_until, 1000.0 + NIGHT_QUIET_S)
+        # Past the limit the watch ends too.
+        self._frames([40.0], 1000.0 + NIGHT_QUIET_S + 1)
+        self.assertIsNone(self.viewer._switch_settle)
+
+    def test_a_switch_by_hand_quiets_the_motion_alert(self) -> None:
+        with mock.patch("mipc_local.app.time.monotonic", return_value=500.0):
+            self.viewer.night.set("night")
+            self.viewer._apply_night()
+        self.assertEqual(self.sent, ["night"])
+        self.assertGreater(self.viewer._night_quiet_until, 500.0)
+        self.assertIsNotNone(self.viewer._switch_settle)
+
+    def test_a_refused_switch_by_hand_quiets_nothing(self) -> None:
+        class Refusing:
+            def set_image(inner, setup) -> None:
+                raise OSError("refused")
+
+        self.viewer.session = Refusing()
+        self.viewer.night.set("day")
+        self.viewer._apply_night()
+        self.assertEqual(self.viewer._night_quiet_until, 0.0)
+        self.root.update()
+
+    def test_the_look_is_checked_often_enough_to_end_early(self) -> None:
+        self.viewer.night.set("pc")
+        with mock.patch("mipc_local.app.time.monotonic", return_value=2000.0):
+            self.viewer._apply_night()
+        self.assertEqual(self.sent, ["day"])
+        dark = bytes([6]) * (32 * 18 * 3)
+        at = 2000.0
+        while self.sent[-1] != "night" and at < 2010.0:
+            at += 0.3
+            with mock.patch("mipc_local.app.time.monotonic", return_value=at):
+                self.viewer._night_tick(dark, 32, 18)
+                self.root.update()
+        self.assertEqual(self.sent[-1], "night")
+        # Settled from the start, so 1.5 s; every 2 s would make it 4 or more.
+        self.assertLess(at - 2000.0, 2.5)
 
     def calibrate(self, value: int = 70) -> dict:
         self.viewer.watch.set(True)

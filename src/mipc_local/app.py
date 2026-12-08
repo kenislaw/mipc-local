@@ -68,7 +68,7 @@ from mipc_local.play import (
     zone_at,
 )
 from mipc_local.motionlog import MotionLog
-from mipc_local.night import PROBE_LOOK_S, NightKeeper, levels_from_dark
+from mipc_local.night import PROBE_LOOK_S, NightKeeper, SwitchSettle, levels_from_dark
 from mipc_local.session import Session
 from mipc_local.tips import HoverTip
 from mipc_local.vision import MAX_DX, MAX_DY, measure_shift, thumb
@@ -565,9 +565,13 @@ DARK_MAX = 100
 NIGHT_CHECK_S = 2.0
 # After a failed night vision send, wait this long before the next try.
 NIGHT_RETRY_S = 30.0
-# After a switch this PC made, the picture changes on its own: no motion
-# alert for this long after the camera took the switch.
+# After a night vision switch the picture changes on its own: no motion
+# alert until it has taken the switch and settled, this long at most.
 NIGHT_QUIET_S = 8.0
+# A look in colour is checked this often, and a switch's picture
+# sampled this often while it settles (#195).
+LOOK_CHECK_S = 0.25
+SWITCH_SAMPLE_S = 0.1
 
 
 def picture_brightness(data: bytes, width: int, height: int) -> float | None:
@@ -760,6 +764,7 @@ class Viewer:
         # The session the keeper's decisions were sent to.
         self._night_session: object | None = None
         self._night_quiet_until = 0.0
+        self._switch_settle: SwitchSettle | None = None
         self.flip = tk.BooleanVar(value=False)
         self.flicker = tk.StringVar(value="50 Hz")
         levels = slider_values(stored) or default_sliders()
@@ -1583,7 +1588,29 @@ class Viewer:
             "day": "Night vision off",
             "night": "Night vision on",
         }
-        self._apply_image(names.get(self.night.get(), "Night vision auto"))
+        if self._apply_image(names.get(self.night.get(), "Night vision auto")):
+            # A switch by hand changes the whole picture too (#195).
+            self._switch_quiet(time.monotonic())
+
+    def _switch_quiet(self, now: float) -> None:
+        """Motion is not judged until the picture took the switch and
+        settled, NIGHT_QUIET_S at most (#195)."""
+        self._night_quiet_until = now + NIGHT_QUIET_S
+        self._switch_settle = SwitchSettle(now)
+
+    def _switch_tick(self, data: bytes, width: int, height: int, now: float) -> None:
+        settle = self._switch_settle
+        if settle is None:
+            return
+        if now >= self._night_quiet_until:
+            self._switch_settle = None
+            return
+        if settle.samples and now - settle.samples[-1][0] < SWITCH_SAMPLE_S:
+            return
+        brightness = picture_brightness(data, width, height)
+        if brightness is not None and settle.feed(now, brightness):
+            self._night_quiet_until = now
+            self._switch_settle = None
 
     def _save_night_choice(self, by_pc: bool) -> None:
         try:
@@ -1605,7 +1632,10 @@ class Viewer:
         if self._route is not None or self._night_busy or self._calibrating is not None:
             return
         now = time.monotonic()
-        if now - self._night_checked < NIGHT_CHECK_S:
+        # During a look in colour every quarter second, so the look ends
+        # as soon as the picture has settled (#195).
+        every = LOOK_CHECK_S if self._night_keeper.look_since is not None else NIGHT_CHECK_S
+        if now - self._night_checked < every:
             return
         self._night_checked = now
         if self.session is not self._night_session:
@@ -1654,7 +1684,7 @@ class Viewer:
                 return
             now = time.monotonic()
             self._night_keeper.sent(now)
-            self._night_quiet_until = now + NIGHT_QUIET_S
+            self._switch_quiet(now)
         finally:
             self._night_busy = False
 
@@ -4299,6 +4329,7 @@ class Viewer:
 
         self._frame_at = time.monotonic()
         self._last_frame = (data, width, height)
+        self._switch_tick(data, width, height, self._frame_at)
         self._night_tick(data, width, height)
         self._motion_pct = self._motion.read(
             data, time.monotonic(), width, height
