@@ -28,7 +28,7 @@ from tkinter import ttk
 from typing import BinaryIO
 from urllib.parse import urlparse
 
-from mipc_local.archive import FOOTAGE, saved_copies
+from mipc_local.archive import FOOTAGE, recorded_at, saved_copies
 from mipc_local.guard import assert_lan_host
 from mipc_local.motionlog import read_motion
 from mipc_local.play import (
@@ -503,17 +503,8 @@ def parse_box_segments(payload: object) -> SegmentList | None:
 
 
 def _local_start(name: str) -> float | None:
-    if len(name) != 19 or not name.endswith(".mp4"):
-        return None
-    if name[8] != "-":
-        return None
-    text = name[:8] + name[9:15]
-    if not text.isdigit():
-        return None
-    try:
-        return datetime.strptime(text, "%Y%m%d%H%M%S").timestamp()
-    except ValueError:
-        return None
+    # A UTC name with a Z, or an older local one (#186).
+    return recorded_at(name)
 
 
 # A remux updates the file time. Do not let that time cover the next hour.

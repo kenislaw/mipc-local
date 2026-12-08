@@ -157,7 +157,9 @@ def next_frame(
 
 
 def open_player(
-    command: list[str], stdin: BinaryIO | int | None = None
+    command: list[str],
+    stdin: BinaryIO | int | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.Popen[bytes]:
     if stdin is None:
         stdin = subprocess.DEVNULL
@@ -167,6 +169,7 @@ def open_player(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         creationflags=_no_window(),
+        env=env,
     )
 
 

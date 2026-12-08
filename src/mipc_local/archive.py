@@ -4,6 +4,7 @@ The camera has no upload. One ffmpeg reads the stream. A second ffmpeg
 may decode that same output for Watch. It does not open the camera.
 """
 
+import calendar
 import os
 import re
 import shutil
@@ -28,7 +29,11 @@ RESERVE_KEEPS_S = 24 * 60 * 60
 SEGMENT_FLAGS = "movflags=+frag_keyframe+empty_moov+default_base_moof"
 # A closed copy is rewritten with a real duration so a player can seek.
 FASTSTART_FLAGS = "+faststart"
-_SEGMENT_NAME = re.compile(r"^\d{8}-\d{6}\.mp4$")
+# Copies are named by their start in UTC, with a Z: in local time, the
+# hour that repeats when clocks go back gave a copy the same name as one
+# an hour older, and ffmpeg wrote over it (#186). Copies made before
+# have local names and no Z; both are read.
+_SEGMENT_NAME = re.compile(r"^\d{8}-\d{6}Z?\.mp4$")
 
 
 def segment_seconds(minutes: int) -> int:
@@ -40,7 +45,32 @@ def segment_seconds(minutes: int) -> int:
 
 
 def segment_pattern(folder: Path) -> str:
-    return (folder / "%Y%m%d-%H%M%S.mp4").as_posix()
+    return (folder / "%Y%m%d-%H%M%SZ.mp4").as_posix()
+
+
+def copy_env() -> dict[str, str]:
+    """ffmpeg's environment for a copy: its strftime names in UTC."""
+    return dict(os.environ, TZ="UTC0")
+
+
+def recorded_at(name: str) -> float | None:
+    """A copy's start, from its name: UTC with a Z, else local time."""
+    if _SEGMENT_NAME.match(name) is None:
+        return None
+    try:
+        parsed = time.strptime(name[:15], "%Y%m%d-%H%M%S")
+        if name[15] == "Z":
+            return float(calendar.timegm(parsed))
+        return time.mktime(parsed)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _in_time_order(path: Path) -> tuple[float, str]:
+    # By start, not by name: a UTC name and a local one do not sort
+    # together.
+    start = recorded_at(path.name)
+    return (start if start is not None else float("inf"), path.name)
 
 
 def _host(url: str) -> str:
@@ -211,7 +241,7 @@ def saved_copies(folder: Path) -> tuple[Path, ...]:
         if size < 1024:
             continue
         found.append(path)
-    found.sort(key=lambda path: path.name)
+    found.sort(key=_in_time_order)
     return tuple(found)
 
 
@@ -341,15 +371,12 @@ def _own_copies(folder: Path) -> list[tuple[float, Path]]:
 
 
 def _recorded_at(path: Path) -> float | None:
-    """Start time from the dated name, in local time.
+    """Start time from the dated name.
 
     The modified time is not the recording time: finalize_closed
     rewrites each copy after it closes.
     """
-    try:
-        return time.mktime(time.strptime(path.stem, "%Y%m%d-%H%M%S"))
-    except (ValueError, OverflowError):
-        return None
+    return recorded_at(path.name)
 
 
 def prune(
@@ -364,7 +391,10 @@ def prune(
     removed = 0
     kept: list[Path] = []
     for modified, path in _own_copies(folder):
-        if modified < cutoff:
+        # Aged by when it was recorded: a copy finalized late has a new
+        # modified time and was kept 30 days from then (audit, #186).
+        started = _recorded_at(path)
+        if (started if started is not None else modified) < cutoff:
             try:
                 path.unlink()
             except OSError:
@@ -376,8 +406,7 @@ def prune(
     if free_bytes is None:
         free_bytes = lambda root: shutil.disk_usage(root).free
     newest_kept = moment - RESERVE_KEEPS_S
-    # Dated names sort in recording order.
-    kept.sort(key=lambda path: path.name)
+    kept.sort(key=_in_time_order)
     while kept and free_bytes(folder) < reserve:
         started = _recorded_at(kept[0])
         if started is None:

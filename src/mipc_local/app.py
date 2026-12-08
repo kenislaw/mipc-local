@@ -4076,6 +4076,7 @@ class Viewer:
         copying: bool,
     ) -> bool:
         from mipc_local.archive import (
+            copy_env,
             copy_pipe_command,
             decode_pipe_command,
             prepare_folder,
@@ -4104,7 +4105,8 @@ class Viewer:
                 player = open_player(
                     copy_pipe_command(
                         ffmpeg, url, segment_pattern(folder), seconds
-                    )
+                    ),
+                    env=copy_env(),
                 )
             else:
                 player = open_player(decode_command(ffmpeg, url))
@@ -4460,6 +4462,7 @@ class Viewer:
     def _copy_loop(self, gen: int) -> None:
         from mipc_local.archive import (
             copy_command,
+            copy_env,
             prepare_folder,
             prune,
             segment_pattern,
@@ -4498,7 +4501,8 @@ class Viewer:
                 player = open_player(
                     copy_command(
                         ffmpeg, url, segment_pattern(folder), seconds
-                    )
+                    ),
+                    env=copy_env(),
                 )
             except Exception as exc:
                 if gen != self._copy_gen or self._copy_stop.is_set():
