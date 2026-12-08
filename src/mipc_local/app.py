@@ -1269,13 +1269,15 @@ class Viewer:
         if self._hold:
             return
         wanted = bool(self.frame_rate.get())
-        self._frame_rate_chosen = wanted
-        if not self._save_setting(frame_rate=wanted):
-            return
+        previous = self._frame_rate_chosen
         word = "on" if wanted else "off"
         if self.session is None:
-            self.status.set(f"Frame rate first {word}: sent to the camera on Connect")
+            # The choice is kept only once a camera took it: a camera
+            # that refuses it would then refuse every picture change.
+            self._show_frame_rate(previous)
+            self.status.set("Connect first: the camera has to take Frame rate first")
             return
+        self._frame_rate_chosen = wanted
         setup = self._image_setup()
         session = self.session
 
@@ -1294,7 +1296,19 @@ class Viewer:
                 return f"Frame rate first {word}: the camera kept it"
             return f"Frame rate first {word}: the camera did not keep it"
 
-        self._run_hardware(send_and_read, said)
+        if not self._run_hardware(send_and_read, said):
+            # Refused: back to what was sent before, and nothing saved.
+            self._frame_rate_chosen = previous
+            self._show_frame_rate(previous)
+            return
+        self._save_setting(frame_rate=wanted)
+
+    def _show_frame_rate(self, chosen: bool | None) -> None:
+        self._hold = True
+        try:
+            self.frame_rate.set(chosen is True)
+        finally:
+            self._hold = False
 
     def _apply_image(self, status: str) -> None:
         setup = self._image_setup()
@@ -1617,7 +1631,11 @@ class Viewer:
                 self._scale_job = None
         if self._pending_sliders is None:
             self._save_sliders()
-        if self._sliders_match(state, chosen):
+        reported = getattr(getattr(state, "image", None), "frame_rate", None)
+        exposure_differs = (
+            self._frame_rate_chosen is not None and reported != self._frame_rate_chosen
+        )
+        if self._sliders_match(state, chosen) and not exposure_differs:
             return ""
         return self._push_sliders()
 
@@ -1861,8 +1879,6 @@ class Viewer:
         try:
             if self.night.get() != "pc":
                 self.night.set(state.image.mode)
-            if state.image.frame_rate is not None:
-                self.frame_rate.set(state.image.frame_rate)
             self.brightness.set(state.image.brightness)
             self.contrast.set(state.image.contrast)
             self.saturation.set(state.image.saturation)

@@ -155,7 +155,10 @@ def _exposure(frame_rate: bool | None) -> dict[str, object]:
     that does not know them might refuse the whole picture setup."""
     if frame_rate is None:
         return {}
+    # exposure is a nested struct: like dconf itself, it is marked
+    # present before its fields.
     return {
+        "dconf_exposure": 1,
         "dconf_exposure_mode": "AUTO",
         "dconf_exposure_priority": "FrameRate" if frame_rate else "LowNoise",
     }

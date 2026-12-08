@@ -1,6 +1,7 @@
 import tempfile
 import tkinter as tk
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from mipc_local.app import Viewer
@@ -20,6 +21,7 @@ class ExposureFieldTests(unittest.TestCase):
         self.assertFalse([key for key in sent if "exposure" in key])
         sent = image_set("nid", "serial", setup(True))
         self.assertEqual(sent["dconf_exposure_priority"], "FrameRate")
+        self.assertEqual(sent["dconf_exposure"], 1)
         self.assertEqual(sent["dconf_exposure_mode"], "AUTO")
         self.assertEqual(
             image_set("nid", "serial", setup(False))["dconf_exposure_priority"],
@@ -86,8 +88,10 @@ class FrameRateViewerTests(unittest.TestCase):
         self.assertEqual(
             self.viewer.status.get(), "Frame rate first on: the camera did not keep it"
         )
+        # The box shows the choice, whatever the camera reports.
+        self.assertTrue(self.viewer.frame_rate.get())
 
-    def test_choice_loads_and_waits_for_connect(self) -> None:
+    def test_choice_loads_and_needs_a_camera(self) -> None:
         save_config(self.file, "", "", frame_rate=False)
         root = tk.Tk()
         root.withdraw()
@@ -97,9 +101,42 @@ class FrameRateViewerTests(unittest.TestCase):
             self.assertIs(viewer._image_setup().frame_rate, False)
             viewer.frame_rate.set(True)
             viewer._apply_frame_rate()
-            self.assertIn("on Connect", viewer.status.get())
+            self.assertIn("Connect first", viewer.status.get())
+            self.assertFalse(viewer.frame_rate.get())
+            self.assertIs(frame_rate_first(load_config(self.file)), False)
         finally:
             root.destroy()
+
+    def test_a_refused_choice_is_undone_and_not_kept(self) -> None:
+        class Refusing:
+            def set_image(inner, image) -> None:
+                raise OSError("refused")
+
+            def read_image(inner) -> ImageSetup:
+                return setup(None)
+
+        self.viewer.session = Refusing()
+        self.viewer.frame_rate.set(True)
+        self.viewer._apply_frame_rate()
+        self.assertEqual(self.viewer.status.get(), "refused")
+        self.assertFalse(self.viewer.frame_rate.get())
+        self.assertIsNone(self.viewer._image_setup().frame_rate)
+        self.assertIsNone(frame_rate_first(load_config(self.file)))
+
+    def test_connect_sends_a_choice_the_camera_does_not_report(self) -> None:
+        from types import SimpleNamespace
+
+        self.viewer._frame_rate_chosen = True
+        pushed: list[int] = []
+        state = SimpleNamespace(image=setup(None))
+        with unittest.mock.patch.object(self.viewer, "_sliders_match", return_value=True), \
+                unittest.mock.patch.object(
+                    self.viewer, "_push_sliders", side_effect=lambda: pushed.append(1) or ""
+                ):
+            self.viewer._restore_sliders(state)
+            self.assertEqual(pushed, [1])
+            self.viewer._restore_sliders(SimpleNamespace(image=setup(True)))
+            self.assertEqual(pushed, [1])
 
 
 if __name__ == "__main__":
