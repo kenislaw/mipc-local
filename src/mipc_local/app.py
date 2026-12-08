@@ -628,6 +628,9 @@ class Viewer:
         self._drawn = (0, 0)
         self._zoom = 1.0
         self._focus = (0.5, 0.5)
+        # A left-button drag of the zoomed picture (#150): where the
+        # pointer was, and the view's center then.
+        self._pan_from: tuple[int, int, float, float] | None = None
         # Where the last picture went on the stage: left, top, shown
         # width and height, and the part of the picture it shows.
         self._placed: tuple[int, int, int, int, tuple[int, int, int, int]] | None = None
@@ -943,6 +946,7 @@ class Viewer:
         self.stage.bind("<Button-1>", self._zone_press)
         self.stage.bind("<B1-Motion>", self._zone_drag)
         self.stage.bind("<ButtonRelease-1>", self._zone_release)
+        self.stage.bind("<FocusOut>", self._end_pan, add="+")
         self.root.bind("<Delete>", self._zones_clear)
         self._arm_destroy()
 
@@ -3202,6 +3206,22 @@ class Viewer:
     def _zone_press(self, event: tk.Event) -> str | None:
         self.stage.focus_set()
         if not self.edit_zones.get():
+            # Zone editing paints with the left button; otherwise a
+            # zoomed picture moves with it (#150).
+            if self._zoom > 1 and self._placed is not None:
+                # The center of the view as shown: a wheel zoom near an
+                # edge leaves _focus outside what the view can reach,
+                # and a drag back would first have to undo that.
+                crop = self._placed[4]
+                width, height = self._picture.size if self._picture else (1, 1)
+                self._pan_from = (
+                    event.x,
+                    event.y,
+                    (crop[0] + crop[2]) / 2 / max(width, 1),
+                    (crop[1] + crop[3]) / 2 / max(height, 1),
+                )
+                self.stage.configure(cursor="fleur")
+                return "break"
             return None
         zone = self._zone_under(event.x, event.y)
         if zone is None:
@@ -3214,6 +3234,9 @@ class Viewer:
         return "break"
 
     def _zone_drag(self, event: tk.Event) -> str | None:
+        if self._pan_from is not None:
+            self._pan(event.x, event.y)
+            return "break"
         if not self.edit_zones.get() or self._zone_paint is None:
             return None
         zone = self._zone_under(event.x, event.y)
@@ -3239,7 +3262,41 @@ class Viewer:
         self._zone_last = zone
         return "break"
 
+    def _end_pan(self, _event: object = None) -> None:
+        """Forget a drag: its release may never come (focus lost), or
+        the zoom changed under it."""
+        if self._pan_from is not None:
+            self._pan_from = None
+            self.stage.configure(cursor="")
+
+    def _pan(self, x: int, y: int) -> None:
+        """Move the zoomed view with the pointer, inside the picture."""
+        placed = self._placed
+        picture = self._picture
+        if self._pan_from is None or placed is None or picture is None:
+            return
+        start_x, start_y, fx, fy = self._pan_from
+        _left, _top, shown_w, shown_h, crop = placed
+        source_w, source_h = picture.size
+        # Screen pixels to picture fractions: the picture follows the
+        # pointer, so the view's center moves the other way.
+        fx -= (x - start_x) * (crop[2] - crop[0]) / max(shown_w, 1) / source_w
+        fy -= (y - start_y) * (crop[3] - crop[1]) / max(shown_h, 1) / source_h
+        # Keep the center where the view still fits, so a drag back
+        # moves at once instead of first undoing a drag past the edge.
+        half_w = (crop[2] - crop[0]) / source_w / 2
+        half_h = (crop[3] - crop[1]) / source_h / 2
+        self._focus = (
+            min(max(fx, half_w), 1 - half_w),
+            min(max(fy, half_h), 1 - half_h),
+        )
+        self._draw()
+
     def _zone_release(self, _event: object = None) -> str | None:
+        if self._pan_from is not None:
+            self._pan_from = None
+            self.stage.configure(cursor="")
+            return "break"
         if self._zone_paint is None:
             return None
         self._zone_paint = None
@@ -3362,14 +3419,18 @@ class Viewer:
             (crop[0] + inside_x * (crop[2] - crop[0])) / source_w,
             (crop[1] + inside_y * (crop[3] - crop[1])) / source_h,
         )
+        self._end_pan()
         self._zoom = next_zoom(self._zoom, event.delta > 0)
         if self._zoom == 1:
             self._focus = (0.5, 0.5)
-        self.status.set(f"Zoom {self._zoom:g}x. Right-click for the whole picture.")
+        self.status.set(
+            f"Zoom {self._zoom:g}x. Drag to move, right-click for the whole picture."
+        )
         self._draw()
         return "break"
 
     def _zoom_reset(self, _event: object = None) -> str:
+        self._end_pan()
         self._zoom = 1.0
         self._focus = (0.5, 0.5)
         self._draw()
