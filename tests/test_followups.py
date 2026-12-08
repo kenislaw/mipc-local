@@ -60,10 +60,6 @@ class WindowCloseTests(unittest.TestCase):
                 time.sleep(0.3)
                 raise RuntimeError("not reached in time")
 
-            def read_patrol(self) -> bool:
-                done.append("read_patrol")
-                return False
-
             def stream_url(self) -> str:
                 return ""
 

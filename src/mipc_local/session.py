@@ -19,6 +19,7 @@ from mipc_local.device import (
 from mipc_local.guard import LanOnlyError, assert_lan_host, pin_stream
 from mipc_local.hardware import (
     AlarmSetup,
+    POSITION_SLOTS,
     HardwareError,
     HardwareState,
     ImageSetup,
@@ -37,10 +38,10 @@ from mipc_local.hardware import (
     misc_set,
     motion_set,
     parse_hardware,
-    parse_patrol,
     parse_points,
-    patrol_set,
+    parse_presets,
     position_set,
+    preset_set,
     record_task_set,
     replay_open,
     replay_token,
@@ -102,6 +103,8 @@ class Session:
         self._factory = client_factory
         self._resolver = resolver
         self._client = None
+        # None: not asked yet; True: presets; False: older points only.
+        self._preset_kind: bool | None = None
         self._mic = None
         self._motion = None
         self._alarm = None
@@ -118,6 +121,7 @@ class Session:
         client = factory(self.host)
         _limit_timeout(client, REQUEST_TIMEOUT)
         client.login(self.username, self.password)
+        self._preset_kind = None
         self._client = client
         return client.get_device_sn()
 
@@ -366,18 +370,24 @@ class Session:
             raise StreamError("Camera did not return a stream URL")
         return pin_stream(url, resolver=self._resolver)
 
-    def read_patrol(self) -> bool:
-        return parse_patrol(self._sess_rpc("ccm_curise_get"))
-
     def read_points(self) -> dict[int, tuple[int, int]]:
         return parse_points(self._sess_rpc("ccm_curise_get"))
 
-    def position(self, action: str, slot: int) -> dict[int, tuple[int, int]]:
-        """Send one point action. Return the points stored afterwards."""
+    def position(
+        self, action: str, slot: int
+    ) -> dict[int, tuple[int, int]] | frozenset[int]:
+        """Send one point action. Return the points stored afterwards.
+
+        Presets come back as a set of ids; older points as a map of
+        id to the x and y the camera keeps.
+        """
         client = self._hardware_client()
         nid, serial = client.nid(), client.get_device_sn()
-        # Checked before the read, so a bad slot sends nothing.
+        # Checked before any read, so a bad slot sends nothing.
         sent = position_set(nid, serial, action, slot)
+        presets = self._presets(client)
+        if presets is not None:
+            return self._preset(client, action, slot, presets)
         stored = self.read_points()
         if action == "move" and slot not in stored:
             raise HardwareError(f"Position {slot} is not stored. Store it first")
@@ -406,27 +416,83 @@ class Session:
             raise HardwareError(f"Camera did not keep position {slot}")
         return stored
 
-    def patrol(self, enabled: bool) -> None:
-        client = self._hardware_client()
+    def _presets(self, client) -> frozenset[int] | None:
+        """Stored presets, or None when the camera has no preset call.
+
+        Asked once per session. A refusal, or an answer without a list,
+        means the older points (#128). No answer at all is raised, so a
+        later try can ask again.
+        """
+        if self._preset_kind is False:
+            return None
         try:
-            stored = self.read_points()
+            data = self._hardware_rpc(
+                client,
+                "ccm_preset_pos_ctrl",
+                preset_set(client.nid(), client.get_device_sn(), "get", 1),
+            )
         except HardwareError:
-            if enabled:
+            if self._preset_kind:
+                # Presets answered before: this refusal is about now.
                 raise
-            # Patrol off must still stop a patrol the read cannot see.
-            stored = {}
-        if enabled and len(stored) < 2:
-            raise HardwareError("Patrol needs two or more stored positions")
-        self._hardware_rpc(
-            client,
-            "ccm_curise_set",
-            patrol_set(
-                client.nid(),
-                client.get_device_sn(),
-                enabled,
-                min(stored) if stored else 1,
-            ),
-        )
+            self._preset_kind = False
+            return None
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if not isinstance(status, int) or self._preset_kind:
+                raise
+            # The camera answered, for example 404 for an unknown call.
+            self._preset_kind = False
+            return None
+        found = parse_presets(data)
+        if found is None and self._preset_kind:
+            raise HardwareError("Camera did not return its presets")
+        self._preset_kind = found is not None
+        return found
+
+    def stored_positions(self) -> frozenset[int]:
+        """The slots that hold a position, by whichever call the camera has."""
+        client = self._hardware_client()
+        presets = self._presets(client)
+        if presets is not None:
+            return frozenset(n for n in presets if n <= POSITION_SLOTS)
+        return frozenset(n for n in self.read_points() if n <= POSITION_SLOTS)
+
+    def _preset(self, client, action: str, slot: int, found: frozenset[int]):
+        nid, serial = client.nid(), client.get_device_sn()
+        if action == "move":
+            if slot not in found:
+                raise HardwareError(f"Position {slot} is not stored. Store it first")
+            self._hardware_rpc(
+                client, "ccm_preset_pos_ctrl", preset_set(nid, serial, "goto", slot)
+            )
+            return found
+        if action == "delete":
+            self._hardware_rpc(
+                client, "ccm_preset_pos_ctrl", preset_set(nid, serial, "del", slot)
+            )
+        else:
+            cleared = False
+            if slot in found:
+                self._hardware_rpc(
+                    client, "ccm_preset_pos_ctrl", preset_set(nid, serial, "del", slot)
+                )
+                cleared = True
+            try:
+                self._hardware_rpc(
+                    client, "ccm_preset_pos_ctrl", preset_set(nid, serial, "add", slot)
+                )
+            except HardwareError as exc:
+                if cleared:
+                    raise HardwareError(
+                        f"Position {slot} was cleared, but the camera did not "
+                        f"store the new view ({exc}). Store it again"
+                    ) from exc
+                raise
+        stored = self._presets(client) or frozenset()
+        if action == "store" and slot not in stored:
+            raise HardwareError(f"Camera did not keep position {slot}")
+        return stored
 
     def read_device(self) -> DeviceFacts:
         return parse_device(self._sess_rpc("ccm_dev_info_get"))
