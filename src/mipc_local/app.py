@@ -636,6 +636,9 @@ PAN_SHARE = 30
 # shift at all, and is at least MIN_SHIFT_PX thumbnail pixels (#140).
 MATCH_TRUST = 0.7
 MIN_SHIFT_PX = 2
+# A loose match still counts as a seek step when it costs under this share
+# of no shift, lies along the axis, and agrees with the sweep (#192).
+SEEK_LOOSE = 0.9
 # After Go, small moves until the view matches the one stored: each at
 # most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
@@ -2684,7 +2687,13 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
-        if self._route is not None or self._nudging or self._hand_more != (0, 0):
+        if (
+            self._route is not None
+            or self._nudging
+            or self._hand_more != (0, 0)
+            # Sent but still turning: the picture is not the place yet.
+            or self._hand_free_at > self._now()
+        ):
             self.status.set("Wait until the camera stops, then Store")
             return
         if self._aim.at is None:
@@ -3146,7 +3155,16 @@ class Viewer:
             # The floor is for a picture that has not shown the move yet.
             # Once it has, the meter going quiet says the move ended: only
             # the motor's own time is left to wait (#193).
-            floor = self._step_time(route["step"]) if moved else least
+            floor = least
+            if (
+                moved
+                and still
+                and self._step_time(route["step"]) <= waited < least
+                and self._shows_step(route)
+            ):
+                # Something else in the room can trip the meter; only the
+                # step's own shift in the picture ends early (#194 review).
+                floor = waited
             if waited >= least + SETTLE_MAX_S or (waited >= floor and still):
                 self._settled(gen, moved)
                 return
@@ -3177,7 +3195,10 @@ class Viewer:
             elif (
                 phase == "seek"
                 and not moved
-                and cost < still
+                and cost < SEEK_LOOSE * still
+                # A turn on one axis does not shift the other; noise on a
+                # plain view shifts both at random (#194 review).
+                and abs(dy if axis == "x" else dx) <= MIN_SHIFT_PX
                 and self._agrees(route["shifts"], dx if axis == "x" else dy)
             ):
                 # A plain view (a ceiling, a wall) changes little of the
@@ -3214,6 +3235,16 @@ class Viewer:
                 )
                 return
         self._route_next(gen)
+
+    def _shows_step(self, route: dict) -> bool:
+        """Whether the picture shows this step's turn: a trusted shift."""
+        shift = self._shift_from(route.get("before"))
+        if shift is None:
+            return False
+        dx, dy, cost, still = shift
+        step = route["step"]
+        along = dx if abs(step[0]) >= abs(step[1]) else dy
+        return cost < MATCH_TRUST * still and abs(along) >= MIN_SHIFT_PX
 
     @staticmethod
     def _agrees(shifts: list[int], shift: int) -> bool:
@@ -3477,6 +3508,9 @@ class Viewer:
         self.patrol.set(False)
         self._route_cancel()
         self._aim.lose()
+        # Presses for the camera before belong to it (#194 review).
+        self._hand_drop()
+        self._hand_free_at = 0.0
 
     def _show(self, data: bytes) -> None:
         from PIL import Image

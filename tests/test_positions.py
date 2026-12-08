@@ -112,6 +112,31 @@ class Camera:
         return 60 if any(a <= seen < b for a, b in self.windows[-4:]) else 0
 
 
+class LagCamera(Camera):
+    """The picture itself, not just the meter, shows each move ``lag`` s
+    late (#194 review)."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.history = [(-100.0, self.at)]
+
+    def nudge(self, x, y):
+        super().nudge(x, y)
+        self.history.append((self.moved_at, self.at))
+
+    def frame(self):
+        seen = self.clock - self.lag
+        shown = self.history[0][1]
+        for t, at in self.history:
+            if t <= seen:
+                shown = at
+        real, self.at = self.at, shown
+        try:
+            return super().frame()
+        finally:
+            self.at = real
+
+
 class AimTests(unittest.TestCase):
     def test_steps_stay_small_and_add_up(self) -> None:
         for dx, dy in ((0, 0), (20, 0), (151, 0), (300, 90), (-601, 46), (7, -200)):
@@ -1244,11 +1269,13 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.at = (300, 100)
         self.camera.at = (300, 100)
         self.viewer._speed = (54.0, 28.7)
-        self.viewer._spots = {1: (300, 110)}
+        self.viewer._spots = {1: (300, 130)}
+        self.viewer._last_frame = self.camera.frame()
         self.viewer.go_position(1)
         self.drain(until=lambda: self.viewer._route is None)
-        self.assertEqual(self.camera.at, (300, 110))
-        # The turn shows for a second (the meter's hold), then it is still.
+        self.assertEqual(self.camera.at, (300, 130))
+        # The turn shows for a second (the meter's hold), then it is still,
+        # and the picture shows its shift.
         self.assertLess(self.clock, SETTLE_MIN_S)
 
     def test_a_lagging_picture_still_waits_for_the_move_to_show(self) -> None:
@@ -1326,6 +1353,80 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         self.assertEqual(other.calls, [])
 
+    def test_something_else_moving_does_not_end_a_step_early(self) -> None:
+        # A person crosses the room while the picture still lags the turn
+        # (#194 review): the step waits for its own shift, so the view
+        # is matched without a correction.
+        self.camera = LagCamera(at=(300, 140), lag=2.0, speed=28.7)
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._aim.far = (700, 200)
+        self.viewer._aim.at = (300, 140)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.camera.at = (300, 100)
+        self.camera.history = [(-100.0, (300, 100))]
+        self.viewer._aim.at = (300, 100)
+        self.viewer._last_frame = self.camera.frame()
+        real = self.camera.motion
+        self.camera.motion = lambda: 60 if self.camera.clock < 0.3 else real()
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertEqual(self.camera.at, (300, 140))
+        self.assertEqual(self.nudges(), 1)
+
+    def test_noise_at_a_plain_stop_is_not_a_step(self) -> None:
+        # Noise on a plain view at the stop (#194 review): the tilt shift
+        # happens to agree with the sweep, but the pan shift is random,
+        # or the match is barely better than no shift at all.
+        for off_axis, share in ((23, 0.85), (0, 0.95)):
+            with self.subTest(off_axis=off_axis, share=share):
+                # A fresh window and camera for each kind of noise.
+                self.tearDown()
+                self.setUp()
+                self._plain_above(140)
+                real = self.viewer._shift_from
+
+                def noisy(before, real=real, off_axis=off_axis, share=share):
+                    found = real(before)
+                    route = self.viewer._route
+                    if found is None or self.camera.at[1] < 200 or not route["shifts"]:
+                        return found
+                    shifts = sorted(route["shifts"])
+                    still = found[3] + 10
+                    return off_axis, shifts[len(shifts) // 2], share * still, still
+
+                self.viewer._shift_from = noisy
+                self.viewer._last_frame = self.camera.frame()
+                self.viewer._frame_at = self.clock
+                self.viewer.calibrate()
+                self.drain(limit=5000)
+                self.assertIsNotNone(self.viewer._aim.far, self.viewer.status.get())
+                self.assertLessEqual(abs(self.viewer._aim.far[1] - 200), 8)
+
+    def test_presses_for_the_old_camera_stay_with_it(self) -> None:
+        self._hand()
+        for _ in range(3):
+            self.viewer.nudge(0, 10)
+        other = Camera(at=(300, 100))
+        self.viewer.session = other
+        self.viewer._load_positions()
+        self.viewer._aim.at = (300, 100)
+        self.viewer.nudge(0, 10)
+        self.drain()
+        self.assertEqual(other.calls, [("nudge", 0, 10)])
+
+    def test_store_waits_for_a_turn_still_running(self) -> None:
+        self._hand()
+        self.viewer.nudge(0, 10)
+        self.viewer.store_position(2)
+        self.assertNotIn(2, self.viewer._spots)
+        self.clock += 1.0
+        self.viewer.store_position(2)
+        self.assertEqual(self.viewer._spots[2], (300, 110))
+
     def test_store_waits_for_presses_still_waiting(self) -> None:
         self._hand()
         for _ in range(3):
@@ -1333,6 +1434,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.store_position(2)
         self.assertNotIn(2, self.viewer._spots)
         self.drain()
+        # The last press is sent; its turn ends a moment later.
+        self.clock += 1.0
         self.viewer.store_position(2)
         self.assertEqual(self.viewer._spots[2], (300, 130))
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
