@@ -1,0 +1,118 @@
+"""What each frame costs the window (#197)."""
+
+import random
+import tempfile
+import tkinter as tk
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+from mipc_local.app import Viewer
+from mipc_local.play import MotionMeter
+
+
+def _frame(value: int, width: int = 320, height: int = 180) -> bytes:
+    return bytes([value]) * (width * height * 3)
+
+
+class FrameDrawTests(unittest.TestCase):
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk unavailable: {exc}")
+        self.root.withdraw()
+        self.folder = tempfile.TemporaryDirectory()
+        self.viewer = Viewer(self.root, config_file=Path(self.folder.name) / "config.json")
+
+    def tearDown(self) -> None:
+        self.root.destroy()
+        self.folder.cleanup()
+
+    def test_one_picture_item_shows_each_new_frame(self) -> None:
+        stage = self.viewer.stage
+        self.viewer._present(Image.new("RGB", (1280, 720), (10, 20, 30)))
+        photo = self.viewer._photo
+        item = stage.find_withtag("picture")
+        self.viewer._present(Image.new("RGB", (1280, 720), (200, 100, 50)))
+        # Pasted into the same image and item, not new ones each frame.
+        self.assertIs(self.viewer._photo, photo)
+        self.assertEqual(stage.find_withtag("picture"), item)
+        self.assertEqual(len(item), 1)
+        self.assertEqual(tuple(photo._PhotoImage__photo.get(5, 5)), (200, 100, 50))
+
+    def test_a_new_size_gets_a_new_picture(self) -> None:
+        self.viewer._present(Image.new("RGB", (1280, 720)))
+        photo = self.viewer._photo
+        self.viewer._zoom = 2.0
+        self.viewer._present(Image.new("RGB", (640, 480)))
+        self.assertIsNot(self.viewer._photo, photo)
+        self.assertEqual(len(self.viewer.stage.find_withtag("picture")), 1)
+
+    def test_the_motion_box_goes_with_its_frame(self) -> None:
+        stage = self.viewer.stage
+        self.viewer._frame_size = (1280, 720)
+        self.viewer._motion_box = (0, 0, 160, 160)
+        self.viewer._present(Image.new("RGB", (1280, 720)))
+        self.assertTrue(stage.find_withtag("pic"))
+        self.viewer._motion_box = None
+        self.viewer._present(Image.new("RGB", (1280, 720)))
+        self.assertFalse(stage.find_withtag("pic"))
+        self.assertEqual(len(stage.find_withtag("picture")), 1)
+
+    def test_the_browser_gets_the_frame_without_a_copy_per_frame(self) -> None:
+        image = Image.new("RGB", (1920, 1080), (90, 90, 90))
+        self.viewer._present(image)
+        self.assertIs(self.viewer._web_raw, image)
+        data = self.viewer.web_jpeg()
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+        # The JPEG is made from a copy: the window's frame is not shrunk.
+        self.assertEqual(image.size, (1920, 1080))
+        self.assertEqual(self.viewer._picture.size, (1920, 1080))
+
+
+class MeterPictureTests(unittest.TestCase):
+    def test_a_cell_score_is_its_mean_change_in_percent(self) -> None:
+        from mipc_local.play import motion_peak
+
+        width, height = 160, 96
+        before = bytes(width * height * 3)
+        after = bytearray(before)
+        # A dark picture (no brightness gain) where a 3 by 3 cell block
+        # changes by 254 of 255: 99 %, not rounded up.
+        for y in range(16, 64):
+            start = (y * width + 16) * 3
+            after[start : start + 48 * 3] = bytes([254]) * (48 * 3)
+        percent, box = motion_peak(before, bytes(after), width, height)
+        self.assertEqual(percent, 99)
+        self.assertEqual(box, (16, 16, 64, 64))
+
+    def test_a_passed_picture_gives_the_same_readings(self) -> None:
+        rng = random.Random(4)
+        width, height = 320, 192
+        base = bytearray(rng.randrange(256) for _ in range(width * height * 3))
+        frames = []
+        for n in range(12):
+            frame = bytearray(base)
+            # A block that moves, and some noise.
+            for y in range(40, 90):
+                start = (y * width + 20 * n) * 3
+                frame[start : start + 120] = bytes(255 for _ in range(120))
+            for _ in range(300):
+                frame[rng.randrange(len(frame))] = rng.randrange(256)
+            frames.append(bytes(frame))
+        for ignore in (frozenset(), frozenset({(3, 3), (4, 3), (5, 4)})):
+            plain, given = MotionMeter(), MotionMeter()
+            plain.ignore = given.ignore = ignore
+            for n, frame in enumerate(frames):
+                picture = Image.frombytes("RGB", (width, height), frame)
+                self.assertEqual(
+                    plain.read(frame, n / 15, width, height),
+                    given.read(frame, n / 15, width, height, picture),
+                )
+                self.assertEqual(plain.box, given.box)
+
+
+if __name__ == "__main__":
+    unittest.main()

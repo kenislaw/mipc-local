@@ -4,6 +4,7 @@ CUDA device 0 is the first NVIDIA GPU. Audio stays out.
 One decoded picture becomes one output frame.
 """
 
+import heapq
 import os
 import re
 import shutil
@@ -298,11 +299,14 @@ class MotionMeter:
         now: float,
         width: int = 0,
         height: int = 0,
+        picture: "PilImage | None" = None,
     ) -> int:
+        """``picture``: the frame already made an image, if the caller has
+        one; it saves turning the bytes into one again (#197)."""
         if self.reference is not None and now - self.ref_at > STALE_S:
             self.reset()
         percent, box = motion_peak(
-            self.reference, frame, width, height, self.ignore
+            self.reference, frame, width, height, self.ignore, picture
         )
         if self.reference is None or now - self.ref_at >= REFERENCE_S:
             self.reference = frame
@@ -351,7 +355,9 @@ def _cell_percent(
 _blocks_cache: list[tuple[bytes, int, int, "PilImage"]] = []
 
 
-def _blocks(frame: bytes, width: int, height: int) -> "PilImage":
+def _blocks(
+    frame: bytes, width: int, height: int, picture: "PilImage | None" = None
+) -> "PilImage":
     """The frame's brightness averaged over MOTION_BLOCK squares."""
     for cached in _blocks_cache:
         if cached[0] is frame and cached[1:3] == (width, height):
@@ -361,7 +367,9 @@ def _blocks(frame: bytes, width: int, height: int) -> "PilImage":
             return cached[3]
     from PIL import Image
 
-    image = Image.frombytes("RGB", (width, height), frame).convert("L")
+    if picture is None:
+        picture = Image.frombytes("RGB", (width, height), frame)
+    image = picture.convert("L")
     columns = width // MOTION_BLOCK
     rows = height // MOTION_BLOCK
     image = image.crop((0, 0, columns * MOTION_BLOCK, rows * MOTION_BLOCK))
@@ -377,6 +385,7 @@ def motion_peak(
     width: int,
     height: int,
     ignore: frozenset[tuple[int, int]] = frozenset(),
+    picture: "PilImage | None" = None,
 ) -> tuple[int, tuple[int, int, int, int] | None]:
     """Motion percent and the box around the cells that changed.
 
@@ -397,7 +406,7 @@ def motion_peak(
     from PIL import Image, ImageChops, ImageStat
 
     before = _blocks(previous, width, height)
-    after = _blocks(current, width, height)
+    after = _blocks(current, width, height, picture)
     # The median, not the mean: a large thing that moved changes the
     # mean but leaves the median alone while it covers under half.
     # Under MOTION_GAIN_FLOOR the median is a few grey levels, and its
@@ -424,22 +433,33 @@ def motion_peak(
     cells = diff.crop((0, 0, columns * per, rows * per)).resize(
         (columns, rows), Image.Resampling.BOX
     ).tobytes()
-    scores: list[int] = []
-    marked: dict[tuple[int, int], int] = {}
-    for row in range(rows):
-        y0 = row * 16
-        for column in range(columns):
-            x0 = column * 16
-            if ignore and zone_at(x0 + 8, y0 + 8, width, height) in ignore:
-                continue
-            score = cells[row * columns + column] * 100 // 255
-            scores.append(score)
-            if score >= MOTION_MARK:
-                marked[(column, row)] = score
+    # Each cell's score, 0 to 100, by table: a loop over 3,600 cells in
+    # Python cost a millisecond a frame (#197).
+    scores = cells.translate(_PERCENT)
+    if ignore:
+        kept = bytearray(scores)
+        for row in range(rows):
+            for column in range(columns):
+                if zone_at(column * 16 + 8, row * 16 + 8, width, height) in ignore:
+                    kept[row * columns + column] = 0
+        scores = bytes(kept)
+        counted = [
+            scores[index]
+            for index in range(len(scores))
+            if zone_at(index % columns * 16 + 8, index // columns * 16 + 8, width, height)
+            not in ignore
+        ]
+    else:
+        counted = scores
+    marked = {
+        (index % columns, index // columns): score
+        for index, score in enumerate(scores)
+        if score >= MOTION_MARK
+    }
     moving = _moving_cells(marked)
     if len(moving) < MOTION_CELLS:
-        scores.sort(reverse=True)
-        below = scores[MOTION_CELLS - 1] if len(scores) >= MOTION_CELLS else 0
+        top = heapq.nlargest(MOTION_CELLS, counted)
+        below = top[MOTION_CELLS - 1] if len(top) >= MOTION_CELLS else 0
         return min(below, MOTION_MARK - 1), None
     ranked = sorted((marked[cell] for cell in moving), reverse=True)
     columns_hit = [column for column, _row in moving]
@@ -450,6 +470,10 @@ def motion_peak(
         (max(columns_hit) + 1) * 16,
         (max(rows_hit) + 1) * 16,
     )
+
+
+# A cell's mean change 0 to 255 as a percent, for bytes.translate.
+_PERCENT = bytes(value * 100 // 255 for value in range(256))
 
 
 def _moving_cells(marked: dict[tuple[int, int], int]) -> list[tuple[int, int]]:
