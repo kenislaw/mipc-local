@@ -2024,7 +2024,7 @@ class WindowTests(unittest.TestCase):
                     "50 Hz in Europe. 60 Hz in North America.", joined
                 )
                 self.assertIn(
-                    "Auto follows the light. On is infrared.", joined
+                    "Auto is the camera's sensor. PC decides from the picture.", joined
                 )
                 self.assertIn("Smaller is the second stream.", joined)
         finally:
