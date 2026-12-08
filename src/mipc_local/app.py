@@ -400,6 +400,9 @@ def moving_text(slot: int, stored: object) -> str:
     return f"Moving to position {slot}" + _spot(slot, stored)
 
 
+# A message other than the Watch line stays this long while Watch runs.
+NOTICE_S = 8.0
+
 # Patrol stays this long at each stored position.
 PATROL_DWELL_MS = 20_000
 
@@ -570,6 +573,11 @@ class Viewer:
         self._window_job = None
         self._restored = window_size(stored)
         self.status = tk.StringVar(value=start_note)
+        # Watch rewrites the status line every frame. Any other message
+        # (a Store result, an error) keeps the line for NOTICE_S (#131).
+        self._said_at = 0.0
+        self._watch_said = ""
+        self.status.trace_add("write", self._status_written)
         self._build()
 
     def _build(self) -> None:
@@ -2618,7 +2626,7 @@ class Viewer:
             self.status.set(_status_text(exc))
             return
         paused = bool(self.copy_pc.get() and not self._copy_live)
-        self.status.set(
+        self._watch_say(
             watch_status(
                 live,
                 average,
@@ -2638,6 +2646,20 @@ class Viewer:
                 self._paint_due = True
         if pending and gen == self._watch_gen:
             self.root.after(0, lambda g=gen: self._paint_latest(g))
+
+    def _status_written(self, *_args: object) -> None:
+        self._said_at = time.monotonic()
+
+    def _watch_say(self, text: str) -> None:
+        """Show the Watch line unless another message is still fresh."""
+        current = self.status.get()
+        # A blank line holds no message.
+        if current and current != self._watch_said and (
+            time.monotonic() - self._said_at < NOTICE_S
+        ):
+            return
+        self._watch_said = text
+        self.status.set(text)
 
     def _show_rgb(self, data: bytes, width: int, height: int) -> None:
         from PIL import Image
@@ -2669,7 +2691,7 @@ class Viewer:
             return
         live, average = self._pace.add(time.perf_counter())
         paused = bool(self.copy_pc.get() and not self._copy_live)
-        self.status.set(
+        self._watch_say(
             watch_status(
                 live,
                 average,
