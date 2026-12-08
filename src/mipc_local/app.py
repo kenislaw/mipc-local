@@ -389,6 +389,8 @@ def _spot(slot: int, stored: object) -> str:
 
 def stored_text(slot: int, stored: object) -> str:
     text = f"Position {slot} stored" + _spot(slot, stored)
+    if isinstance(stored, frozenset):
+        text += " as a camera preset"
     if isinstance(stored, (dict, frozenset, set)) and stored:
         text += ". Stored: " + ", ".join(str(n) for n in sorted(stored))
     return text
@@ -396,6 +398,10 @@ def stored_text(slot: int, stored: object) -> str:
 
 def moving_text(slot: int, stored: object) -> str:
     return f"Moving to position {slot}" + _spot(slot, stored)
+
+
+# Patrol stays this long at each stored position.
+PATROL_DWELL_MS = 20_000
 
 
 ZONE_HINT = (
@@ -517,6 +523,9 @@ class Viewer:
         self.motion_face = tk.BooleanVar(value=False)
         self.alarm = tk.BooleanVar(value=False)
         self.patrol = tk.BooleanVar(value=False)
+        self._patrol_job: str | None = None
+        self._patrol_session = None
+        self._patrol_next = 1
         self._nudging = False
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
@@ -1747,29 +1756,71 @@ class Viewer:
         )
 
     def _apply_patrol(self) -> None:
+        """Patrol runs on this PC: Go to each stored position in turn.
+
+        The camera's own patrol uses its older points, which this camera
+        keeps at x 0, y 0, so it never moves (#128).
+        """
         if self._hold:
             return
-        enabled = bool(self.patrol.get())
-        text = "Patrol on" if enabled else "Patrol off"
-        if not self._run_hardware(lambda: self.session.patrol(enabled), text):
-            # Refused: the box shows what the camera does.
-            self.patrol.set(not enabled)
+        self._stop_patrol()
+        if not self.patrol.get():
+            self.status.set("Patrol off")
+            return
+        if self.session is None:
+            self.patrol.set(False)
+            self.status.set("Connect first")
+            return
+        session = self.session
+        try:
+            stored = self._camera_call(session.stored_positions)
+        except Exception as exc:
+            self.patrol.set(False)
+            self.status.set(_status_text(exc))
+            return
+        if len(stored) < 2:
+            self.patrol.set(False)
+            self.status.set("Patrol needs two or more stored positions")
+            return
+        self._patrol_session = session
+        self._patrol_next = min(stored)
+        self._patrol_step()
+
+    def _patrol_step(self) -> None:
+        self._patrol_job = None
+        session = self._patrol_session
+        if not self.patrol.get() or session is None or self.session is not session:
+            self.patrol.set(False)
+            return
+        try:
+            stored = sorted(self._camera_call(session.stored_positions))
+        except Exception as exc:
+            self.status.set(f"Patrol: {_status_text(exc)}")
+            stored = []
+        if stored:
+            # The next stored slot at or after the planned one, else the first.
+            slot = next((n for n in stored if n >= self._patrol_next), stored[0])
+            self._patrol_next = slot + 1
+            self._run_hardware(
+                lambda: session.position("move", slot),
+                lambda found: "Patrol: " + moving_text(slot, found),
+            )
+        if self.patrol.get() and self.session is session:
+            self._patrol_job = self.root.after(PATROL_DWELL_MS, self._patrol_step)
+
+    def _stop_patrol(self) -> None:
+        job = self._patrol_job
+        self._patrol_job = None
+        self._patrol_session = None
+        if job is not None:
+            with contextlib.suppress(tk.TclError):
+                self.root.after_cancel(job)
 
     def _load_positions(self) -> None:
-        read = getattr(self.session, "read_patrol", None)
-        if read is None:
-            return
         # Patrol is a Checkbutton command, so setting the box sends
-        # nothing. Clear it first: a refused read must not show the
-        # previous camera's patrol.
+        # nothing. A new camera starts with no patrol from this PC.
+        self._stop_patrol()
         self.patrol.set(False)
-        try:
-            patrol = self._camera_call(read)
-        except Exception:
-            # Positions are optional. A camera without them keeps the
-            # rest of the window; the buttons then show its refusal.
-            return
-        self.patrol.set(patrol)
 
     def _show(self, data: bytes) -> None:
         from PIL import Image

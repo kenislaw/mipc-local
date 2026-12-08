@@ -283,8 +283,7 @@ def replay_open(nid: str, serial: str, token: str) -> dict[str, object]:
 
 
 POSITION_SLOTS = 4
-# The vendor app has 8 points, so the camera may hold points 5 to 8.
-CAMERA_POINTS = 8
+PRESET_COMMANDS = ("add", "del", "goto", "get")
 POSITION_ACTIONS = ("move", "store", "delete")
 
 
@@ -305,22 +304,6 @@ def position_set(
     return {**sess(nid, serial), "dtype": action, "dindex": slot}
 
 
-def patrol_set(
-    nid: str, serial: str, enabled: bool, slot: int = 1
-) -> dict[str, object]:
-    # Patrol visits the stored points in turn. The vendor app sends a
-    # stored point with it, never 0 (#126). That point may be 5 to 8.
-    if isinstance(slot, bool) or not isinstance(slot, int):
-        raise HardwareError("Point must be 1 to 8")
-    if slot < 1 or slot > CAMERA_POINTS:
-        raise HardwareError("Point must be 1 to 8")
-    return {
-        **sess(nid, serial),
-        "dtype": "enable" if enabled else "disable",
-        "dindex": slot,
-    }
-
-
 def parse_points(data: object) -> dict[int, tuple[int, int]]:
     """The stored point numbers, each with the x and y the camera keeps."""
     info = data.get("curise_info") if isinstance(data, dict) else None
@@ -338,13 +321,6 @@ def parse_points(data: object) -> dict[int, tuple[int, int]]:
         and not isinstance(point.get("index"), bool)
         and _bit(point.get("enable"))
     }
-
-
-def parse_patrol(data: object) -> bool:
-    info = data.get("curise_info") if isinstance(data, dict) else None
-    if not isinstance(info, dict):
-        raise HardwareError("Camera did not return positions")
-    return bool(_bit(info.get("enable")))
 
 
 def _io_mode(value: str) -> str:
@@ -394,6 +370,47 @@ def _flatten(obj: object, prefix: str = "") -> list[tuple[str, object]]:
         else:
             parts.append((path, value))
     return parts
+
+
+def preset_set(
+    nid: str, serial: str, command: str, slot: int
+) -> dict[str, object]:
+    """A preset position call (vendor ``ccm_preset_pos_ctrl``).
+
+    The vendor app's newer live view stores positions this way, with ids
+    from 1 and a name. Its older points (``ccm_curise_set``) keep x 0,
+    y 0 on this camera, so Go there goes nowhere (#128).
+    """
+    if command not in PRESET_COMMANDS:
+        raise HardwareError("Unknown preset command")
+    if isinstance(slot, bool) or not isinstance(slot, int):
+        raise HardwareError("Position must be 1 to 4")
+    if slot < 1 or slot > POSITION_SLOTS:
+        raise HardwareError("Position must be 1 to 4")
+    nested: dict[str, object] = {
+        "sess": {"nid": nid, "sn": serial},
+        "cmd": command,
+        "infos": {"info": [{"id": slot, "nick": f"Position {slot}"}]},
+    }
+    return dict(_flatten(nested))
+
+
+def parse_presets(data: object) -> frozenset[int] | None:
+    """Stored preset ids, or None when the answer has no preset list."""
+    infos = data.get("infos") if isinstance(data, dict) else None
+    if not isinstance(infos, dict):
+        return None
+    items = infos.get("info")
+    if not isinstance(items, list):
+        return frozenset()
+    return frozenset(
+        item["id"]
+        for item in items
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), int)
+        and not isinstance(item.get("id"), bool)
+        and item["id"] > 0
+    )
 
 
 def alarm_set(
