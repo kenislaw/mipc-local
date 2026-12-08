@@ -44,9 +44,9 @@ def deal(ids: list[str], jobs: int) -> list[list[str]]:
     return [bucket for bucket in buckets if bucket]
 
 
-def _child(names_file: str) -> int:
+def _child(names_file: str, tests: Path) -> int:
     """Run the tests named one per line in names_file."""
-    sys.path[:0] = [str(ROOT / "src"), str(TESTS)]
+    sys.path[:0] = [str(ROOT / "src"), str(tests)]
     names = Path(names_file).read_text(encoding="utf-8").split()
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=0).run(suite)
@@ -64,14 +64,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--jobs", type=_jobs, default=min(8, os.cpu_count() or 1))
     parser.add_argument("--child", help=argparse.SUPPRESS)
+    # Another tests folder: the runner's own tests use a made-up one.
+    parser.add_argument("--tests", default=str(TESTS), help=argparse.SUPPRESS)
     parser.add_argument("pattern", nargs="?", default="test*.py")
     args = parser.parse_args()
+    tests = Path(args.tests).resolve()
     if args.child:
-        return _child(args.child)
-    sys.path[:0] = [str(ROOT / "src"), str(TESTS)]
+        return _child(args.child, tests)
+    sys.path[:0] = [str(ROOT / "src"), str(tests)]
     cases = _cases(
         unittest.defaultTestLoader.discover(
-            str(TESTS), pattern=args.pattern, top_level_dir=str(TESTS)
+            str(tests), pattern=args.pattern, top_level_dir=str(tests)
         )
     )
     # A module that does not import becomes a stand-in test that raises
@@ -93,8 +96,15 @@ def main() -> int:
             names = Path(work) / f"names-{number}.txt"
             names.write_text("\n".join(bucket), encoding="utf-8")
             process = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "--child", str(names)],
-                cwd=TESTS,
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve()),
+                    "--tests",
+                    str(tests),
+                    "--child",
+                    str(names),
+                ],
+                cwd=tests,
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -107,8 +117,9 @@ def main() -> int:
                 continue
             failed = True
             print(output)
-            if process.returncode != 1:
-                # Not a test failure: the process itself ended badly.
+            if process.returncode != 1 or "\nRan " not in output:
+                # Not a test failure: the process itself ended badly,
+                # before unittest could say which tests ran.
                 print(
                     f"A test process ended with code {process.returncode}, "
                     f"running {len(bucket)} tests from {bucket[0]} to {bucket[-1]}"
