@@ -11,6 +11,7 @@ import threading
 import time
 import tkinter as tk
 import unittest
+from unittest import mock
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -3433,6 +3434,54 @@ class WebSignInTests(unittest.TestCase):
         self.assertIsNone(gate.csrf_for(other, 101.0))
         gate.close_all()
         self.assertFalse(gate.allow(token, csrf, 101.0))
+
+    def test_parallel_password_tries_stop_at_five(self) -> None:
+        from mipc_local.web import Gate
+
+        gate = Gate()
+        # Five begun before any ends: the sixth waits, as a burst would.
+        self.assertEqual([gate.begin(100.0) for _ in range(6)], [True] * 5 + [False])
+        for _ in range(5):
+            gate.finish(100.5, False)
+        self.assertFalse(gate.begin(105.0))
+        self.assertTrue(gate.begin(110.6))
+        gate.finish(110.7, True)
+        # A right password clears the count.
+        self.assertEqual([gate.begin(111.0) for _ in range(5)], [True] * 5)
+
+    def test_parallel_logins_through_the_page_stop_at_five(self) -> None:
+        import threading
+
+        from mipc_local import web
+
+        gate = web.Gate()
+        started = threading.Barrier(20, timeout=5)
+        tried: list[int] = []
+
+        def slow_login(*_args) -> bool:
+            tried.append(1)
+            # As the real one, which waits for the window's thread.
+            time.sleep(0.05)
+            return False
+
+        handler = web.BrowserHandler.__new__(web.BrowserHandler)
+        handler.gate = gate
+        handler.viewer = object()
+        handler._login_cookie = lambda: ("t", "c")
+        handler._login_matches = lambda form: True
+        handler._send = lambda *args: None
+
+        def one() -> None:
+            started.wait()
+            handler._login({"password": "guess"}, 100.0)
+
+        with mock.patch.object(web, "_login", side_effect=slow_login):
+            threads = [threading.Thread(target=one) for _ in range(20)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertLessEqual(len(tried), 5)
 
     def test_browser_lan_is_off_until_chosen(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
