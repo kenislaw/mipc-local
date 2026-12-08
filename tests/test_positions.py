@@ -1200,6 +1200,144 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         self.assertEqual(self.camera.at, (20, 0))
 
+    def _plain_above(self, top: int) -> None:
+        """Above tilt ``top`` the view is plain, as the owner's ceiling:
+        a turn changes 15 % of the picture and matches loosely (#192)."""
+        motion = self.camera.motion
+        self.camera.motion = lambda: min(motion(), 15) if self.camera.at[1] > top else motion()
+        real = self.viewer._shift_from
+
+        def loose(before):
+            found = real(before)
+            if found is None or self.camera.at[1] <= top:
+                return found
+            dx, dy, _cost, still = found
+            return dx, dy, 0.8 * still, still
+
+        self.viewer._shift_from = loose
+
+    def test_a_plain_view_at_the_top_still_counts_the_steps(self) -> None:
+        self._plain_above(140)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain(limit=5000)
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        # The real stop is 200: a range of 140-odd clamps every count above it.
+        self.assertLessEqual(abs(self.viewer._aim.far[1] - 200), 8)
+
+    def test_a_shift_agrees_only_with_steps_like_it(self) -> None:
+        from mipc_local.app import Viewer
+
+        self.assertTrue(Viewer._agrees([18, 17], 17))
+        self.assertTrue(Viewer._agrees([-51, -50, -52], -30))
+        self.assertFalse(Viewer._agrees([18, 17], 0))
+        self.assertFalse(Viewer._agrees([18, 17], -17))
+        self.assertFalse(Viewer._agrees([18, 17], 8))
+        self.assertFalse(Viewer._agrees([18, 17], 30))
+        self.assertFalse(Viewer._agrees([], 17))
+
+    def test_a_seen_move_does_not_wait_for_the_lag_floor(self) -> None:
+        from mipc_local.app import SETTLE_MIN_S
+
+        self.viewer._aim.far = (700, 200)
+        self.viewer._aim.at = (300, 100)
+        self.camera.at = (300, 100)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._spots = {1: (300, 110)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertEqual(self.camera.at, (300, 110))
+        # The turn shows for a second (the meter's hold), then it is still.
+        self.assertLess(self.clock, SETTLE_MIN_S)
+
+    def test_a_lagging_picture_still_waits_for_the_move_to_show(self) -> None:
+        self.camera.lag = 2.0
+        self.viewer._aim.far = (700, 200)
+        self.viewer._aim.at = (300, 100)
+        self.camera.at = (300, 100)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._spots = {1: (300, 110)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        # Seen at 2 s, shown for a second more, then still.
+        self.assertGreater(self.clock, 3.0)
+        self.assertNotIn("did not move", self.viewer.status.get())
+
+    def _hand(self) -> None:
+        self.viewer._aim.far = (700, 200)
+        self.viewer._aim.at = (300, 100)
+        self.camera.at = (300, 100)
+        self.viewer._speed = (54.0, 28.7)
+
+    def test_quick_presses_are_all_sent(self) -> None:
+        self._hand()
+        for _ in range(3):
+            self.viewer.nudge(0, 10)
+        self.assertEqual(self.nudges(), 2)
+        self.drain()
+        self.assertEqual(self.camera.at, (300, 130))
+        self.assertEqual(self.viewer._aim.at, (300, 130))
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("hand step=(0, 10) aim=(300, 130)", log)
+
+    def test_a_held_key_stops_soon_after_release(self) -> None:
+        self._hand()
+        for _ in range(30):
+            self.viewer.nudge(10, 0)
+        self.drain()
+        # 0.19 s a press: three go out before 0.4 s is queued, two wait,
+        # and the other 25 repeats are not piled up behind them.
+        self.assertEqual(self.camera.at, (350, 100))
+        self.assertEqual(self.viewer._aim.at, self.camera.at)
+
+    def test_a_press_during_a_send_waits_for_it(self) -> None:
+        self._hand()
+        sent = self.camera.nudge
+
+        def slow(x, y):
+            # The window takes a press while the camera call runs.
+            if not self.camera.calls:
+                self.viewer.nudge(-10, 0)
+            sent(x, y)
+
+        self.camera.nudge = slow
+        self.viewer.nudge(0, 10)
+        self.drain()
+        self.assertEqual(self.camera.at, (290, 110))
+        self.assertEqual(self.viewer._aim.at, (290, 110))
+
+    def test_a_go_drops_presses_still_waiting(self) -> None:
+        self._hand()
+        for _ in range(3):
+            self.viewer.nudge(0, 10)
+        self.viewer._spots = {1: (200, 100)}
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(self.camera.at, (200, 100))
+        self.assertTrue(self.viewer.status.get().startswith("At position 1"), self.viewer.status.get())
+
+    def test_waiting_presses_never_reach_another_camera(self) -> None:
+        self._hand()
+        for _ in range(3):
+            self.viewer.nudge(0, 10)
+        other = Camera()
+        self.viewer.session = other
+        self.drain()
+        self.assertEqual(other.calls, [])
+
+    def test_store_waits_for_presses_still_waiting(self) -> None:
+        self._hand()
+        for _ in range(3):
+            self.viewer.nudge(0, 10)
+        self.viewer.store_position(2)
+        self.assertNotIn(2, self.viewer._spots)
+        self.drain()
+        self.viewer.store_position(2)
+        self.assertEqual(self.viewer._spots[2], (300, 130))
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("stored position 2 at (300, 130)", log)
+
 
 if __name__ == "__main__":
     unittest.main()

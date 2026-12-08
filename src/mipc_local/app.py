@@ -240,6 +240,14 @@ def _transport_text(exc: BaseException) -> str | None:
     return f"The camera request failed ({name})"
 
 
+def _more(waiting: int, press: int) -> int:
+    """Presses waiting on one axis: at most two more of this size."""
+    if press == 0:
+        return waiting
+    cap = 2 * abs(press)
+    return max(-cap, min(cap, waiting + press))
+
+
 def _status_text(exc: BaseException) -> str:
     plain = _transport_text(exc)
     if plain is not None:
@@ -595,7 +603,15 @@ SETTLE_POLL_MS = 200
 # The camera's own delay is not measured: allow the 1 to 3 s the
 # owner saw before #119, so a lagging picture is not read as still.
 SETTLE_MIN_S = 3.0
-SETTLE_STILL_S = 0.8
+# The meter holds a change for up to 1.5 s after it ends, so a quiet
+# meter is already a second of stillness: a short look more is enough.
+# A move the picture has shown waits SEEN_MIN_S at least (#193).
+SETTLE_STILL_S = 0.3
+SEEN_MIN_S = 1.0
+# Arrow presses go out while the camera has at most this much turning
+# queued; later ones wait and are checked every HAND_POLL_MS (#193).
+HAND_AHEAD_S = 0.4
+HAND_POLL_MS = 50
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
 # Out steps this large together must show in the picture, or the
@@ -809,6 +825,11 @@ class Viewer:
         self._patrol_next = 1
         self._patrol_gen = 0
         self._nudging = False
+        # Arrow presses waiting for the camera to take them (#193).
+        self._hand_more = (0, 0)
+        self._hand_job: str | None = None
+        self._hand_free_at = 0.0
+        self._hand_session = None
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
         self.picture_only = tk.BooleanVar(value=picture_only(stored))
@@ -2413,10 +2434,22 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
-        if self._nudging:
-            # A held key repeats while a move is still on its way. The
-            # window keeps taking input during a camera call, so drop
-            # the repeat rather than stack another call behind it.
+        now = self._now()
+        if self._nudging or self._hand_free_at - now > HAND_AHEAD_S:
+            # A press while one is being sent, or while the camera has
+            # more than HAND_AHEAD_S of turning queued: it goes out with
+            # the next send rather than being dropped (#193). At most
+            # two presses wait, so a held key stops soon after release.
+            self._hand_session = self.session
+            self._hand_more = (
+                _more(self._hand_more[0], tilt_x),
+                _more(self._hand_more[1], tilt_y),
+            )
+            if self._hand_job is None:
+                wait = max(0.0, self._hand_free_at - now - HAND_AHEAD_S)
+                self._hand_job = self.root.after(
+                    max(HAND_POLL_MS, int(wait * 1000)), self._hand_flush
+                )
             return
         session = self.session
         # A hand move ends a Go or a Patrol on its way.
@@ -2431,14 +2464,34 @@ class Viewer:
         except Exception as exc:
             # It may have moved, or not: the count is no longer sure.
             self._aim.lose()
+            self._hand_drop()
             self.status.set(_status_text(exc))
             return
         finally:
             self._nudging = False
             # Sent or not, the camera may be turning for a while yet.
             self._quiet_for(self._step_wait((tilt_x, tilt_y)))
+        if self._speed is not None:
+            # The camera queues moves: this one starts when the last ends.
+            turn = max(abs(tilt_x) / self._speed[0], abs(tilt_y) / self._speed[1])
+            self._hand_free_at = max(self._now(), self._hand_free_at) + turn
         self._aim.add(tilt_x, tilt_y)
+        self._log_move(f"hand step=({tilt_x}, {tilt_y}) aim={self._aim.at}")
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
+
+    def _hand_flush(self) -> None:
+        """Send the presses that waited for the camera (#193)."""
+        self._hand_job = None
+        more, self._hand_more = self._hand_more, (0, 0)
+        if more != (0, 0) and self.session is self._hand_session:
+            self.nudge(*more)
+
+    def _hand_drop(self) -> None:
+        """Forget waiting presses: a Go or a new camera replaces them."""
+        self._hand_more = (0, 0)
+        if self._hand_job is not None:
+            self.root.after_cancel(self._hand_job)
+            self._hand_job = None
 
     def _arrow(self, event: tk.Event, move: tuple[int, int]) -> str | None:
         if isinstance(event.widget, TYPING_WIDGETS):
@@ -2631,7 +2684,7 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
-        if self._route is not None or self._nudging:
+        if self._route is not None or self._nudging or self._hand_more != (0, 0):
             self.status.set("Wait until the camera stops, then Store")
             return
         if self._aim.at is None:
@@ -2661,6 +2714,7 @@ class Viewer:
                 snap.parent.mkdir(parents=True, exist_ok=True)
                 view.save(snap)
         note = "" if view is not None else ". No view kept for matching: Watch is off"
+        self._log_move(f"stored position {slot} at {self._aim.at}")
         self.status.set(
             f"Position {slot} stored on this PC. Stored: {stored_list(self._spots)}"
             + note
@@ -2716,6 +2770,8 @@ class Viewer:
         # A route already on its way ends first, so its range comes back;
         # then the plan is chosen from what is known after it.
         self._route_cancel()
+        # Arrow presses still waiting would end this move.
+        self._hand_drop()
         if plan is None:
             plan = ["target"] if self._aim.at is not None else list(CORNER_PLAN) + ["target"]
         if any(item.startswith("seek") for item in plan) and not self._live():
@@ -3044,14 +3100,17 @@ class Viewer:
 
     def _step_wait(self, step: tuple[int, int]) -> float:
         """The least time a step takes: the motor's speed, once known."""
-        wait = SETTLE_MIN_S
-        if self._speed is not None:
-            wait = max(
-                wait,
-                abs(step[0]) / self._speed[0] + 0.5,
-                abs(step[1]) / self._speed[1] + 0.5,
-            )
-        return wait
+        return max(SETTLE_MIN_S, self._step_time(step))
+
+    def _step_time(self, step: tuple[int, int]) -> float:
+        """How long the motor turns for a step, without the picture lag."""
+        if self._speed is None:
+            return SETTLE_MIN_S
+        return max(
+            SEEN_MIN_S,
+            abs(step[0]) / self._speed[0] + 0.5,
+            abs(step[1]) / self._speed[1] + 0.5,
+        )
 
     def _settle(
         self, gen: int, started: float, moved: bool, still_since: float | None
@@ -3084,7 +3143,11 @@ class Viewer:
             elif still_since is None:
                 still_since = now
             still = still_since is not None and now - still_since >= SETTLE_STILL_S
-            if waited >= least + SETTLE_MAX_S or (waited >= least and still):
+            # The floor is for a picture that has not shown the move yet.
+            # Once it has, the meter going quiet says the move ended: only
+            # the motor's own time is left to wait (#193).
+            floor = self._step_time(route["step"]) if moved else least
+            if waited >= least + SETTLE_MAX_S or (waited >= floor and still):
                 self._settled(gen, moved)
                 return
         self.root.after(
@@ -3111,6 +3174,18 @@ class Viewer:
                 moved = abs(along) >= MIN_SHIFT_PX
                 if phase == "seek" and moved:
                     route["shifts"].append(dx if axis == "x" else dy)
+            elif (
+                phase == "seek"
+                and not moved
+                and cost < still
+                and self._agrees(route["shifts"], dx if axis == "x" else dy)
+            ):
+                # A plain view (a ceiling, a wall) changes little of the
+                # picture and matches loosely, but a shift the same as
+                # the sweep's own steps is a step. At a stop nothing
+                # moves: the shift is 0 and agrees with nothing (#192).
+                moved = True
+                route["shifts"].append(dx if axis == "x" else dy)
         self._log_move(
             f"  settled moved={moved} peak_share={route.get('seen', 0)}% "
             f"motion_s={self._motion_span(route):.1f} "
@@ -3139,6 +3214,14 @@ class Viewer:
                 )
                 return
         self._route_next(gen)
+
+    @staticmethod
+    def _agrees(shifts: list[int], shift: int) -> bool:
+        """Whether a shift is like the sweep's measured steps so far."""
+        if not shifts:
+            return False
+        middle = sorted(shifts)[len(shifts) // 2]
+        return shift * middle > 0 and abs(shift - middle) <= abs(middle) / 2
 
     @staticmethod
     def _motion_span(route: dict) -> float:
