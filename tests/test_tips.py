@@ -33,17 +33,19 @@ class HoverTipTests(unittest.TestCase):
         self.assertIsNone(tip.window)
         self.assertIsNone(tip._job)
 
-    def test_the_tip_stays_on_the_screen(self) -> None:
-        width = self.root.winfo_screenwidth()
-        height = self.root.winfo_screenheight()
-        self.root.geometry(f"200x60+{width - 210}+{height - 80}")
+    def test_the_tip_stays_by_the_app_window(self) -> None:
+        self.root.geometry("500x120+100+100")
+        self.root.update()
         button = ttk.Button(self.root, text="Unmount")
-        button.pack()
+        button.pack(side="bottom", anchor="e")
         tip = HoverTip(button, "Stops using the SD card. " * 8)
         self.root.update()
         tip.show()
         tip.window.update()
-        self.assertLessEqual(tip.window.winfo_x() + tip.window.winfo_width(), width)
+        right = self.root.winfo_rootx() + self.root.winfo_width()
+        self.assertLessEqual(tip.window.winfo_x() + tip.window.winfo_width(), right)
+        self.assertGreaterEqual(tip.window.winfo_x(), self.root.winfo_rootx())
+        # No room under the bottom button: the tip shows above it.
         self.assertLess(tip.window.winfo_y(), button.winfo_rooty())
         tip.hide()
 

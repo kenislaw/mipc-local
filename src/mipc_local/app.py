@@ -139,22 +139,22 @@ TIPS = {
         "record to it."
     ),
     "Unmount": (
-        "Stops using the SD card, so it can be taken out safely. "
+        "Stops using the SD card. "
         "Recording to the card stops until Mount. "
         "You are asked to confirm first."
     ),
     "Day sensitivity": (
         "How small a movement the camera's motion detection reacts to in "
-        "daylight. Higher catches smaller motion, and more light changes "
-        "too. Lower ignores more. It is a level, not on or off."
+        "daylight. Higher catches smaller motion; lower ignores more. "
+        "It is a level, not on or off."
     ),
     "Night sensitivity": (
-        "The same as Day sensitivity, used while night vision is on."
+        "The same as Day sensitivity, for night."
     ),
     "Track": (
         "When the camera sees motion, it turns to follow it. A turn of its "
         "own moves the camera away from where Go, Patrol and Home count "
-        "it to be, so they can land off target until Find the corner or "
+        "it to be, so they can land off target until Find corner or "
         "Calibrate runs again."
     ),
     "Face": (

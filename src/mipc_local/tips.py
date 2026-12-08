@@ -1,7 +1,8 @@
 """Help that shows while the pointer rests on a control (#169).
 
 Tk has no tooltip of its own. The tip is a small borderless window
-under the control, or above it near the bottom of the screen. It also
+under the control, kept inside the app window where it fits, so it
+stays on the control's monitor. It also
 shows on a disabled control, so a greyed button still says what it
 does and what it needs first.
 """
@@ -40,6 +41,8 @@ class HoverTip:
         if self.window is not None:
             return
         window = tk.Toplevel(self.widget)
+        # Placed before it is shown, so it never flashes at the corner.
+        window.withdraw()
         window.wm_overrideredirect(True)
         tk.Label(
             window,
@@ -56,14 +59,19 @@ class HoverTip:
         window.update_idletasks()
         width = window.winfo_reqwidth()
         height = window.winfo_reqheight()
+        top = self.widget.winfo_toplevel()
+        top_left = top.winfo_rootx()
+        top_right = top_left + top.winfo_width()
+        top_bottom = top.winfo_rooty() + top.winfo_height()
         left = self.widget.winfo_rootx() + 8
         below = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
-        # Kept on the screen: left of the right edge, above the control
-        # when there is no room under it.
-        left = max(0, min(left, self.widget.winfo_screenwidth() - width - 4))
-        if below + height > self.widget.winfo_screenheight() - 40:
-            below = max(0, self.widget.winfo_rooty() - height - 4)
+        # Inside the app window, which is on one monitor: left of its
+        # right edge, and above the control when there is no room under.
+        left = max(top_left, min(left, top_right - width))
+        if below + height > top_bottom:
+            below = self.widget.winfo_rooty() - height - 4
         window.wm_geometry(f"+{left}+{below}")
+        window.deiconify()
         self.window = window
 
     def hide(self, _event: object = None) -> None:
