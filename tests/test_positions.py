@@ -31,6 +31,10 @@ def _world():
 WORLD = _world()
 
 
+# WORLD never changes: each view of it is drawn once per run.
+_VIEWS: dict[tuple[int, int], bytes] = {}
+
+
 class Camera:
     """A pan and tilt that keeps no position, like the owner's (#133).
 
@@ -94,8 +98,12 @@ class Camera:
         """The view: one world pixel per step; up moves the view up."""
         x0 = 50 + self.at[0]
         y0 = 30 + (self.far[1] - self.at[1])
-        view = WORLD.crop((x0, y0, x0 + 480, y0 + 270)).resize((320, 180))
-        return view.convert("RGB").tobytes(), 320, 180
+        # The same place is drawn many times while a move settles (#176).
+        view = _VIEWS.get((x0, y0))
+        if view is None:
+            picture = WORLD.crop((x0, y0, x0 + 480, y0 + 270)).resize((320, 180))
+            view = _VIEWS[(x0, y0)] = picture.convert("RGB").tobytes()
+        return view, 320, 180
 
     def motion(self) -> int:
         if self.panned_low:

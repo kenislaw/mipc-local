@@ -77,6 +77,12 @@ The window also serves a browser page at `http://127.0.0.1:8780`. It signs in on
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
+The same tests in parallel processes, in about half the time:
+
+```
+.venv\Scripts\python.exe tools\run_tests.py
+```
+
 The checks use a fake camera. They do not join Wi-Fi and they do not contact the vendor.
 
 ## Current limit

@@ -58,7 +58,7 @@ Run this on the commit the latest review read, before the merge:
 1. That review found nothing above `LOW`, and `needs work` is off.
 2. The base is `main`, and the pull request is mergeable.
 3. `git diff --check` is clean, and the diff contains no conflict markers.
-4. `python -m unittest discover -s tests` passes.
+4. `python -m unittest discover -s tests` passes. `python tools/run_tests.py` runs the same tests in parallel processes, in about half the time.
 5. No commit was pushed after that review. A new head needs its own review first.
 
 If any step fails before `merge ready` is set, leave `needs review`

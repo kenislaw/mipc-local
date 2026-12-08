@@ -6,7 +6,9 @@ is the move. Pillow only: the pictures are 96 by 54, and the search
 is coarse, then fine.
 """
 
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from operator import mul
+
+from PIL import Image, ImageChops, ImageOps
 
 THUMB = (96, 54)
 # Shifts searched, in thumbnail pixels: up to 58 % of the width, so a
@@ -17,6 +19,7 @@ MAX_DX = 56
 # sweep (17-18 px on the owner's camera) is well inside it going up too.
 # It reached -24 down but only 22 up before (#175).
 MAX_DY = 22
+_LEVELS = range(256)
 # At least this share of the picture must overlap to compare.
 MIN_OVERLAP = 0.4
 
@@ -38,7 +41,10 @@ def _cost(a: Image.Image, b: Image.Image, dx: int, dy: int) -> float | None:
     bx, by = max(0, dx), max(0, dy)
     part_a = a.crop((ax, ay, ax + ow, ay + oh))
     part_b = b.crop((bx, by, bx + ow, by + oh))
-    return ImageStat.Stat(ImageChops.difference(part_a, part_b)).mean[0]
+    # The mean from the histogram: the same integer sum and count as
+    # ImageStat's mean, without its per-call object (#176).
+    levels = ImageChops.difference(part_a, part_b).histogram()
+    return sum(map(mul, _LEVELS, levels)) / (ow * oh)
 
 
 def _best(

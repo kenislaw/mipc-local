@@ -1,3 +1,4 @@
+import gc
 import io
 import tempfile
 import threading
@@ -41,6 +42,11 @@ class PausedExitTests(unittest.TestCase):
     """#157 item 12: ffmpeg ending while the clip is paused."""
 
     def setUp(self) -> None:
+        # Tk objects left by earlier tests must be freed here, on the
+        # main thread: freed by the garbage collector on a play loop's
+        # thread, each one waits for a main loop that is not running,
+        # and the loop's stderr reader falls seconds behind (#176).
+        gc.collect()
         try:
             self.root = tk.Tk()
         except tk.TclError as exc:
@@ -65,6 +71,10 @@ class PausedExitTests(unittest.TestCase):
         said: list[str] = []
         window._fail_later = lambda text, gen: said.append(text)
         window._finish_later = lambda gen: said.append("finished")
+        # The loop's own Tk calls come from its thread: under a busy
+        # machine they raised "main thread is not in main loop" and the
+        # play read as stopped (#176). As run_playing does.
+        window.window.after = lambda ms, fn=None, *args: None
         with mock.patch(
             "mipc_local.review.open_player", lambda command: FakePlayer(code)
         ):
@@ -78,6 +88,21 @@ class PausedExitTests(unittest.TestCase):
         window._play_gen += 1  # ends a loop that still waits
         loop.join(2)
         return said
+
+    def test_a_size_read_late_still_plays(self) -> None:
+        # ffmpeg exits before its stderr is read: the size line is still
+        # in the pipe, and the play is not "stopped" (#190).
+        from mipc_local import review
+
+        real = review._watch_errors
+
+        def late(*args) -> None:
+            time.sleep(0.7)
+            real(*args)
+
+        with mock.patch.object(review, "_watch_errors", late):
+            said = self.run_playing(FakePlayer(0, frames=2, after=0.1))
+        self.assertEqual(said, ["finished"])
 
     def test_a_failure_while_paused_is_said_at_once(self) -> None:
         self.assertEqual(
