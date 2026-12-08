@@ -1279,14 +1279,19 @@ class Viewer:
                 self.status.set("Saved on this PC; sent to the camera on Connect")
             return
         def send() -> None:
-            if "image" in pending:
-                self._apply_image("Picture saved")
-            if "mic" in pending:
-                self._apply_mic()
-            if "speaker" in pending:
-                self._apply_speaker()
-            if "motion" in pending:
-                self._apply_motion()
+            steps = (
+                ("image", lambda: self._apply_image("Picture saved")),
+                ("mic", self._apply_mic),
+                ("speaker", self._apply_speaker),
+                ("motion", self._apply_motion),
+            )
+            failures: list[str] = []
+            for name, step in steps:
+                if name in pending and step() is False:
+                    failures.append(self.status.get())
+            # A later success must not hide an earlier failure (#143).
+            if failures:
+                self.status.set("; ".join(failures))
 
         self._keep_save_failure(saved, send)
 
@@ -1551,22 +1556,22 @@ class Viewer:
             lambda: self.session.set_misc(setup), "Picture saved"
         )
 
-    def _apply_mic(self) -> None:
+    def _apply_mic(self) -> bool | None:
         if self._hold:
             return
         level_now = self.mic_level.get()
         silent = self.mic_mute.get()
-        self._run_hardware(
+        return self._run_hardware(
             lambda: self.session.set_mic(level_now, silent),
             "Microphone saved",
         )
 
-    def _apply_speaker(self) -> None:
+    def _apply_speaker(self) -> bool | None:
         if self._hold:
             return
         heard = self.speaker_level.get()
         setup = SpeakerSetup(level=level(heard))
-        self._run_hardware(
+        return self._run_hardware(
             lambda: self.session.set_speaker(setup), "Speaker saved"
         )
 
@@ -1577,14 +1582,14 @@ class Viewer:
         text = "Recording on" if enabled else "Recording off"
         self._run_hardware(lambda: self.session.set_record(enabled), text)
 
-    def _apply_motion(self) -> None:
+    def _apply_motion(self) -> bool | None:
         if self._hold:
             return
         day = self.motion_day.get()
         night = self.motion_night.get()
         track = bool(self.motion_track.get())
         face = bool(self.motion_face.get())
-        self._run_hardware(
+        return self._run_hardware(
             lambda: self.session.set_motion(day, night, track, face),
             "Motion saved",
         )
@@ -2089,6 +2094,7 @@ class Viewer:
 
     def connect(self) -> None:
         if self._connecting:
+            self.status.set("Connect is already running")
             return
         self._connecting = True
         notice = self._open_notice("Connect", "Signing in")
@@ -2236,7 +2242,14 @@ class Viewer:
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
-        self._show(data)
+        try:
+            self._show(data)
+        except (OSError, ValueError) as exc:
+            # PIL raises UnidentifiedImageError (an OSError) for bytes
+            # that are not a picture (#143).
+            self.status.set(f"Snapshot not readable: {len(data)} bytes that are not a picture")
+            self._log_move(f"snapshot not readable: {type(exc).__name__}")
+            return
         self.status.set(f"Snapshot {len(data)} bytes")
 
     def save(self):
@@ -4418,8 +4431,11 @@ class Viewer:
                         skip=skip,
                         hold=self._finalize_hold,
                     )
-                except OSError:
-                    pass
+                except OSError as exc:
+                    # A copy left unfinished is found again on the next
+                    # pass; the log says why (#143). Only the kind: the
+                    # text may hold a path.
+                    self._log_move(f"finalize failed: {type(exc).__name__}")
             if closing.wait(20):
                 return
 

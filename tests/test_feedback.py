@@ -240,6 +240,38 @@ class FeedbackTests(unittest.TestCase):
         self.assertIn("-segment_time", commands[0])
         self.assertNotIn("-segment_time", commands[1])
 
+    def test_small_gaps_say_something(self) -> None:
+        # A second Connect while one runs.
+        self.viewer._connecting = True
+        self.viewer.connect()
+        self.assertEqual(self.viewer.status.get(), "Connect is already running")
+        self.viewer._connecting = False
+
+        # A snapshot that is not a picture.
+        class Session:
+            def snapshot(inner) -> bytes:
+                return b"not a jpeg"
+
+        self.viewer.session = Session()
+        self.viewer.snapshot()
+        self.assertEqual(
+            self.viewer.status.get(), "Snapshot not readable: 10 bytes that are not a picture"
+        )
+
+    def test_one_failed_slider_is_not_hidden_by_the_next(self) -> None:
+        class Session:
+            def set_image(inner, setup) -> None:
+                raise OSError("image refused")
+
+            def set_mic(inner, level, silent) -> None:
+                pass
+
+        self.viewer.session = Session()
+        self.viewer._scale_pending = {"image", "mic"}
+        with mock.patch.object(self.viewer.root, "after"):
+            self.viewer._apply_scales()
+        self.assertEqual(self.viewer.status.get(), "image refused")
+
     def test_connected_but_says_what_followed(self) -> None:
         class Session:
             def __init__(self, *_args: object) -> None:
