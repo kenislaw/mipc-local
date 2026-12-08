@@ -37,6 +37,7 @@ from mipc_local.hardware import (
     misc_set,
     motion_set,
     parse_hardware,
+    parse_image,
     record_task_set,
     replay_open,
     replay_token,
@@ -207,6 +208,15 @@ class Session:
         self._motion = state.motion
         self._alarm = state.alarm
         return state
+
+    def read_image(self) -> ImageSetup:
+        """The picture setup as the camera reports it now."""
+        client = self._hardware_client()
+        return parse_image(
+            self._hardware_rpc(
+                client, "ccm_img_get", image_get(client.nid(), client.get_device_sn())
+            )
+        )
 
     def set_image(self, image: ImageSetup) -> None:
         client = self._hardware_client()

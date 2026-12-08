@@ -22,6 +22,9 @@ class ImageSetup:
     contrast: int
     saturation: int
     sharpness: int
+    # Exposure priority (#145): True is FrameRate, False LowNoise, None
+    # leaves it out of the request (and: the camera did not report it).
+    frame_rate: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +146,18 @@ def image_set(
         "dconf_sharpness": level(image.sharpness),
         "dconf_mode": night_mode(image.mode),
         "dreset": 0,
+        **_exposure(image.frame_rate),
+    }
+
+
+def _exposure(frame_rate: bool | None) -> dict[str, object]:
+    """The exposure fields of ccm_img_conf, only once chosen: a camera
+    that does not know them might refuse the whole picture setup."""
+    if frame_rate is None:
+        return {}
+    return {
+        "dconf_exposure_mode": "AUTO",
+        "dconf_exposure_priority": "FrameRate" if frame_rate else "LowNoise",
     }
 
 
@@ -369,12 +384,18 @@ def parse_image(data: object) -> ImageSetup:
     mode = str(conf.get("mode") or "auto")
     if mode not in NIGHT_MODES:
         mode = "auto"
+    exposure = conf.get("exposure")
+    priority = exposure.get("priority") if isinstance(exposure, dict) else None
+    frame_rate = None
+    if isinstance(priority, str) and priority:
+        frame_rate = priority.lower() == "framerate"
     return ImageSetup(
         mode=mode,
         brightness=_shown_level(conf.get("brightness")),
         contrast=_shown_level(conf.get("contrast")),
         saturation=_shown_level(conf.get("color_saturation")),
         sharpness=_shown_level(conf.get("sharpness")),
+        frame_rate=frame_rate,
     )
 
 
