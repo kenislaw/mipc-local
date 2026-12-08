@@ -215,6 +215,8 @@ DETAIL_CALLS = (
     ("ccm_misc_get", {}),
     ("ccm_alert_dev_get", {}),
     ("ccm_alert_action_get", {}),
+    # Pan/tilt ranges, a home position and auxiliary commands, if any.
+    ("ccm_ptz_nodes_get", {}),
 )
 PRIVATE_KEYS = frozenset(
     (
