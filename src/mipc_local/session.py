@@ -121,8 +121,8 @@ class Session:
         client = factory(self.host)
         _limit_timeout(client, REQUEST_TIMEOUT)
         client.login(self.username, self.password)
-        self._client = client
         self._preset_kind = None
+        self._client = client
         return client.get_device_sn()
 
     def snapshot(self):
@@ -432,16 +432,21 @@ class Session:
                 preset_set(client.nid(), client.get_device_sn(), "get", 1),
             )
         except HardwareError:
+            if self._preset_kind:
+                # Presets answered before: this refusal is about now.
+                raise
             self._preset_kind = False
             return None
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if not isinstance(status, int):
+            if not isinstance(status, int) or self._preset_kind:
                 raise
             # The camera answered, for example 404 for an unknown call.
             self._preset_kind = False
             return None
         found = parse_presets(data)
+        if found is None and self._preset_kind:
+            raise HardwareError("Camera did not return its presets")
         self._preset_kind = found is not None
         return found
 

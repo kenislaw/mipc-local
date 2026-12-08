@@ -526,6 +526,7 @@ class Viewer:
         self._patrol_job: str | None = None
         self._patrol_session = None
         self._patrol_next = 1
+        self._patrol_gen = 0
         self._nudging = False
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
@@ -1784,9 +1785,13 @@ class Viewer:
             return
         self._patrol_session = session
         self._patrol_next = min(stored)
-        self._patrol_step()
+        self._patrol_step(self._patrol_gen)
 
-    def _patrol_step(self) -> None:
+    def _patrol_step(self, gen: int) -> None:
+        # A step for an older tick of the box: the read below lets Tk
+        # run, so an untick and tick can start a second chain (#130).
+        if gen != self._patrol_gen:
+            return
         self._patrol_job = None
         session = self._patrol_session
         if not self.patrol.get() or session is None or self.session is not session:
@@ -1797,6 +1802,8 @@ class Viewer:
         except Exception as exc:
             self.status.set(f"Patrol: {_status_text(exc)}")
             stored = []
+        if gen != self._patrol_gen or not self.patrol.get():
+            return
         if stored:
             # The next stored slot at or after the planned one, else the first.
             slot = next((n for n in stored if n >= self._patrol_next), stored[0])
@@ -1805,10 +1812,13 @@ class Viewer:
                 lambda: session.position("move", slot),
                 lambda found: "Patrol: " + moving_text(slot, found),
             )
-        if self.patrol.get() and self.session is session:
-            self._patrol_job = self.root.after(PATROL_DWELL_MS, self._patrol_step)
+        if gen == self._patrol_gen and self.patrol.get() and self.session is session:
+            self._patrol_job = self.root.after(
+                PATROL_DWELL_MS, lambda: self._patrol_step(gen)
+            )
 
     def _stop_patrol(self) -> None:
+        self._patrol_gen += 1
         job = self._patrol_job
         self._patrol_job = None
         self._patrol_session = None
@@ -2273,6 +2283,7 @@ class Viewer:
             return
 
     def _close(self) -> None:
+        self._stop_patrol()
         self._ping_gen += 1
         closing = getattr(self, "_closing", None)
         if closing is not None:

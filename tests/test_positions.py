@@ -1,3 +1,4 @@
+import contextlib
 import tempfile
 import tkinter as tk
 import unittest
@@ -246,6 +247,50 @@ class PositionProtocolTests(unittest.TestCase):
         session.position("move", 1)
         self.assertEqual(self.presets(client), [("goto", 1)])
 
+    def test_presets_stay_after_one_refused_read(self) -> None:
+        client = Client(presets={1})
+        session = self.session(client)
+        session.position("move", 1)
+        real = client.run_rpc
+
+        def refuse_get(name: str, data: dict) -> dict:
+            if name == "ccm_preset_pos_ctrl" and data["dcmd"] == "get":
+                return {"data": {"ret": {"reason": "err.busy"}}}
+            return real(name, data)
+
+        client.run_rpc = refuse_get
+        with self.assertRaises(HardwareError):
+            session.position("move", 1)
+        client.run_rpc = real
+        session.position("move", 1)
+        self.assertEqual(self.presets(client), [("goto", 1), ("goto", 1)])
+        self.assertEqual(self.sets(client), [])
+
+    def test_an_answer_without_a_list_is_not_presets(self) -> None:
+        client = Client(stored={1})
+        real = client.run_rpc
+
+        def bare(name: str, data: dict) -> dict:
+            if name == "ccm_preset_pos_ctrl":
+                return {"data": {"ret": {"reason": ""}}}
+            return real(name, data)
+
+        client.run_rpc = bare
+        session = self.session(client)
+        session.position("move", 1)
+        self.assertEqual(self.sets(client), [("move", 1)])
+
+    def test_connect_asks_for_presets_again(self) -> None:
+        client = Client(stored={1})
+        session = Session("192.168.1.9", "admin", "secret", client_factory=lambda _h: client)
+        client.login = lambda *_a: None
+        session.connect()
+        session.position("move", 1)
+        client.presets = {1}
+        session.connect()
+        session.position("move", 1)
+        self.assertEqual(self.presets(client), [("goto", 1)])
+
     def test_unknown_preset_call_answered_404_falls_back(self) -> None:
         class NotFound(Exception):
             response = mock.Mock(status_code=404)
@@ -278,7 +323,9 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.session = self.session
 
     def tearDown(self) -> None:
-        self.root.destroy()
+        # A test may close the window itself.
+        with contextlib.suppress(tk.TclError):
+            self.root.destroy()
         self.folder.cleanup()
 
     def test_go_and_store(self) -> None:
@@ -325,8 +372,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.patrol.set(True)
         self.viewer._apply_patrol()
         self.assertIsNotNone(self.viewer._patrol_job)
-        self.viewer._patrol_step()
-        self.viewer._patrol_step()
+        self.viewer._patrol_step(self.viewer._patrol_gen)
+        self.viewer._patrol_step(self.viewer._patrol_gen)
         self.assertEqual(
             self.session.calls,
             [("position", "move", n) for n in (1, 3, 1)],
@@ -337,12 +384,30 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIsNone(self.viewer._patrol_job)
         self.assertEqual(self.viewer.status.get(), "Patrol off")
 
+    def test_patrol_waits_and_a_retick_keeps_one_chain(self) -> None:
+        from mipc_local.app import PATROL_DWELL_MS
+
+        self.assertGreaterEqual(PATROL_DWELL_MS, 5000)
+        self.session.stored = {1, 2}
+        self.viewer.patrol.set(True)
+        self.viewer._apply_patrol()
+        old = self.viewer._patrol_gen
+        self.viewer._apply_patrol()
+        # The first chain's step is stale and sends nothing.
+        self.viewer._patrol_step(old)
+        self.assertEqual(
+            self.session.calls, [("position", "move", 1), ("position", "move", 1)]
+        )
+        with mock.patch.object(self.viewer, "_stop_patrol") as stop:
+            self.viewer._close()
+        stop.assert_called_once()
+
     def test_patrol_stops_for_a_new_session(self) -> None:
         self.session.stored = {1, 2}
         self.viewer.patrol.set(True)
         self.viewer._apply_patrol()
         self.viewer.session = FakeSession()
-        self.viewer._patrol_step()
+        self.viewer._patrol_step(self.viewer._patrol_gen)
         self.assertFalse(self.viewer.patrol.get())
         self.assertEqual(self.session.calls, [("position", "move", 1)])
 
