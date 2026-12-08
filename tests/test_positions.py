@@ -1216,6 +1216,82 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertGreaterEqual(self.viewer.stage.winfo_height(), 115)
         self.root.withdraw()
 
+    def _store_then_slip(self, slip: int) -> None:
+        """Position 1 stored at (200, 60), then Find corner, with the
+        motor ``slip`` steps further on than the count says."""
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.corner()
+        for _ in range(10):
+            self.viewer.nudge(20, 0)
+        self.drain()
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.assertEqual(self.viewer._spots[1], (200, 60))
+        self.corner()
+        # The count says the corner; the motor really stopped further on.
+        self.camera.at = (slip, 60)
+        self.viewer._last_frame = self.camera.frame()
+
+    def test_a_step_or_two_off_is_corrected_and_the_count_set(self) -> None:
+        # Three steps is 0.6 thumbnail px: a whole-pixel match (#199).
+        self._store_then_slip(3)
+        status = self._go()
+        self.assertEqual(self.camera.at, (200, 60), status)
+        self.assertTrue(status.startswith("At position 1"), status)
+        # The view is the stored one: the count is the stored position,
+        # and the place counts as confirmed.
+        self.assertEqual(self.viewer._aim.at, (200, 60))
+        self.assertEqual(self.viewer._verified_at, (200, 60))
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("fine rest (-3.", log)
+        self.assertIn("count set to the stored position (200, 60), was (197, 60)", log)
+        # The next Go away and back is one move each way.
+        self.viewer._spots[2] = (100, 60)
+        self.viewer.go_position(2)
+        self.drain()
+        before = self.nudges()
+        self.assertEqual(self._go(), "At position 1")
+        self.assertEqual(self.nudges() - before, 1)
+
+    def test_the_fraction_is_tried_once(self) -> None:
+        # A motor that does not turn for steps this small: the leftover
+        # stays, and another try would follow forever (#199).
+        self._store_then_slip(3)
+        turn = self.camera.nudge
+
+        def coarse(x, y):
+            if max(abs(x), abs(y)) < 4:
+                self.camera.calls.append(("nudge", x, y))
+                return
+            turn(x, y)
+
+        self.camera.nudge = coarse
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertIsNone(self.viewer._route)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertEqual(log.count("fine rest"), 1)
+
+    def test_less_than_a_step_off_is_left_alone(self) -> None:
+        # Half a step: no move could make it better.
+        self._store_then_slip(0)
+        log = self.file.parent / "moves.log"
+        seen = len(log.read_text(encoding="utf-8"))
+        self.assertEqual(self._go(), "At position 1")
+        self.assertNotIn("fine step", log.read_text(encoding="utf-8")[seen:])
+        self.assertEqual(self.viewer._aim.at, (200, 60))
+
+    def test_a_large_correction_does_not_set_the_count(self) -> None:
+        # Twenty steps is a stored position off, not the motor (#173).
+        self._store_then_slip(20)
+        status = self._go()
+        self.assertIn("matched to the stored view", status)
+        self.assertNotEqual(self.viewer._aim.at, (200, 60))
+        self.assertIsNone(self.viewer._verified_at)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertNotIn("count set to", log)
+
     def test_web_position(self) -> None:
         self.viewer._spots = {4: (20, 0)}
         self.viewer._web_action("position", {"value": "4"})

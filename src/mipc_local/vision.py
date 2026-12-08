@@ -87,3 +87,28 @@ def measure_shift(
     if fine is None or still is None:
         return None
     return fine[0], fine[1], fine[2], still
+
+
+def subpixel(
+    a: Image.Image, b: Image.Image, dx: int, dy: int
+) -> tuple[float, float] | None:
+    """The shift found at (dx, dy), to a fraction of a pixel (#199).
+
+    A parabola through the match cost at the shift and one pixel either
+    side, on each axis: a thumbnail pixel is most of a motor step, so the
+    whole-pixel shift alone cannot say whether a step is left to go.
+    """
+    centre = _cost(a, b, dx, dy)
+    if centre is None:
+        return None
+    found = []
+    for axis in (0, 1):
+        before = _cost(a, b, dx - (axis == 0), dy - (axis == 1))
+        after = _cost(a, b, dx + (axis == 0), dy + (axis == 1))
+        if before is None or after is None:
+            return None
+        bend = before - 2 * centre + after
+        # Not a minimum (a flat or noisy view): no fraction to add.
+        part = 0.0 if bend <= 0 else max(-0.5, min(0.5, (before - after) / (2 * bend)))
+        found.append((dx, dy)[axis] + part)
+    return found[0], found[1]
