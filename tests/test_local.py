@@ -2133,22 +2133,22 @@ class WindowTests(unittest.TestCase):
 
     def test_motion_percent_tracks_a_changed_picture(self):
         from mipc_local.app import watch_status
-        from mipc_local.play import MotionMeter, motion_percent, motion_word
+        from mipc_local.play import MOTION_MARK, MotionMeter, motion_percent, motion_word
 
         still = bytes(12)
         self.assertEqual(motion_percent(still, still), 0)
         self.assertEqual(motion_percent(None, still), 0)
         self.assertEqual(motion_percent(still, bytes(9)), 0)
         self.assertEqual(motion_percent(still, bytes([255]) * 12), 100)
-        self.assertEqual(motion_word(7), "still")
-        self.assertEqual(motion_word(8), "motion 8%")
+        self.assertEqual(motion_word(MOTION_MARK - 1), "still")
+        self.assertEqual(motion_word(MOTION_MARK), f"motion {MOTION_MARK}%")
         text = watch_status(14.0, 14.0, None, False, False, 40)
         self.assertIn("sampled motion 40%", text)
-        quiet = watch_status(14.0, 14.0, None, False, False, 7)
+        quiet = watch_status(14.0, 14.0, None, False, False, MOTION_MARK - 1)
         self.assertIn("sampled still", quiet)
         self.assertNotIn("motion", quiet)
-        marked = watch_status(14.0, 14.0, None, False, False, 8)
-        self.assertIn("sampled motion 8%", marked)
+        marked = watch_status(14.0, 14.0, None, False, False, MOTION_MARK)
+        self.assertIn(f"sampled motion {MOTION_MARK}%", marked)
         self.assertNotIn("motion", watch_status(0, 0, None, False))
         meter = MotionMeter()
         still = bytes(300)
@@ -2160,22 +2160,22 @@ class WindowTests(unittest.TestCase):
         width = height = 64
         quiet = bytes(width * height * 3)
         block = bytearray(quiet)
-        for y in range(8):
-            for x in range(8):
+        # 32 pixels square: four cells, enough to be motion (#149).
+        for y in range(32):
+            for x in range(32):
                 index = (y * width + x) * 3
                 block[index:index + 3] = b"\xff\xff\xff"
         raw = bytes(block)
-        self.assertLess(motion_percent(quiet, raw), 8)
         from mipc_local.play import motion_peak
 
         percent, box = motion_peak(quiet, raw, width, height)
         self.assertGreaterEqual(percent, 20)
-        self.assertEqual(box, (0, 0, 16, 16))
+        self.assertEqual(box, (0, 0, 32, 32))
         area = MotionMeter()
         self.assertEqual(area.read(quiet, 0.0, width, height), 0)
         self.assertIsNone(area.box)
         self.assertGreaterEqual(area.read(raw, 0.2, width, height), 20)
-        self.assertEqual(area.box, (0, 0, 16, 16))
+        self.assertEqual(area.box, (0, 0, 32, 32))
 
     def test_card_start_waits_less_than_the_live_hold(self):
         import time
