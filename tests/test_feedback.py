@@ -258,6 +258,37 @@ class FeedbackTests(unittest.TestCase):
             self.viewer.status.get(), "Snapshot not readable: 10 bytes that are not a picture"
         )
 
+    def test_the_browser_page_choice_says_what_it_did(self) -> None:
+        with mock.patch.object(self.viewer, "_start_browser"), \
+                mock.patch.object(self.viewer, "_stop_browser"):
+            self.viewer.browser_lan.set(True)
+            self.viewer._apply_browser_lan()
+            self.assertEqual(
+                self.viewer.status.get(),
+                "Browser page open to other devices: browsers sign in again",
+            )
+            self.viewer.browser_lan.set(False)
+            self.viewer._apply_browser_lan()
+            self.assertIn("this PC only", self.viewer.status.get())
+
+    def test_a_draw_error_is_not_called_an_unreadable_snapshot(self) -> None:
+        import io as _io
+
+        from PIL import Image
+
+        buffer = _io.BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, "JPEG")
+
+        class Session:
+            def snapshot(inner) -> bytes:
+                return buffer.getvalue()
+
+        self.viewer.session = Session()
+        with mock.patch.object(self.viewer, "_draw", side_effect=ValueError("draw")):
+            with self.assertRaises(ValueError):
+                self.viewer.snapshot()
+        self.assertNotIn("not readable", self.viewer.status.get())
+
     def test_one_failed_slider_is_not_hidden_by_the_next(self) -> None:
         class Session:
             def set_image(inner, setup) -> None:

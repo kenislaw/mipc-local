@@ -2242,14 +2242,18 @@ class Viewer:
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
+        from PIL import Image
+
         try:
-            self._show(data)
+            # Only the decoding: PIL raises UnidentifiedImageError (an
+            # OSError) for bytes that are not a picture (#143).
+            with Image.open(io.BytesIO(data)) as probe:
+                probe.load()
         except (OSError, ValueError) as exc:
-            # PIL raises UnidentifiedImageError (an OSError) for bytes
-            # that are not a picture (#143).
             self.status.set(f"Snapshot not readable: {len(data)} bytes that are not a picture")
             self._log_move(f"snapshot not readable: {type(exc).__name__}")
             return
+        self._show(data)
         self.status.set(f"Snapshot {len(data)} bytes")
 
     def save(self):
@@ -4390,15 +4394,24 @@ class Viewer:
         browser.server_close()
 
     def _apply_browser_lan(self) -> None:
+        lan = bool(self.browser_lan.get())
         try:
             save_config(
                 self.config_file,
                 self.host.get().strip(),
                 self.username.get().strip(),
-                lan=bool(self.browser_lan.get()),
+                lan=lan,
             )
         except (OSError, ValueError) as exc:
             self.status.set(_status_text(exc))
+        else:
+            # The page restarts and every browser signs in again (#143);
+            # a start failure below says its own reason.
+            self.status.set(
+                "Browser page open to other devices: browsers sign in again"
+                if lan
+                else "Browser page on this PC only: browsers sign in again"
+            )
         if getattr(self, "_browser", None) is not None:
             self._end_browser_sessions()
             self._stop_browser()
@@ -4417,6 +4430,7 @@ class Viewer:
         from mipc_local.play import find_ffmpeg
 
         closing = self._closing
+        said = ""
         while not closing.is_set():
             ffmpeg = find_ffmpeg()
             if ffmpeg is not None:
@@ -4433,9 +4447,15 @@ class Viewer:
                     )
                 except OSError as exc:
                     # A copy left unfinished is found again on the next
-                    # pass; the log says why (#143). Only the kind: the
-                    # text may hold a path.
-                    self._log_move(f"finalize failed: {type(exc).__name__}")
+                    # pass; the log says why (#143), once per kind, so a
+                    # lasting failure does not grow the log every 20 s.
+                    # Only the kind: the text may hold a path.
+                    kind = type(exc).__name__
+                    if kind != said:
+                        self._log_move(f"finalize failed: {kind}")
+                        said = kind
+                else:
+                    said = ""
             if closing.wait(20):
                 return
 
