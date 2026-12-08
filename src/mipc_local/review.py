@@ -2117,7 +2117,8 @@ class FootageWindow:
             self.stage.create_image(
                 box[0] // 2, box[1] // 2, image=self._photo
             )
-            percent = self._motion.read(payload, time.monotonic())
+            # With the size, the measure of #149, not the byte sample.
+            percent = self._motion.read(payload, time.monotonic(), width, height)
             self.motion.set("Sampled " + motion_word(percent))
         except (tk.TclError, ValueError):
             return
