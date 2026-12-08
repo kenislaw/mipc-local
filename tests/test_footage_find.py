@@ -144,6 +144,9 @@ class BrokenLogTests(unittest.TestCase):
             log.feed(20, 1_800_000_000.0)
             log.flush()  # no exception: the window can still close (#188)
             self.assertIsNone(log.start)
+            # The bad lines are dropped, the good one is kept and shown.
+            self.assertEqual(read_motion(folder), ((1_800_000_000.0, 1_800_000_000.0, 20),))
+            self.assertLess((folder / MOTION_FILE).stat().st_size, 100)
 
 
 class BarTests(unittest.TestCase):
