@@ -34,9 +34,13 @@ class PictureOnlyTests(unittest.TestCase):
         viewer = Viewer(self.root, config_file=self.config)
         self.root.update()
         normal = viewer.stage.winfo_height()
+        # The picture takes most of the room the panels leave (#169: a
+        # shorter Hardware panel makes the normal picture taller, so a
+        # fixed ratio no longer fits).
+        panels = sum(panel.winfo_height() for panel in viewer._panels)
         viewer._toggle_view()
         self.root.update()
-        self.assertGreater(viewer.stage.winfo_height(), normal * 4)
+        self.assertGreater(viewer.stage.winfo_height(), normal + panels // 2)
         self.assertEqual(self.root.grid_slaves(row=0, column=0), [])
         self.assertEqual(self.root.grid_slaves(row=2, column=0), [])
         self.assertTrue(json.loads(self.config.read_text())["picture_only"])

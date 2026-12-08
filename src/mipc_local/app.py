@@ -69,6 +69,7 @@ from mipc_local.play import (
 )
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, levels_from_dark
 from mipc_local.session import Session
+from mipc_local.tips import HoverTip
 from mipc_local.vision import measure_shift, thumb
 
 _T = TypeVar("_T")
@@ -113,6 +114,71 @@ SD_HELP = (
     "until Mount. No orange on a continuous record. "
     "No debounce, PIR, or alarm jack."
 )
+# What each SD card and motion control does, shown while the pointer
+# rests on it (#169). The browser page keeps SD_HELP as a line: a phone
+# has no hover.
+TIPS = {
+    "Record": (
+        "Records to the camera's SD card all the time. When the card is "
+        "full, the oldest video is replaced. The card holds one "
+        "continuous record, so the Footage line shows no orange motion "
+        "marks for it. Available once Connect has read the card."
+    ),
+    "Format": (
+        "Erases everything on the SD card and prepares it for recording. "
+        "This cannot be undone. The camera may restart afterwards. "
+        "You are asked to confirm first."
+    ),
+    "Repair": (
+        "Checks the SD card for errors and fixes them. The video on the "
+        "card is kept. The camera may restart afterwards. "
+        "You are asked to confirm first."
+    ),
+    "Mount": (
+        "Starts using the SD card again after Unmount, so the camera can "
+        "record to it."
+    ),
+    "Unmount": (
+        "Stops using the SD card. "
+        "Recording to the card stops until Mount. "
+        "You are asked to confirm first."
+    ),
+    "Day sensitivity": (
+        "How small a movement the camera's motion detection reacts to in "
+        "daylight. Higher catches smaller motion; lower ignores more. "
+        "It is a level, not on or off."
+    ),
+    "Night sensitivity": (
+        "The same as Day sensitivity, for night."
+    ),
+    "Track": (
+        "When the camera sees motion, it turns to follow it. A turn of its "
+        "own moves the camera away from where Go, Patrol and Home count "
+        "it to be, so they can land off target until Find corner or "
+        "Calibrate runs again."
+    ),
+    "Face": (
+        "The camera marks faces it finds in the picture. It only finds "
+        "that a face is there. It does not name a person."
+    ),
+    "Alarm": (
+        "The camera's own alarm on motion. It can play a sound from the "
+        "camera. What the alarm does stays as set in the vendor app. "
+        "The camera has no debounce setting, no PIR (heat) sensor and no "
+        "alarm jack: motion comes from the picture alone."
+    ),
+}
+
+
+def _defaults_tip() -> str:
+    values = ", ".join(
+        f"{name.replace('_', ' ')} {value}"
+        for name, value in default_sliders().items()
+    )
+    return (
+        f"Sets every slider back to its default: {values}. "
+        "Sent to the camera now, or on the next Connect."
+    )
 
 
 def _picture_label(name: str) -> str:
@@ -1051,9 +1117,7 @@ class Viewer:
         right = ttk.Frame(form)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         right.grid(row=0, column=1, sticky="nsew")
-        ttk.Label(form, text=SD_HELP, wraplength=720).grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
-        )
+        self._tips: list[HoverTip] = []
         left.columnconfigure(1, weight=1)
         right.columnconfigure(1, weight=1)
         night = ttk.Frame(left)
@@ -1129,6 +1193,7 @@ class Viewer:
         self._record_button.grid(
             row=7, column=0, columnspan=2, sticky="w"
         )
+        self._tip(self._record_button, TIPS["Record"])
         self._record_button.state(["disabled"])
         actions = ttk.Frame(left)
         actions.grid(
@@ -1150,6 +1215,7 @@ class Viewer:
             )
             button.grid(row=0, column=column, sticky="ew", padx=(0, 4))
             button.state(["disabled"])
+            self._tip(button, TIPS[text])
             self._sd_buttons.append(button)
         self._scale(right, 0, "Brightness", self.brightness, "image")
         self._scale(right, 1, "Contrast", self.contrast, "image")
@@ -1195,43 +1261,48 @@ class Viewer:
             ),
             wraplength=420,
         ).grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self._scale(right, 6, "Day sensitivity", self.motion_day, "motion")
         self._scale(
-            right, 7, "Night sensitivity", self.motion_night, "motion"
+            right, 6, "Day sensitivity", self.motion_day, "motion",
+            tip=TIPS["Day sensitivity"],
+        )
+        self._scale(
+            right, 7, "Night sensitivity", self.motion_night, "motion",
+            tip=TIPS["Night sensitivity"],
         )
         flags = ttk.Frame(right)
         flags.grid(row=8, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(
+        box = ttk.Checkbutton(
             flags,
             text="Track",
             variable=self.motion_track,
             command=self._apply_motion,
-        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Checkbutton(
+        )
+        box.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self._tip(box, TIPS["Track"])
+        box = ttk.Checkbutton(
             flags,
             text="Face",
             variable=self.motion_face,
             command=self._apply_motion,
-        ).grid(row=0, column=1, sticky="w", padx=(0, 8))
-        ttk.Checkbutton(
+        )
+        box.grid(row=0, column=1, sticky="w", padx=(0, 8))
+        self._tip(box, TIPS["Face"])
+        box = ttk.Checkbutton(
             flags,
             text="Alarm",
             variable=self.alarm,
             command=self._apply_alarm,
-        ).grid(row=0, column=2, sticky="w")
-        ttk.Button(
+        )
+        box.grid(row=0, column=2, sticky="w")
+        self._tip(box, TIPS["Alarm"])
+        defaults = ttk.Button(
             flags, text="Defaults", command=self._apply_defaults
-        ).grid(row=0, column=3, sticky="w", padx=(8, 0))
-        ttk.Label(
-            right,
-            text=(
-                "Higher catches smaller motion. "
-                "Track turns toward it. "
-                "Face does not name a person. "
-                "Alarm can sound."
-            ),
-            wraplength=300,
-        ).grid(row=9, column=0, columnspan=2, sticky="w")
+        )
+        defaults.grid(row=0, column=3, sticky="w", padx=(8, 0))
+        self._tip(defaults, _defaults_tip())
+
+    def _tip(self, widget: tk.Misc, text: str) -> None:
+        self._tips.append(HoverTip(widget, text))
 
     def _scale(
         self,
@@ -1240,17 +1311,21 @@ class Viewer:
         label: str,
         variable: tk.IntVar,
         kind: str,
+        tip: str = "",
     ) -> None:
-        ttk.Label(form, text=label, anchor="w").grid(
-            row=row, column=0, sticky="w", pady=1
-        )
-        ttk.Scale(
+        name = ttk.Label(form, text=label, anchor="w")
+        name.grid(row=row, column=0, sticky="w", pady=1)
+        slider = ttk.Scale(
             form,
             from_=0,
             to=100,
             variable=variable,
             command=lambda _value, name=kind: self._scale_later(name),
-        ).grid(row=row, column=1, sticky="ew", padx=(6, 0), pady=1)
+        )
+        slider.grid(row=row, column=1, sticky="ew", padx=(6, 0), pady=1)
+        if tip:
+            self._tip(name, tip)
+            self._tip(slider, tip)
         percent = tk.StringVar(value=f"{int(variable.get())}%")
 
         def refresh(*_args: object) -> None:
