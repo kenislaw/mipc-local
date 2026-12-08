@@ -61,6 +61,42 @@ class FeedbackTests(unittest.TestCase):
             self.viewer.status.get(), "Saved on this PC; sent to the camera on Connect"
         )
 
+    def test_a_failed_slider_save_is_not_called_saved(self) -> None:
+        self.viewer._scale_pending = {"image"}
+        with mock.patch("mipc_local.app.save_config", side_effect=OSError("locked")):
+            self.viewer._apply_scales()
+        self.assertEqual(self.viewer.status.get(), "Settings file not saved: locked")
+        with mock.patch("mipc_local.app.save_config", side_effect=OSError("locked")):
+            self.viewer._apply_defaults()
+        self.assertEqual(self.viewer.status.get(), "Settings file not saved: locked")
+
+    def test_connected_but_says_what_followed(self) -> None:
+        class Session:
+            def __init__(self, *_args: object) -> None:
+                pass
+
+            def connect(self) -> str:
+                return ""
+
+        self.viewer.session_factory = Session
+        self.viewer.watch.set(False)
+        with mock.patch.object(self.viewer, "_load_hardware", return_value="Camera did not answer"):
+            self.viewer.connect()
+        self.assertEqual(self.viewer.status.get(), "Connected, but: Camera did not answer")
+
+    def test_browser_unmount_and_odd_digits(self) -> None:
+        with mock.patch.object(self.viewer, "_disk_action") as disk:
+            self.viewer._web_action("umount", {})
+            self.viewer._web_action("mount", {})
+        disk.assert_called_once_with("mount")
+        self.assertIsNone(self.viewer._web_percent("\u00b2"))
+
+    def test_browser_page_offers_only_what_works(self) -> None:
+        page = app_page({"status": "", "watch": "0"}, "csrf").decode("utf-8")
+        self.assertIn('value="mount"', page)
+        for action in ("format", "repair", "umount"):
+            self.assertNotIn(f'value="{action}"', page)
+
     def test_a_failed_snapshot_save_says_so(self) -> None:
         self.viewer._jpeg = b"jpeg"
         missing = str(Path(self.folder.name) / "no-such-folder" / "a.jpg")

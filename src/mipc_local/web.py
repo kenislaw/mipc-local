@@ -306,10 +306,9 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
             "Record off" if state.get("record") == "1" else "Record on",
             _hidden("value", "0" if state.get("record") == "1" else "1"),
         ),
-        _form(csrf, "format", "Format"),
-        _form(csrf, "repair", "Repair"),
+        # Format, Repair and Unmount ask for a confirm on the PC: they
+        # are in the window only (#143).
         _form(csrf, "mount", "Mount"),
-        _form(csrf, "umount", "Unmount"),
         _level(csrf, "brightness", "Brightness", state.get("brightness", "0")),
         _level(csrf, "contrast", "Contrast", state.get("contrast", "0")),
         _level(csrf, "color", "Color", state.get("color", "0")),

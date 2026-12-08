@@ -1198,9 +1198,9 @@ class Viewer:
         self._scale_job = None
         pending = set(self._scale_pending)
         self._scale_pending.clear()
-        self._save_sliders()
+        saved = self._save_sliders()
         if self.session is None:
-            if pending:
+            if pending and saved:
                 self.status.set("Saved on this PC; sent to the camera on Connect")
             return
         if "image" in pending:
@@ -1389,10 +1389,11 @@ class Viewer:
             return False
         return True
 
-    def _save_sliders(self) -> None:
+    def _save_sliders(self) -> bool:
         if not self._save_setting(sliders=self._slider_payload()):
-            return
+            return False
         self._pending_sliders = self._slider_payload()
+        return True
 
     def _sliders_match(self, state: object, chosen: dict[str, int]) -> bool:
         image = getattr(state, "image")
@@ -1474,12 +1475,16 @@ class Viewer:
             if self._scale_job is not None:
                 self.root.after_cancel(self._scale_job)
                 self._scale_job = None
-        self._save_sliders()
+        saved = self._save_sliders()
         if self.session is None:
-            self.status.set("Defaults saved")
+            if saved:
+                self.status.set("Defaults saved; sent to the camera on Connect")
             return
         note = self._push_sliders()
-        self.status.set(note or "Defaults saved")
+        if note:
+            self.status.set(note)
+        elif saved:
+            self.status.set("Defaults saved")
 
     def _footage_path(self) -> Path:
         text = self.footage_dir.get().strip()
@@ -3394,6 +3399,8 @@ class Viewer:
     def _stream_loop(self, gen: int, copying: bool) -> bool:
         from mipc_local.play import find_ffmpeg
 
+        # Each attempt gives its own reason, or none.
+        self._stream_reason = ""
         ffmpeg = find_ffmpeg()
         if ffmpeg is None or self.session is None:
             return False
@@ -3700,11 +3707,18 @@ class Viewer:
         if not self._save_archive():
             return
         copying = bool(self.copy_pc.get())
-        what = f"Copy to this PC {'on' if copying else 'off'}, {self._minutes()} min files"
+        what = (
+            f"Copy to this PC on, {self._minutes()} min files"
+            if copying
+            else "Copy to this PC off"
+        )
         if self.session is None:
             self.status.set(f"{what}: starts after Connect")
             return
         if self.watch.get():
+            if self._card:
+                self.status.set(f"{what}: applies when card playback ends")
+                return
             self.status.set(f"{what}: restarting the picture")
             self._start_watch()
             return
@@ -4098,7 +4112,7 @@ class Viewer:
         return str(self.web_invoke(run))
 
     def _web_percent(self, text: str) -> int | None:
-        if not text.isdigit() or int(text) > 100:
+        if not text.isdecimal() or not text.isascii() or int(text) > 100:
             # Item 6 of #143: say why nothing changed.
             self.status.set("Level must be a whole number from 0 to 100")
             return None
@@ -4189,14 +4203,13 @@ class Viewer:
             self.record.set(form.get("value") == "1")
             self._apply_record()
             return
-        if action in ("format", "repair"):
+        if action in ("format", "repair", "umount"):
             # These ask for a confirm, which would open on the PC and hold
             # the browser's request: they stay in the window (#143).
-            self.status.set(
-                f"{action.capitalize()} asks for a confirm: use the window on the PC"
-            )
+            name = "Unmount" if action == "umount" else action.capitalize()
+            self.status.set(f"{name} asks for a confirm: use the window on the PC")
             return
-        if action in ("mount", "umount"):
+        if action == "mount":
             self._disk_action(action)
             return
         if action == "brightness":
