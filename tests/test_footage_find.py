@@ -135,6 +135,20 @@ class ClipCacheTests(unittest.TestCase):
                 self.assertEqual(read.call_count, 2)
 
 
+class BrokenLogTests(unittest.TestCase):
+    def test_a_log_that_is_not_utf8_does_not_stop_a_flush(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / MOTION_FILE).write_bytes(bytes([255, 254]) + b" not text\n" * 30000)
+            log = MotionLog(lambda: folder)
+            log.feed(20, 1_800_000_000.0)
+            log.flush()  # no exception: the window can still close (#188)
+            self.assertIsNone(log.start)
+            # The bad lines are dropped, the good one is kept and shown.
+            self.assertEqual(read_motion(folder), ((1_800_000_000.0, 1_800_000_000.0, 20),))
+            self.assertLess((folder / MOTION_FILE).stat().st_size, 100)
+
+
 class BarTests(unittest.TestCase):
     def test_days_newest_first_and_a_copy_across_midnight_is_on_both(self) -> None:
         clips = (
