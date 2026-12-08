@@ -28,6 +28,7 @@ from mipc_local.config import (
     segment_choice,
     motor_speed,
     move_step,
+    night_by_pc,
     pan_range,
     stored_spots,
     view_scale,
@@ -63,6 +64,7 @@ from mipc_local.play import (
     MotionMeter,
     zone_at,
 )
+from mipc_local.night import NightKeeper
 from mipc_local.session import Session
 from mipc_local.vision import measure_shift, thumb
 
@@ -464,6 +466,25 @@ def stored_list(spots: dict[int, tuple[int, int]]) -> str:
     return ", ".join(str(n) for n in sorted(spots)) or "none"
 
 
+# How often the picture's brightness is measured for night vision.
+NIGHT_CHECK_S = 2.0
+# After a switch this PC made, the picture changes on its own: no motion
+# alert for this long after the camera took the switch.
+NIGHT_QUIET_S = 8.0
+
+
+def picture_brightness(data: bytes, width: int, height: int) -> float | None:
+    """Mean brightness 0 to 255 of a frame, from a small copy of it, or
+    None for a frame that cannot be read."""
+    from PIL import Image, ImageStat
+
+    try:
+        small = Image.frombytes("RGB", (width, height), data).convert("L").resize((32, 18))
+    except ValueError:
+        return None
+    return float(ImageStat.Stat(small).mean[0])
+
+
 # A message other than the Watch line stays this long while Watch runs.
 NOTICE_S = 8.0
 
@@ -611,7 +632,17 @@ class Viewer:
         self.new_password = tk.StringVar()
         self.confirm_password = tk.StringVar()
         self.watch = tk.BooleanVar(value=True)
-        self.night = tk.StringVar(value="auto")
+        self.night = tk.StringVar(value="pc" if night_by_pc(stored) else "auto")
+        # Night vision decided on this PC (#145): the mode last sent, the
+        # keeper that decides, and when brightness was last measured.
+        self._night_keeper = NightKeeper()
+        self._night_sent = "day"
+        self._night_checked = 0.0
+        # A send waits for the camera; frames meanwhile do not decide.
+        self._night_busy = False
+        # The session the keeper's decisions were sent to.
+        self._night_session: object | None = None
+        self._night_quiet_until = 0.0
         self.flip = tk.BooleanVar(value=False)
         self.flicker = tk.StringVar(value="50 Hz")
         levels = slider_values(stored) or default_sliders()
@@ -999,13 +1030,13 @@ class Viewer:
         ttk.Label(night, text="Night vision").grid(row=0, column=0, sticky="w")
         ttk.Label(
             night,
-            text="Auto follows the light. On is infrared.",
+            text="Auto is the camera's sensor. PC decides from the picture.",
             wraplength=220,
         ).grid(row=0, column=1, sticky="w", padx=(8, 0))
         choices = ttk.Frame(night)
         choices.grid(row=1, column=0, sticky="w")
         for column, (text, value) in enumerate(
-            (("Auto", "auto"), ("Off", "day"), ("On", "night"))
+            (("Auto", "auto"), ("PC", "pc"), ("Off", "day"), ("On", "night"))
         ):
             ttk.Radiobutton(
                 choices,
@@ -1212,7 +1243,9 @@ class Viewer:
 
     def _image_setup(self) -> ImageSetup:
         return ImageSetup(
-            mode=night_mode(self.night.get()),
+            mode=night_mode(
+                self._night_sent if self.night.get() == "pc" else self.night.get()
+            ),
             brightness=level(self.brightness.get()),
             contrast=level(self.contrast.get()),
             saturation=level(self.saturation.get()),
@@ -1226,12 +1259,94 @@ class Viewer:
     def _apply_night(self) -> None:
         if self._hold:
             return
+        by_pc = self.night.get() == "pc"
+        self._save_night_choice(by_pc)
+        if by_pc:
+            self._log_move("night PC on: checking the light")
+            if self.session is None:
+                self._night_keeper.lost()
+                self.status.set("Night vision decided by this PC after Connect")
+                return
+            # Start in colour: the first decision is a measurement.
+            self._night_sent = self._night_keeper.start(time.monotonic())
+            self._night_session = self.session
+            self._night_send("Night vision decided by this PC: checking the light")
+            return
         names = {
             "auto": "Night vision auto",
             "day": "Night vision off",
             "night": "Night vision on",
         }
         self._apply_image(names.get(self.night.get(), "Night vision auto"))
+
+    def _save_night_choice(self, by_pc: bool) -> None:
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                night_pc=by_pc,
+            )
+        except (OSError, ValueError) as exc:
+            self.status.set(f"Settings file not saved: {_status_text(exc)}")
+
+    def _night_tick(self, data: bytes, width: int, height: int) -> None:
+        """Measure brightness every 2 s and let the keeper decide."""
+        if self.night.get() != "pc" or self.session is None or self._hold:
+            return
+        # A switch during a move reads as movement and spoils the picture
+        # match (#148 review); a send still waiting decides nothing.
+        if self._route is not None or self._night_busy:
+            return
+        now = time.monotonic()
+        if now - self._night_checked < NIGHT_CHECK_S:
+            return
+        self._night_checked = now
+        if self.session is not self._night_session:
+            # A new Connect: the camera may be in its own mode again.
+            self._night_session = self.session
+            self._night_keeper.lost()
+        if self._night_keeper.mode is None:
+            self._night_sent = self._night_keeper.start(now)
+            self._log_move("night PC: checking the light")
+            self._night_later("Night vision decided by this PC: checking the light")
+            return
+        brightness = picture_brightness(data, width, height)
+        if brightness is None:
+            return
+        decided = self._night_keeper.update(now, brightness)
+        if decided is None:
+            return
+        self._night_sent = decided
+        reason = self._night_keeper.reason
+        self._log_move(f"night {decided} brightness={brightness:.0f} ({reason})")
+        word = "on" if decided == "night" else "off"
+        self._night_later(f"Night vision {word} (PC: {reason})")
+
+    def _night_later(self, status: str) -> None:
+        """Send from the event loop, not from inside a frame: the send
+        lets the window draw while it waits, which would draw frames
+        inside this one (#148 review)."""
+        self._night_busy = True
+        self.root.after(0, lambda: self._night_send(status))
+
+    def _night_send(self, status: str) -> None:
+        self._night_busy = True
+        try:
+            setup = self._image_setup()
+            sent = self.session is not None and self._run_hardware(
+                lambda: self.session.set_image(setup), status
+            )
+            if not sent:
+                # Try again from the next frame rather than trust a mode
+                # the camera never took.
+                self._night_keeper.lost()
+                return
+            now = time.monotonic()
+            self._night_keeper.sent(now)
+            self._night_quiet_until = now + NIGHT_QUIET_S
+        finally:
+            self._night_busy = False
 
     def _apply_misc(self) -> None:
         if self._hold:
@@ -1701,7 +1816,8 @@ class Viewer:
     def _show_hardware(self, state) -> None:
         self._hold = True
         try:
-            self.night.set(state.image.mode)
+            if self.night.get() != "pc":
+                self.night.set(state.image.mode)
             self.brightness.set(state.image.brightness)
             self.contrast.set(state.image.contrast)
             self.saturation.set(state.image.saturation)
@@ -3613,6 +3729,7 @@ class Viewer:
 
         self._frame_at = time.monotonic()
         self._last_frame = (data, width, height)
+        self._night_tick(data, width, height)
         self._motion_pct = self._motion.read(
             data, time.monotonic(), width, height
         )
@@ -3621,8 +3738,10 @@ class Viewer:
                 data, time.monotonic(), width, height
             )
         self._motion_box = self._motion.box
-        if self.motion_alert.get() and self._alert.check(
-            self._motion_pct, time.monotonic()
+        if (
+            self.motion_alert.get()
+            and time.monotonic() >= self._night_quiet_until
+            and self._alert.check(self._motion_pct, time.monotonic())
         ):
             self._on_motion()
         self._frame_size = (width, height)
@@ -4005,14 +4124,14 @@ class Viewer:
 
     def web_view(self) -> dict[str, str]:
         def run() -> dict[str, str]:
-            night = {"auto": "Auto", "day": "Off", "night": "On"}
+            night = {"auto": "Auto", "pc": "PC", "day": "Off", "night": "On"}
             return {
                 "status": self.status.get(),
                 "watch": "1" if self.watch.get() else "0",
                 "picture": self.picture.get(),
                 "picture_help": "Smaller is the second stream.",
                 "night": night.get(self.night.get(), "Auto"),
-                "night_help": "Auto follows the light. On is infrared.",
+                "night_help": "Auto is the camera's sensor. PC decides from the picture.",
                 "flip": "1" if self.flip.get() else "0",
                 "flicker": self.flicker.get(),
                 "flicker_help": (
@@ -4148,7 +4267,7 @@ class Viewer:
                 self.go_position(slots[value])
             return
         if action == "night":
-            modes = {"Auto": "auto", "Off": "day", "On": "night"}
+            modes = {"Auto": "auto", "PC": "pc", "Off": "day", "On": "night"}
             mode = modes.get(form.get("value", ""))
             if mode is not None:
                 self.night.set(mode)

@@ -273,7 +273,7 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
             "night",
             state.get("night_help", "Night vision"),
             state.get("night", "Auto"),
-            ("Auto", "Off", "On"),
+            ("Auto", "PC", "Off", "On"),
         ),
         _form(
             csrf,

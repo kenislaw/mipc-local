@@ -255,6 +255,10 @@ def motor_speed(data: dict) -> tuple[float, float] | None:
     return (float(value[0]), float(value[1]))
 
 
+def night_by_pc(data: dict) -> bool:
+    return data.get("night_pc") is True
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -290,6 +294,8 @@ def load_config(path) -> dict:
     speed = motor_speed(data)
     if speed is not None:
         loaded["motor_speed"] = list(speed)
+    if night_by_pc(data):
+        loaded["night_pc"] = True
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -325,6 +331,7 @@ def save_config(
     far: tuple[int, int] | None = None,
     scale: tuple[float, float] | None = None,
     speed: tuple[float, float] | None = None,
+    night_pc: bool | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -405,6 +412,10 @@ def save_config(
         speed = motor_speed({"motor_speed": [round(n, 2) for n in speed]})
     if speed is not None:
         payload["motor_speed"] = list(speed)
+    if night_pc is None:
+        night_pc = night_by_pc(previous)
+    if night_pc is True:
+        payload["night_pc"] = True
     if sliders is None:
         kept = slider_values(previous)
     else:
