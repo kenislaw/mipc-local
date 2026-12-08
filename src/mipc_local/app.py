@@ -2730,11 +2730,21 @@ class Viewer:
                 self._route_say(f"{going}: going to the middle")
             else:
                 at = self._aim.at or (0, 0)
-                dx = route["target"][0] - at[0]
-                dy = route["target"][1] - at[1]
-                if self._aim.far is not None and self._speed is not None:
-                    # One smooth move (#167): the calibrated range bounds
-                    # it, and the wait grows with it at the measured speed.
+                target = route["target"]
+                far = self._aim.far
+                if far is not None:
+                    # A position stored before Calibrate, or under an
+                    # older range, may lie past a stop: aim at the stop,
+                    # not into it (#168 review).
+                    target = (
+                        min(max(target[0], 0), far[0]),
+                        min(max(target[1], 0), far[1]),
+                    )
+                dx = target[0] - at[0]
+                dy = target[1] - at[1]
+                if far is not None and self._speed is not None:
+                    # One smooth move (#167): the range bounds it, and the
+                    # wait grows with it at the measured speed.
                     route["steps"] = [(dx, dy)] if (dx, dy) != (0, 0) else []
                 else:
                     route["steps"] = steps_to(dx, dy)
