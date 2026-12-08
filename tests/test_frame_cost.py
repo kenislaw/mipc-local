@@ -72,6 +72,67 @@ class FrameDrawTests(unittest.TestCase):
         self.assertEqual(self.viewer._picture.size, (1920, 1080))
 
 
+class BrightenTests(unittest.TestCase):
+    def test_a_dark_flat_picture_is_stretched(self) -> None:
+        from mipc_local.app import brighten_picture
+
+        # A night picture: levels 20 to 120 of 255.
+        image = Image.linear_gradient("L").resize((320, 180)).point(
+            lambda v: 20 + v * 100 // 255
+        ).convert("RGB")
+        out = brighten_picture(image).convert("L")
+        low, high = out.getextrema()
+        self.assertLessEqual(low, 5)
+        self.assertGreaterEqual(high, 250)
+
+    def test_the_stretch_is_at_most_three_times(self) -> None:
+        from mipc_local.app import BRIGHTEN_MAX, brighten_picture
+
+        # Levels 20 to 40: 12.75 times would lift the noise with it.
+        image = Image.linear_gradient("L").resize((320, 180)).point(
+            lambda v: 20 + v * 20 // 255
+        ).convert("RGB")
+        out = brighten_picture(image).convert("L")
+        low, high = out.getextrema()
+        self.assertAlmostEqual(high - low, 20 * BRIGHTEN_MAX, delta=4)
+        # In the middle of the range, not pushed to black.
+        self.assertAlmostEqual((low + high) / 2, 127.5, delta=4)
+
+    def test_full_and_plain_pictures_are_left_alone(self) -> None:
+        from mipc_local.app import brighten_picture
+
+        full = Image.linear_gradient("L").resize((320, 180)).convert("RGB")
+        self.assertIs(brighten_picture(full), full)
+        wall = Image.new("RGB", (320, 180), (90, 92, 95))
+        self.assertIs(brighten_picture(wall), wall)
+
+
+class BrightenViewerTests(FrameDrawTests):
+    def test_the_screen_is_brightened_but_not_the_meter(self) -> None:
+        dark = Image.linear_gradient("L").resize((1280, 720)).point(
+            lambda v: 20 + v * 100 // 255
+        ).convert("RGB")
+        self.viewer._present(dark)
+        self.assertGreaterEqual(self.viewer._picture.convert("L").getextrema()[1], 250)
+        self.assertIs(self.viewer._web_raw, self.viewer._picture)
+        self.viewer.brighten.set(False)
+        self.viewer._present(dark)
+        self.assertIs(self.viewer._picture, dark)
+
+    def test_the_choice_is_kept(self) -> None:
+        from mipc_local.config import brighten, load_config
+
+        self.assertTrue(self.viewer.brighten.get())
+        self.viewer.brighten.set(False)
+        self.viewer._apply_brighten()
+        self.assertFalse(brighten(load_config(self.viewer.config_file)))
+        self.assertIn("as the camera sends it", self.viewer.status.get())
+        self.viewer.brighten.set(True)
+        self.viewer._apply_brighten()
+        self.assertTrue(brighten(load_config(self.viewer.config_file)))
+        self.assertNotIn("brighten", load_config(self.viewer.config_file))
+
+
 class MeterPictureTests(unittest.TestCase):
     def test_a_cell_score_is_its_mean_change_in_percent(self) -> None:
         from mipc_local.play import motion_peak
