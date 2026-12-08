@@ -70,6 +70,61 @@ class FeedbackTests(unittest.TestCase):
             self.viewer._apply_defaults()
         self.assertEqual(self.viewer.status.get(), "Settings file not saved: locked")
 
+    def hardware_session(self, refuse: bool, reads: list[int]):
+        viewer = self.viewer
+
+        class Session:
+            def set_misc(inner, setup) -> None:
+                if refuse:
+                    raise OSError("refused")
+
+            def set_disk(inner, action, enabled) -> None:
+                pass
+
+            def read_hardware(inner):
+                reads.append(1)
+                return "state"
+
+        viewer.session = Session()
+
+    def test_a_refused_change_shows_the_camera_value_again(self) -> None:
+        reads: list[int] = []
+        self.hardware_session(True, reads)
+        self.viewer.flip.set(True)
+        with mock.patch.object(self.viewer, "_show_hardware") as show:
+            self.viewer._apply_misc()
+            self.root.update()
+        self.assertEqual(reads, [1])
+        show.assert_called_once_with("state")
+        self.assertEqual(self.viewer.status.get(), "refused")
+        # A change that went through reads nothing back.
+        self.hardware_session(False, reads)
+        with mock.patch.object(self.viewer, "_show_hardware"):
+            self.viewer._apply_misc()
+            self.root.update()
+        self.assertEqual(reads, [1])
+
+    def test_a_reread_leaves_a_slider_being_moved_alone(self) -> None:
+        reads: list[int] = []
+        self.hardware_session(True, reads)
+        self.viewer._scale_pending = {"image"}
+        with mock.patch.object(self.viewer, "_show_hardware") as show:
+            self.viewer._reread_hardware()
+        show.assert_not_called()
+        self.assertEqual(reads, [])
+
+    def test_card_commands_read_the_card_again(self) -> None:
+        reads: list[int] = []
+        self.hardware_session(False, reads)
+        with mock.patch.object(self.viewer.root, "after") as after, \
+                mock.patch("mipc_local.app.messagebox.askokcancel", return_value=True):
+            self.viewer._disk_action("mount")
+            self.assertEqual(len(after.call_args_list), 1)
+            self.viewer._disk_action("format")
+        delays = [call.args[0] for call in after.call_args_list]
+        self.assertEqual(delays, [3000, 3000, 30000])
+        self.assertEqual(self.viewer.status.get(), "Format sent")
+
     def test_connected_but_says_what_followed(self) -> None:
         class Session:
             def __init__(self, *_args: object) -> None:

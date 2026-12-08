@@ -466,6 +466,9 @@ def stored_list(spots: dict[int, tuple[int, int]]) -> str:
     return ", ".join(str(n) for n in sorted(spots)) or "none"
 
 
+# When the SD card is read again after a card command, in ms.
+DISK_REREAD_MS = (3000, 30000)
+
 # How often the picture's brightness is measured for night vision.
 NIGHT_CHECK_S = 2.0
 # After a switch this PC made, the picture changes on its own: no motion
@@ -1337,7 +1340,7 @@ class Viewer:
         try:
             setup = self._image_setup()
             sent = self.session is not None and self._run_hardware(
-                lambda: self.session.set_image(setup), status
+                lambda: self.session.set_image(setup), status, reread=False
             )
             if not sent:
                 # Try again from the next frame rather than trust a mode
@@ -1407,10 +1410,18 @@ class Viewer:
         self._run_hardware(lambda: self.session.set_alarm(enabled), text)
 
     def _run_hardware(
-        self, action: Callable[[], object], status: str | Callable[[object], str]
+        self,
+        action: Callable[[], object],
+        status: str | Callable[[object], str],
+        reread: bool = True,
     ) -> bool:
         """Send one change. ``status`` is the text, or makes it from the
-        action's result. Return whether the camera took the change."""
+        action's result. Return whether the camera took the change.
+
+        When the camera refuses, the controls are read back from it, so
+        the window does not keep showing a value the camera never took
+        (#143 item 5). ``reread`` False is for sends that retry on
+        their own."""
         if self.session is None:
             self.status.set("Connect first")
             return False
@@ -1429,9 +1440,28 @@ class Viewer:
             result = self._camera_call(same_session)
         except Exception as exc:
             self.status.set(_status_text(exc))
+            if reread:
+                self.root.after(0, self._reread_hardware)
             return False
         self.status.set(status(result) if callable(status) else status)
         return True
+
+    def _reread_hardware(self) -> None:
+        """Show the camera's settings as they are, keeping the message.
+
+        Nothing changes when the read fails, or when a control was used
+        meanwhile: its own send is on the way."""
+        read = getattr(self.session, "read_hardware", None)
+        if read is None or self._scale_job is not None or self._scale_pending:
+            return
+        sent = self._hardware_sent
+        try:
+            state = self._camera_call(read)
+        except Exception:
+            return
+        if sent != self._hardware_sent or self._scale_job is not None:
+            return
+        self._show_hardware(state)
 
     def _camera_call(self, fn: Callable[[], _T]) -> _T:
         """Run one camera request without stopping the window.
@@ -1784,10 +1814,16 @@ class Viewer:
             "mount": "Mount sent",
             "umount": "Unmount sent",
         }
-        self._run_hardware(
+        if self._run_hardware(
             lambda: self.session.set_disk(action, enabled),
             names.get(action, "SD card command sent"),
-        )
+        ):
+            # The card's label and Record change as the camera works:
+            # read them again soon, and once more after a format or a
+            # repair has had time (#143 item 7).
+            self.root.after(DISK_REREAD_MS[0], self._reread_hardware)
+            if action in ("format", "repair"):
+                self.root.after(DISK_REREAD_MS[1], self._reread_hardware)
 
     def _load_hardware(self) -> str:
         read = getattr(self.session, "read_hardware", None)
