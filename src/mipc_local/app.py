@@ -1763,6 +1763,16 @@ class Viewer:
             return
         self._show_hardware(state)
 
+    def _can_pump(self) -> bool:
+        """Whether to serve the window's events while waiting.
+
+        Minimized too: a minimized window is not viewable, but worker
+        threads still wait on it for every Tk call they make, so Watch
+        and the browser page stalled for a whole camera request (audit,
+        #183). Only a withdrawn window, as in the tests, is left alone.
+        """
+        return self.root.state() != "withdrawn"
+
     def _camera_call(self, fn: Callable[[], _T]) -> _T:
         """Run one camera request without stopping the window.
 
@@ -1789,7 +1799,7 @@ class Viewer:
         while thread.is_alive():
             if pump:
                 try:
-                    if self.root.winfo_viewable():
+                    if self._can_pump():
                         self.root.update()
                 except tk.TclError:
                     pump = False
@@ -2064,7 +2074,7 @@ class Viewer:
     def _pump(self, until: float) -> None:
         while time.monotonic() < until:
             try:
-                if not self.root.winfo_viewable():
+                if not self._can_pump():
                     return
                 self.root.update()
             except tk.TclError:
@@ -2236,7 +2246,7 @@ class Viewer:
         while thread.is_alive():
             notice.set_text("Signing in")
             try:
-                if self.root.winfo_viewable():
+                if self._can_pump():
                     self.root.update()
             except tk.TclError:
                 return
@@ -3882,7 +3892,6 @@ class Viewer:
             return
 
     def _close(self) -> None:
-        self._motion_log.flush()
         self._stop_patrol()
         self._route_cancel()
         self._ping_gen += 1
