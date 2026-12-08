@@ -3892,7 +3892,6 @@ class Viewer:
             return
 
     def _close(self) -> None:
-        self._motion_log.flush()
         self._stop_patrol()
         self._route_cancel()
         self._ping_gen += 1
