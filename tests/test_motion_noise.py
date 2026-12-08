@@ -1,7 +1,15 @@
 import random
 import unittest
+from unittest import mock
 
-from mipc_local.play import MOTION_MARK, MotionMeter, motion_peak
+from mipc_local.play import (
+    MOTION_MARK,
+    SHARE_MARK,
+    MotionMeter,
+    _blocks,
+    changed_share,
+    motion_peak,
+)
 
 WIDTH, HEIGHT = 320, 192
 
@@ -74,9 +82,77 @@ class MotionNoiseTests(unittest.TestCase):
     def test_the_meter_reuses_its_reference(self) -> None:
         meter = MotionMeter()
         frames = [bytes(room(seed)) for seed in range(4)]
-        for step, frame in enumerate(frames):
-            self.assertLess(meter.read(frame, step * 0.1, WIDTH, HEIGHT), MOTION_MARK)
+        made: list[int] = []
+        from PIL import Image
+
+        original = Image.frombytes
+
+        def counted(*args, **kwargs):
+            made.append(1)
+            return original(*args, **kwargs)
+
+        with mock.patch.object(Image, "frombytes", counted):
+            for step, frame in enumerate(frames):
+                self.assertLess(
+                    meter.read(frame, step * 0.1, WIDTH, HEIGHT), MOTION_MARK
+                )
+        # Each frame averaged once; the reference never again.
+        self.assertEqual(len(made), len(frames))
+
+    def test_scattered_cells_and_a_clock_plus_one_cell_are_still(self) -> None:
+        base = room(1)
+        after = paint(base, 16, 16, 64, 16, 240)
+        after = paint(bytearray(after), 288, 160, 16, 16, 250)
+        percent, box = motion_peak(bytes(base), after, WIDTH, HEIGHT)
+        self.assertLess(percent, MOTION_MARK)
+        self.assertIsNone(box)
+        # Two cells touching at a corner: a group, but too small.
+        two = paint(base, 96, 48, 16, 16, 250)
+        two = paint(bytearray(two), 112, 64, 16, 16, 250)
+        self.assertLess(motion_peak(bytes(base), two, WIDTH, HEIGHT)[0], MOTION_MARK)
+
+    def test_a_faint_person_is_motion(self) -> None:
+        # About 6% darker over a person's size: under the old mark of 8.
+        base = room(1, light=1.0)
+        before = paint(base, 96, 48, 48, 96, 120)
+        after = paint(base, 96, 48, 48, 96, 105)
+        percent, box = motion_peak(before, after, WIDTH, HEIGHT)
+        self.assertGreaterEqual(percent, MOTION_MARK)
+        self.assertLess(percent, 8)
+        self.assertIsNotNone(box)
+
+    def test_the_percent_is_what_three_cells_reach(self) -> None:
+        base = room(1)
+        before = paint(base, 96, 48, 48, 48, 100)
+        after = bytearray(before)
+        # One cell changes a lot, the rest of the group a little.
+        after = paint(after, 96, 48, 48, 48, 115)
+        after = paint(bytearray(after), 96, 48, 16, 16, 250)
+        percent, _box = motion_peak(before, after, WIDTH, HEIGHT)
+        self.assertLess(percent, 20)
+        self.assertGreaterEqual(percent, MOTION_MARK)
+
+    def test_blocks_are_eight_pixels(self) -> None:
+        self.assertEqual(_blocks(bytes(room(1)), WIDTH, HEIGHT).size, (40, 24))
+
+    def test_the_move_share_keeps_its_own_mark(self) -> None:
+        # A whole-picture change of about 6%: motion cells, not a move.
+        base = room(1)
+        before = paint(base, 0, 0, WIDTH, HEIGHT, 120)
+        after = paint(base, 0, 0, WIDTH, HEIGHT, 105)
+        self.assertEqual(SHARE_MARK, 8)
+        self.assertEqual(changed_share(before, after, WIDTH, HEIGHT), 0)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FootageMeterTests(unittest.TestCase):
+    def test_footage_review_measures_with_the_size(self) -> None:
+        import inspect
+
+        from mipc_local import review
+
+        source = inspect.getsource(review.FootageWindow._draw_frame)
+        self.assertIn("self._motion.read(payload, time.monotonic(), width, height)", source)

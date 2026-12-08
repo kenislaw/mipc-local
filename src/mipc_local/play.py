@@ -10,7 +10,10 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
+
+if TYPE_CHECKING:
+    from PIL.Image import Image as PilImage
 
 from mipc_local.guard import pin_stream
 
@@ -337,17 +340,20 @@ def _cell_percent(
     return min(100, (total * 100) // (count * 255))
 
 
-# The last frame turned into blocks: a meter compares many frames with
-# one reference, which then is not averaged again.
-_blocks_cache: tuple[bytes, int, int, object] | None = None
+# The last frames turned into blocks. A meter compares many frames with
+# one reference: keeping two, the reference stays while each new frame
+# takes the other place, so the reference is averaged once.
+_blocks_cache: list[tuple[bytes, int, int, "PilImage"]] = []
 
 
-def _blocks(frame: bytes, width: int, height: int):
+def _blocks(frame: bytes, width: int, height: int) -> "PilImage":
     """The frame's brightness averaged over MOTION_BLOCK squares."""
-    global _blocks_cache
-    cached = _blocks_cache
-    if cached is not None and cached[0] is frame and cached[1:3] == (width, height):
-        return cached[3]
+    for cached in _blocks_cache:
+        if cached[0] is frame and cached[1:3] == (width, height):
+            # Just used: it stays when the next frame comes in.
+            _blocks_cache.remove(cached)
+            _blocks_cache.append(cached)
+            return cached[3]
     from PIL import Image
 
     image = Image.frombytes("RGB", (width, height), frame).convert("L")
@@ -355,7 +361,8 @@ def _blocks(frame: bytes, width: int, height: int):
     rows = height // MOTION_BLOCK
     image = image.crop((0, 0, columns * MOTION_BLOCK, rows * MOTION_BLOCK))
     blocks = image.resize((columns, rows), Image.Resampling.BOX)
-    _blocks_cache = (frame, width, height, blocks)
+    # The entry used longest ago goes.
+    _blocks_cache[:] = [*_blocks_cache[-1:], (frame, width, height, blocks)]
     return blocks
 
 
@@ -368,9 +375,11 @@ def motion_peak(
 ) -> tuple[int, tuple[int, int, int, int] | None]:
     """Motion percent and the box around the cells that changed.
 
-    The percent is the change that MOTION_CELLS cells reach, so one cell
-    alone, such as a clock digit, never makes motion. A cell whose
-    center is in an ignored zone does not count.
+    Motion is one connected group of at least MOTION_CELLS changed
+    cells, spanning two cells each way: a clock digit, a row of digits
+    rolling over, or noise in scattered cells is not (#149). The percent
+    is the change that MOTION_CELLS cells of such groups reach. A cell
+    whose center is in an ignored zone does not count.
     """
     if (
         previous is None
@@ -384,7 +393,9 @@ def motion_peak(
 
     before = _blocks(previous, width, height)
     after = _blocks(current, width, height)
-    gain = ImageStat.Stat(before).mean[0] / max(ImageStat.Stat(after).mean[0], 1.0)
+    # The median, not the mean: a large thing that moved changes the
+    # mean but leaves the median alone while it covers under half.
+    gain = ImageStat.Stat(before).median[0] / max(ImageStat.Stat(after).median[0], 1.0)
     gain = min(max(gain, 1 / MOTION_GAIN), MOTION_GAIN)
     after = after.point(lambda value: min(255, round(value * gain)))
     diff = ImageChops.difference(before, after)
@@ -396,10 +407,7 @@ def motion_peak(
         (columns, rows), Image.Resampling.BOX
     ).tobytes()
     scores: list[int] = []
-    left = width
-    top = height
-    right = 0
-    bottom = 0
+    marked: dict[tuple[int, int], int] = {}
     for row in range(rows):
         y0 = row * 16
         for column in range(columns):
@@ -409,21 +417,47 @@ def motion_peak(
             score = cells[row * columns + column] * 100 // 255
             scores.append(score)
             if score >= MOTION_MARK:
-                left = min(left, x0)
-                top = min(top, y0)
-                right = max(right, x0 + 16)
-                bottom = max(bottom, y0 + 16)
-    if len(scores) < MOTION_CELLS:
-        return 0, None
-    scores.sort(reverse=True)
-    percent = scores[MOTION_CELLS - 1]
-    if percent < MOTION_MARK:
-        return percent, None
-    if right - left < 32 or bottom - top < 32:
-        # One cell row or column: the clock overlay's digits rolling
-        # over (#149). A moving thing spans two cells each way.
-        return MOTION_MARK - 1, None
-    return percent, (left, top, right, bottom)
+                marked[(column, row)] = score
+    moving = _moving_cells(marked)
+    if len(moving) < MOTION_CELLS:
+        scores.sort(reverse=True)
+        below = scores[MOTION_CELLS - 1] if len(scores) >= MOTION_CELLS else 0
+        return min(below, MOTION_MARK - 1), None
+    ranked = sorted((marked[cell] for cell in moving), reverse=True)
+    columns_hit = [column for column, _row in moving]
+    rows_hit = [row for _column, row in moving]
+    return ranked[MOTION_CELLS - 1], (
+        min(columns_hit) * 16,
+        min(rows_hit) * 16,
+        (max(columns_hit) + 1) * 16,
+        (max(rows_hit) + 1) * 16,
+    )
+
+
+def _moving_cells(marked: dict[tuple[int, int], int]) -> list[tuple[int, int]]:
+    """Cells of the connected groups (touching, corners too) that have
+    MOTION_CELLS cells or more and span two cells each way."""
+    left = set(marked)
+    moving: list[tuple[int, int]] = []
+    while left:
+        group = [left.pop()]
+        index = 0
+        while index < len(group):
+            column, row = group[index]
+            index += 1
+            for dc in (-1, 0, 1):
+                for dr in (-1, 0, 1):
+                    near = (column + dc, row + dr)
+                    if near in left:
+                        left.remove(near)
+                        group.append(near)
+        if len(group) < MOTION_CELLS:
+            continue
+        group_columns = {column for column, _row in group}
+        group_rows = {row for _column, row in group}
+        if len(group_columns) >= 2 and len(group_rows) >= 2:
+            moving.extend(group)
+    return moving
 
 
 def changed_share(
