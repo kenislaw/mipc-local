@@ -2100,9 +2100,10 @@ class WindowTests(unittest.TestCase):
                     self.assertTrue(view.watch.get())
                     self.assertIsNone(view._player)
                     window._on_bar(Pointer(320))
+                    # Playing: the gap note says it goes on (#157).
                     self.assertEqual(
                         window.status.get(),
-                        "No recording in that gap.",
+                        "No recording in that gap. Still playing.",
                     )
                     self.assertEqual(len(started), 1)
                 finally:
@@ -3035,7 +3036,7 @@ class ReviewTests(unittest.TestCase):
                 window._on_bar(click)
                 self.assertEqual(window._cursor, 5.0)
                 self.assertEqual(
-                    window.status.get(), "No recording in that gap."
+                    window.status.get(), "No recording in that gap. Still playing."
                 )
                 payload = bytes([8]) * (16 * 16 * 3)
                 window._latest = (1, payload, 16, 16)

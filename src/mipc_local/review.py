@@ -1690,7 +1690,13 @@ class FootageWindow:
             self.status.set(self._status_line())
             return
         clip, offset = target
+        cursor = self._cursor
         self._play(clip, offset)
+        if self._alive and clip.start > cursor + 1:
+            # The cursor was in a gap: say which recording plays (#157).
+            self.status.set(
+                f"Playing from {_stamp(clip.start)}, the next recording on this PC."
+            )
 
     def _seek_target(self, moment: float) -> tuple[Clip, float] | None:
         found: tuple[Clip, float] | None = None
@@ -1719,12 +1725,25 @@ class FootageWindow:
             if clip.start <= moment <= clip.end:
                 chosen = clip
                 offset = max(0.0, moment - clip.start)
+        if chosen is None:
+            # A short clip is drawn wider than its time: a click on what
+            # is drawn plays it (#157).
+            for clip in self._clips:
+                piece = _span_piece(
+                    clip.start, clip.end, self._origin, self._span, width, "file", ""
+                )
+                if piece.x <= event.x < piece.x + piece.width:
+                    # By time the click is past this clip: play it from
+                    # its start, not its last frame (#161 review).
+                    chosen = clip
+                    offset = 0.0
         if chosen is not None:
             self._play(chosen, offset)
             return
-        self.status.set("No recording in that gap.")
         if self._alive:
+            self.status.set("No recording in that gap. Still playing.")
             return
+        self.status.set("No recording in that gap.")
         self._cursor = moment
 
     def _stop_audio(self) -> None:
