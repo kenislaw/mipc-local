@@ -186,6 +186,16 @@ class FootageFeedbackTests(unittest.TestCase):
         window._paint(window._play_gen)
         self.assertEqual(window.status.get(), PLAYING)
 
+    def test_after_the_end_start_plays_the_clip_again(self) -> None:
+        (self.base / "20261206-100000.mp4").write_bytes(b"x" * 4096)
+        window = FootageWindow(self.root, session=None, folder=self.base)
+        clip = window._clips[0]
+        window._cursor = clip.end
+        window._alive = True
+        window._finished(window._play_gen)
+        self.assertEqual(window._cursor, clip.start)
+        self.assertEqual(window.status.get(), "Playback finished")
+
     def test_an_unreadable_copy_says_which(self) -> None:
         clip_path = self.base / "20261206-100000.mp4"
         clip_path.write_bytes(b"x" * 4096)
