@@ -476,6 +476,9 @@ def stored_list(spots: dict[int, tuple[int, int]]) -> str:
     return ", ".join(str(n) for n in sorted(spots)) or "none"
 
 
+# When the SD card is read again after a card command, in ms.
+DISK_REREAD_MS = (3000, 30000)
+
 # Frames measured, one a second, for Set dark level; seconds without a
 # new frame before it gives up; and the brightest room it takes as dark
 # (a lit room read 110 to 124 on the owner's camera).
@@ -1520,7 +1523,7 @@ class Viewer:
         try:
             setup = self._image_setup()
             sent = self.session is not None and self._run_hardware(
-                lambda: self.session.set_image(setup), status
+                lambda: self.session.set_image(setup), status, reread=False
             )
             if not sent:
                 # Try again later rather than trust a mode the camera
@@ -1594,10 +1597,18 @@ class Viewer:
         self._run_hardware(lambda: self.session.set_alarm(enabled), text)
 
     def _run_hardware(
-        self, action: Callable[[], object], status: str | Callable[[object], str]
+        self,
+        action: Callable[[], object],
+        status: str | Callable[[object], str],
+        reread: bool = True,
     ) -> bool:
         """Send one change. ``status`` is the text, or makes it from the
-        action's result. Return whether the camera took the change."""
+        action's result. Return whether the camera took the change.
+
+        When the camera refuses, the controls are read back from it, so
+        the window does not keep showing a value the camera never took
+        (#143 item 5). ``reread`` False is for sends that retry on
+        their own."""
         if self.session is None:
             self.status.set("Connect first")
             return False
@@ -1616,9 +1627,30 @@ class Viewer:
             result = self._camera_call(same_session)
         except Exception as exc:
             self.status.set(_status_text(exc))
+            # Only a camera that answered can be read back; one that
+            # could not be reached would cost another wait (#155 review).
+            if reread and _transport_text(exc) is None:
+                self.root.after(0, self._reread_hardware)
             return False
         self.status.set(status(result) if callable(status) else status)
         return True
+
+    def _reread_hardware(self) -> None:
+        """Show the camera's settings as they are, keeping the message.
+
+        Nothing changes when the read fails, or when a control was used
+        meanwhile: its own send is on the way."""
+        read = getattr(self.session, "read_hardware", None)
+        if read is None or self._scale_job is not None or self._scale_pending:
+            return
+        sent = self._hardware_sent
+        try:
+            state = self._camera_call(read)
+        except Exception:
+            return
+        if sent != self._hardware_sent or self._scale_job is not None:
+            return
+        self._show_hardware(state)
 
     def _camera_call(self, fn: Callable[[], _T]) -> _T:
         """Run one camera request without stopping the window.
@@ -1983,10 +2015,16 @@ class Viewer:
             "mount": "Mount sent",
             "umount": "Unmount sent",
         }
-        self._run_hardware(
+        if self._run_hardware(
             lambda: self.session.set_disk(action, enabled),
             names.get(action, "SD card command sent"),
-        )
+        ):
+            # The card's label and Record change as the camera works:
+            # read them again soon, and once more after a format or a
+            # repair has had time (#143 item 7).
+            self.root.after(DISK_REREAD_MS[0], self._reread_hardware)
+            if action in ("format", "repair"):
+                self.root.after(DISK_REREAD_MS[1], self._reread_hardware)
 
     def _load_hardware(self) -> str:
         read = getattr(self.session, "read_hardware", None)
@@ -2016,7 +2054,9 @@ class Viewer:
     def _show_hardware(self, state) -> None:
         self._hold = True
         try:
-            if self.night.get() != "pc":
+            # The camera's mode is the owner's choice, except under PC and
+            # while Set dark level holds it in colour (#159 review).
+            if self.night.get() != "pc" and self._calibrating is None:
                 self.night.set(state.image.mode)
             self.brightness.set(state.image.brightness)
             self.contrast.set(state.image.contrast)
