@@ -225,9 +225,11 @@ class FeedbackTests(unittest.TestCase):
 
     def test_watch_with_copy_runs_the_piped_copy(self) -> None:
         commands: list[list[str]] = []
+        envs: list[dict[str, str] | None] = []
 
-        def open_player(command, stdin=None):
+        def open_player(command, stdin=None, env=None):
             commands.append(command)
+            envs.append(env)
             raise OSError("not started")
 
         self.viewer.footage_dir.set(str(Path(self.folder.name) / "footage"))
@@ -237,6 +239,10 @@ class FeedbackTests(unittest.TestCase):
             )
             self.viewer._decode_stream(self.viewer._watch_gen, "ffmpeg", "rtmp://192.168.1.9/live", False)
         self.assertEqual(commands[0][-3:], ["-f", "nut", "pipe:1"])
+        # The copy names its files in UTC (#186); Watch alone does not.
+        self.assertEqual(envs[0]["TZ"], "UTC0")
+        self.assertTrue(any(part.endswith("Z.mp4") for part in commands[0]))
+        self.assertIsNone(envs[1])
         self.assertIn("-segment_time", commands[0])
         self.assertNotIn("-segment_time", commands[1])
 
