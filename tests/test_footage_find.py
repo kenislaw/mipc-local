@@ -463,9 +463,6 @@ class AppMotionLogTests(unittest.TestCase):
                 with mock.patch.object(view._motion_log, "flush") as flush:
                     view._stop_watch()
                     self.assertEqual(flush.call_count, 1)
-                    # And when the window closes.
-                    view._close()
-                    self.assertGreaterEqual(flush.call_count, 2)
                 view._route = None
                 # Stopped part way, the camera still finishes its step.
                 view._route = {"step": (300, 0), "old_far": None, "going": "Going"}
@@ -482,6 +479,30 @@ class AppMotionLogTests(unittest.TestCase):
                 view.nudge(40, 0)
                 self.assertGreater(view._turned_until, __import__("time").monotonic())
                 view.session = None
+        finally:
+            with contextlib.suppress(tk.TclError):
+                root.destroy()
+
+
+    def test_closing_the_window_writes_the_open_stretch(self) -> None:
+        from mipc_local.app import Viewer
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                footage = Path(folder) / "footage"
+                footage.mkdir()
+                view = Viewer(root, config_file=Path(folder) / "config.json")
+                view.footage_dir.set(str(footage))
+                view._motion_log.feed(30, 1_800_000_000.0)
+                view._close()
+                self.assertEqual(
+                    read_motion(footage), ((1_800_000_000.0, 1_800_000_000.0, 30),)
+                )
         finally:
             with contextlib.suppress(tk.TclError):
                 root.destroy()
