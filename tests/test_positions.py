@@ -712,7 +712,10 @@ class ViewerPositionTests(unittest.TestCase):
         # A calibration step of the owner's camera fits the search now.
         self.assertGreater(MAX_DX, 52)
 
-    def test_a_corrected_position_is_kept_for_the_next_go(self) -> None:
+    def _misstored(self) -> None:
+        """Position 1 at (200, 60), stored 40 steps short, Calibrated."""
+        from mipc_local.config import save_config
+
         self.viewer._view_scale = (-0.2, 0.2)
         self.corner()
         for _ in range(10):
@@ -721,27 +724,80 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._frame_at = self.clock
         self.viewer.store_position(1)
         self.assertEqual(self.camera.at, (200, 60))
-        # Stored under an older count: the view is 40 steps further on.
         self.viewer._spots[1] = (160, 60)
-        for _ in range(5):
-            self.viewer.nudge(-20, 0)
+        save_config(self.file, "", "", spots=self.viewer._spots)
+        # A matched Go elsewhere confirms where the camera points.
+        self.viewer._verified_at = None
+        self.viewer.find_corner()
+        self.drain()
+
+    def _go_from(self, x: int) -> None:
+        self.viewer.nudge(x, 0)
+        self.viewer._verified_at = self.viewer._aim.at
         self.viewer.go_position(1)
         self.drain()
+
+    def test_a_correction_seen_twice_is_kept_for_the_next_go(self) -> None:
+        self._misstored()
+        self._go_from(60)
+        # Once is not enough: a dropped step also needs one correction.
+        self.assertIn("matched to the stored view", self.viewer.status.get())
+        self.assertNotIn("kept", self.viewer.status.get())
+        self.assertEqual(self.viewer._spots[1], (160, 60))
+        self.viewer.find_corner()
+        self.drain()
+        self._go_from(40)
         status = self.viewer.status.get()
-        self.assertIn("matched to the stored view", status)
         self.assertIn("next Go lands there in one move", status)
         kept = self.viewer._spots[1]
         self.assertLessEqual(abs(kept[0] - 200), 5)
         saved = json.loads(self.file.read_text(encoding="utf-8"))["positions"]
         self.assertEqual(tuple(saved["1"]), kept)
+        self.assertNotEqual(kept, (160, 60))
         # The next Go is the one move, with nothing left to correct.
-        for _ in range(5):
-            self.viewer.nudge(-20, 0)
-        before = self.nudges()
-        self.viewer.go_position(1)
+        self.viewer.find_corner()
         self.drain()
-        self.assertEqual(self.nudges() - before, 1)
+        before = self.nudges()
+        self._go_from(20)
+        # The hand move, then only the counted way out: no correction.
+        self.assertEqual(sum(call[1] for call in self.camera.calls[before + 1:]), 180)
+        self.assertEqual(self.camera.at, (200, 60))
         self.assertEqual(self.viewer.status.get(), "At position 1")
+
+    def test_no_keep_from_an_unconfirmed_place_or_with_track_on(self) -> None:
+        self._misstored()
+        for unconfirmed in (True, False):
+            self.viewer.find_corner()
+            self.drain()
+            self.viewer.nudge(60, 0)
+            self.viewer._verified_at = None if unconfirmed else self.viewer._aim.at
+            self.viewer.motion_track.set(not unconfirmed)
+            self.viewer.go_position(1)
+            self.drain()
+            self.assertNotIn("kept", self.viewer.status.get())
+        self.assertEqual(self.viewer._spots[1], (160, 60))
+        self.assertEqual(self.viewer._pending_keep, {})
+
+    def test_a_keep_that_cannot_be_saved_keeps_the_old_position(self) -> None:
+        self._misstored()
+        self.viewer._pending_keep[1] = (40, 0)
+        with mock.patch("mipc_local.app.save_config", side_effect=OSError("disk full")):
+            self._go_from(60)
+        self.assertIn("Not kept", self.viewer.status.get())
+        self.assertEqual(self.viewer._spots[1], (160, 60))
+
+    def test_a_calibration_sweep_step_is_measured_not_capped(self) -> None:
+        from mipc_local.vision import measure_shift, thumb
+
+        # 255 world steps are 51 thumbnail pixels: the owner's 40-step
+        # sweep. The old search read that as its edge, 40 (#171).
+        self.camera.at = (100, 60)
+        before = thumb(*self.camera.frame())
+        self.camera.at = (355, 60)
+        after = thumb(*self.camera.frame())
+        dx, _dy, cost, still = measure_shift(before, after)
+        self.assertLessEqual(abs(abs(dx) - 51), 1)
+        self.assertLess(cost, 0.7 * still)
 
     def test_a_near_match_after_a_correction_is_a_match(self) -> None:
         from mipc_local.app import MATCH_NEAR_PX

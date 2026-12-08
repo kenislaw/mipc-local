@@ -619,6 +619,9 @@ FINE_STEP = (STEP_X // 2, STEP_Y // 2)
 # less is a match: near alignment the no-shift cost is low too, so the
 # trust ratio says nothing more (#171).
 MATCH_NEAR_PX = 3
+# Two corrections this close, in steps, are the same one: the stored
+# position is off, not the count.
+KEEP_AGREE = 6
 # Every move is written here, beside the settings, for tuning.
 MOVE_LOG = "moves.log"
 MOVE_LOG_BYTES = 512 * 1024
@@ -765,6 +768,12 @@ class Viewer:
         self._aim = Aim()
         self._aim.far = pan_range(stored)
         self._spots = stored_spots(stored)
+        # Where the camera pointed when the picture last confirmed it: a
+        # matched Go, or the stops of Find corner or Calibrate (#173).
+        self._verified_at: tuple[int, int] | None = None
+        # The correction each position needed on its last Go, kept once
+        # the next Go needs the same (#173 review).
+        self._pending_keep: dict[int, tuple[int, int]] = {}
         self.move_step = tk.StringVar(value=f"Step {move_step(stored)}")
         self._route: dict | None = None
         self._route_gen = 0
@@ -2652,6 +2661,10 @@ class Viewer:
         "fine": small moves until the view matches the stored one.
         """
         replaced = self._route["going"] if self._route is not None else None
+        # Read before a running route is cancelled, which loses the aim.
+        from_verified = (
+            self._verified_at is not None and self._verified_at == self._aim.at
+        )
         # A route already on its way ends first, so its range comes back;
         # then the plan is chosen from what is known after it.
         self._route_cancel()
@@ -2698,6 +2711,8 @@ class Viewer:
             "old_far": old_far,
             "snap": snap,
             "slot": slot,
+            "from_verified": from_verified,
+            "from_stops": any(item.startswith("seek") for item in plan),
             "pos": [None, None],
             "out_units": 0,
             "moved_out": 0,
@@ -2822,6 +2837,7 @@ class Viewer:
                         min(max(target[0], 0), far[0]),
                         min(max(target[1], 0), far[1]),
                     )
+                route["aimed"] = target
                 dx = target[0] - at[0]
                 dy = target[1] - at[1]
                 if far is not None and self._speed is not None:
@@ -2840,11 +2856,28 @@ class Viewer:
         The view says where the position is; the count said otherwise.
         Kept, the next Go there is one move with nothing to correct
         (#171). The stored view stays: it is what was matched.
+
+        A wrong count would be kept too, so only a Go that started where
+        the picture had confirmed the camera, with Track off, counts;
+        and only when the Go before it needed the same correction. A
+        dropped step happens once; a position stored off is off every
+        time (#173 review).
         """
         slot = route.get("slot")
         at = self._aim.at
-        if slot is None or at is None or self._spots.get(slot) == at:
+        aimed = route.get("aimed")
+        if slot is None or at is None or aimed is None:
             return ""
+        if not route.get("from_verified") or self.motion_track.get():
+            self._pending_keep.pop(slot, None)
+            return ""
+        fix = (at[0] - aimed[0], at[1] - aimed[1])
+        seen = self._pending_keep.get(slot)
+        self._pending_keep[slot] = fix
+        self._log_move(f"  position {slot} needed {fix}")
+        if seen is None or max(abs(seen[0] - fix[0]), abs(seen[1] - fix[1])) > KEEP_AGREE:
+            return ""
+        old = self._spots.get(slot)
         self._spots[slot] = at
         try:
             save_config(
@@ -2854,7 +2887,13 @@ class Viewer:
                 spots=self._spots,
             )
         except (OSError, ValueError) as exc:
+            # Not kept means not kept: the old position stays in use too.
+            if old is None:
+                self._spots.pop(slot, None)
+            else:
+                self._spots[slot] = old
             return f". Not kept: {_status_text(exc)}"
+        del self._pending_keep[slot]
         self._log_move(f"  kept position {slot} at {at}")
         return "; kept, so the next Go lands there in one move"
 
@@ -2870,7 +2909,6 @@ class Viewer:
         there = route["there"]
         if route.get("matched") and route.get("tries"):
             there += ", matched to the stored view"
-            there += self._keep_matched(route)
         elif route["snap"] is not None and not route.get("matched"):
             there += f", view not matched ({route.get('fine_why', 'no live picture')})"
         if route["out_units"] and not route.get("judged"):
@@ -2887,6 +2925,10 @@ class Viewer:
                 "The camera may still be busy; try again in a minute"
             )
             self._aim.lose()
+        if self._aim.at is not None and route.get("matched") and route.get("tries"):
+            there += self._keep_matched(route)
+        confirmed = route.get("matched") or route.get("from_stops")
+        self._verified_at = self._aim.at if confirmed else None
         self._log_move(f"done {there!r} aim={self._aim.at}")
         self.status.set(there + self._route_note)
         if route["done"] is not None:
