@@ -2005,20 +2005,28 @@ class WindowTests(unittest.TestCase):
                     shown,
                 )
                 joined = "\n".join(shown)
-                self.assertIn("Higher catches smaller motion.", joined)
-                self.assertIn("Track turns toward it.", joined)
-                self.assertIn("Face does not name a person.", joined)
-                self.assertIn("Alarm can sound.", joined)
-                self.assertIn(
-                    "No orange on a continuous record.", joined
-                )
-                self.assertIn(
-                    "No debounce, PIR, or alarm jack.", joined
-                )
-                self.assertIn(
-                    "Format erases the card and cannot be undone.",
-                    joined,
-                )
+                # The SD card and motion help is a hover tip now, not a
+                # line in the panel (#169).
+                self.assertNotIn("Higher catches smaller motion.", joined)
+                self.assertNotIn("No debounce, PIR, or alarm jack.", joined)
+                self.assertNotIn("Format erases the card", joined)
+                tips = {}
+                for tip in view._tips:
+                    try:
+                        tips[tip.widget.cget("text")] = tip.text
+                    except tk.TclError:
+                        pass  # a slider: its label carries the same tip
+                for name in ("Record", "Format", "Repair", "Mount", "Unmount",
+                             "Day sensitivity", "Night sensitivity",
+                             "Track", "Face", "Alarm", "Defaults"):
+                    self.assertTrue(tips.get(name), name)
+                self.assertIn("Higher catches smaller motion", tips["Day sensitivity"])
+                self.assertIn("turns to follow it", tips["Track"])
+                self.assertIn("does not name a person", tips["Face"])
+                self.assertIn("no PIR", tips["Alarm"])
+                self.assertIn("no orange motion", tips["Record"])
+                self.assertIn("cannot be undone", tips["Format"])
+                self.assertIn("day sensitivity 90", tips["Defaults"])
                 self.assertIn("The card stays continuous.", joined)
                 self.assertIn(
                     "50 Hz in Europe. 60 Hz in North America.", joined
