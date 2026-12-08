@@ -321,12 +321,6 @@ def patrol_set(
     }
 
 
-def _number(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return 0
-    return value
-
-
 def parse_points(data: object) -> dict[int, tuple[int, int]]:
     """The stored point numbers, each with the x and y the camera keeps."""
     info = data.get("curise_info") if isinstance(data, dict) else None
@@ -334,7 +328,10 @@ def parse_points(data: object) -> dict[int, tuple[int, int]]:
     if not isinstance(points, list):
         return {}
     return {
-        point["index"]: (_number(point.get("x")), _number(point.get("y")))
+        point["index"]: (
+            _number(point.get("x")) or 0,
+            _number(point.get("y")) or 0,
+        )
         for point in points
         if isinstance(point, dict)
         and isinstance(point.get("index"), int)

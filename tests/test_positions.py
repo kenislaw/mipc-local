@@ -107,9 +107,13 @@ class PositionProtocolTests(unittest.TestCase):
             parse_points({"curise_info": {"points": [
                 {"enable": 1, "index": 2, "x": 35, "y": -7},
                 {"enable": 1, "index": 3, "x": "35", "y": None},
+                {"enable": 1, "index": 4, "x": True, "y": "far"},
             ]}}),
-            {2: (35, -7), 3: (0, 0)},
+            {2: (35, -7), 3: (35, 0), 4: (0, 0)},
         )
+        # One number reader for the module: levels still read text (#129).
+        from mipc_local.hardware import level
+        self.assertEqual(level("80"), 80)
         self.assertEqual(parse_points({}), {})
         self.assertEqual(parse_points({"curise_info": {"enable": 1}}), {})
 
