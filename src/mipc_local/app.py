@@ -1492,6 +1492,7 @@ class Viewer:
         if not sent:
             self._calibrating = None
             return
+        self._switch_quiet(time.monotonic())
         self._log_move("dark level: measuring in colour")
         state = {"samples": [], "seen": time.monotonic(), "misses": 0}
         wait_ms = int((PROBE_LOOK_S + 1) * 1000)
@@ -1553,6 +1554,7 @@ class Viewer:
             self.status.set(text)
             return
         if self._apply_image(text):
+            self._switch_quiet(time.monotonic())
             return
         failure = self.status.get()
         self.status.set(f"{text} Night vision mode not sent: {failure}")
@@ -1579,7 +1581,9 @@ class Viewer:
                 self.status.set("Night vision decided by this PC after Connect")
                 return
             # Start in colour: the first decision is a measurement.
-            self._night_sent = self._night_keeper.start(time.monotonic())
+            self._night_sent = self._night_keeper.start(
+                time.monotonic(), self._frame_brightness()
+            )
             self._night_session = self.session
             self._night_send("Night vision decided by this PC: checking the light")
             return
@@ -1596,7 +1600,14 @@ class Viewer:
         """Motion is not judged until the picture took the switch and
         settled, NIGHT_QUIET_S at most (#195)."""
         self._night_quiet_until = now + NIGHT_QUIET_S
-        self._switch_settle = SwitchSettle(now)
+        self._switch_settle = SwitchSettle(now, self._frame_brightness())
+
+    def _frame_brightness(self) -> float | None:
+        """The live picture's brightness now, or None without one."""
+        frame = self._last_frame
+        if frame is None or time.monotonic() - self._frame_at > FRAME_FRESH_S:
+            return None
+        return picture_brightness(*frame)
 
     def _switch_tick(self, data: bytes, width: int, height: int, now: float) -> None:
         settle = self._switch_settle
@@ -1611,6 +1622,9 @@ class Viewer:
         if brightness is not None and settle.feed(now, brightness):
             self._night_quiet_until = now
             self._switch_settle = None
+            # The meter still holds the switch's own change for a second:
+            # start it afresh, or that change raises the alert (#196 review).
+            self._motion.reset()
 
     def _save_night_choice(self, by_pc: bool) -> None:
         try:
@@ -1643,7 +1657,9 @@ class Viewer:
             self._night_session = self.session
             self._night_keeper.lost()
         if self._night_keeper.mode is None:
-            self._night_sent = self._night_keeper.start(now)
+            self._night_sent = self._night_keeper.start(
+                now, picture_brightness(data, width, height)
+            )
             self._log_move("night PC: checking the light")
             self._night_later("Night vision decided by this PC: checking the light")
             return

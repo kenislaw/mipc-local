@@ -29,12 +29,19 @@ STEADY_S = 1.0
 STEADY_SPREAD = 2.0
 # A room this much darker than the on level (a light turned off) turns
 # night vision on after DARK_FAST_S, not DARK_S: half a minute of an
-# almost black picture is half a minute nobody can see (#195).
-DARK_FAST_S = 4.0
-# After a switch the motion alert waits until the picture has changed
-# and settled again, at least SWITCH_MIN_S; at most the caller's limit.
+# almost black picture is half a minute nobody can see (#195). Long
+# enough that a hand or a person close to the lens does not do it.
+DARK_FAST_S = 8.0
+# Readings further apart than this (checks skipped during a move) start
+# the dark timers again: the room was not watched meanwhile.
+GAP_S = 5.0
+# After a switch the picture must change by SWITCH_CHANGE levels, then
+# settle, at least SWITCH_MIN_S after the send. A switch that shows no
+# change by SWITCH_NONE_S is taken as done: the picture lags the camera
+# by a second or more, but not by that much.
 SWITCH_MIN_S = 1.0
 SWITCH_CHANGE = 5.0
+SWITCH_NONE_S = 4.0
 
 
 # Set dark level: night vision goes on at the measured room's brightness
@@ -66,9 +73,11 @@ class SwitchSettle:
     having switched yet, so it does not count.
     """
 
-    def __init__(self, sent: float) -> None:
+    def __init__(self, sent: float, before: float | None = None) -> None:
+        # ``before``: the picture's brightness before the switch, when
+        # known; otherwise the first reading after the send stands in.
         self.sent = sent
-        self.first: float | None = None
+        self.first = before
         self.changed = False
         self.samples: list[tuple[float, float]] = []
 
@@ -80,11 +89,9 @@ class SwitchSettle:
         self.samples.append((now, brightness))
         while len(self.samples) > 2 and self.samples[1][0] <= now - STEADY_S:
             self.samples.pop(0)
-        return (
-            self.changed
-            and now - self.sent >= SWITCH_MIN_S
-            and steady(self.samples, now)
-        )
+        if not self.changed:
+            return now - self.sent >= SWITCH_NONE_S
+        return now - self.sent >= SWITCH_MIN_S and steady(self.samples, now)
 
 
 class NightKeeper:
@@ -99,52 +106,63 @@ class NightKeeper:
         self.dark_since: float | None = None
         self.night_since = 0.0
         self.look_since: float | None = None
-        self.samples: list[tuple[float, float]] = []
+        self.look: SwitchSettle | None = None
         self.very_dark_since: float | None = None
+        self.seen_at: float | None = None
+        self.last: float | None = None
         self.reason = ""
 
-    def start(self, now: float) -> str:
-        """Begin in colour, so the first decision is a measurement."""
+    def start(self, now: float, brightness: float | None = None) -> str:
+        """Begin in colour, so the first decision is a measurement.
+        ``brightness``: the picture now, before the switch, if known."""
         self.mode = "day"
         self.dark_since = None
         self.very_dark_since = None
-        self.look_since = now
-        self.samples = []
-        self.reason = "checking the light"
+        self._look(now, brightness)
         return "day"
+
+    def _look(self, now: float, before: float | None) -> None:
+        self.look_since = now
+        # The look waits for the colour picture itself: until it shows,
+        # the picture is the old one, lagging the camera (#196 review).
+        self.look = SwitchSettle(now, before)
+        self.reason = "checking the light"
 
     def sent(self, now: float) -> None:
         """The camera took the mode: time the look or the night from now."""
         if self.mode == "night":
             self.night_since = now
-        elif self.look_since is not None:
+        elif self.look_since is not None and self.look is not None:
             self.look_since = now
-            self.samples = []
+            self.look = SwitchSettle(now, self.look.first)
 
     def lost(self) -> None:
         """The mode was not sent: the next frame starts over."""
         self.mode = None
+        self.look_since = None
 
     def update(self, now: float, brightness: float) -> str | None:
         """The mode to send now, or None to keep the current one."""
+        if self.seen_at is not None and now - self.seen_at > GAP_S:
+            self.dark_since = None
+            self.very_dark_since = None
+        self.seen_at = now
+        before, self.last = self.last, brightness
         if self.mode == "night":
             if now - self.night_since >= PROBE_S:
                 self.mode = "day"
-                self.look_since = now
-                self.samples = []
-                self.reason = "checking the light"
+                self._look(now, before)
                 return "day"
             return None
         if self.mode != "day":
             return None
-        if self.look_since is not None:
+        if self.look_since is not None and self.look is not None:
             looked = now - self.look_since
-            self.samples.append((now, brightness))
-            settled = looked >= LOOK_MIN_S and steady(self.samples, now)
-            if looked < PROBE_LOOK_S and not settled:
+            took = self.look.feed(now, brightness)
+            if looked < PROBE_LOOK_S and not (looked >= LOOK_MIN_S and took):
                 return None
             self.look_since = None
-            self.samples = []
+            self.look = None
             if brightness >= self.off:
                 self.reason = "the room is light"
                 return None
