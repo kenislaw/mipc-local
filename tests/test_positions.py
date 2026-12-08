@@ -19,7 +19,11 @@ class Camera:
     ends. The picture moves for a second after a step that turned it.
     """
 
-    def __init__(self, at=(420, 100), far=(700, 200), lag=0.0) -> None:
+    def __init__(self, at=(420, 100), far=(700, 200), lag=0.0, nadir=0) -> None:
+        # Below this tilt the camera looks down at a desk: a pan there
+        # barely changes the picture, as on the owner's camera (#135).
+        self.nadir = nadir
+        self.panned_low = False
         # The picture shows a move this many seconds late.
         self.lag = lag
         self.at = at
@@ -39,10 +43,13 @@ class Camera:
         )
         if new != self.at:
             self.moved_at = self.clock
+            self.panned_low = new[1] == self.at[1] and new[1] < self.nadir
         self.at = new
 
     def motion(self) -> int:
         since = self.clock - self.moved_at
+        if self.panned_low:
+            return 3
         return 60 if self.lag <= since < self.lag + 1.0 else 0
 
 
@@ -97,6 +104,53 @@ class AimTests(unittest.TestCase):
         self.assertEqual(pan_range({"pan_range": [700, 200]}), (700, 200))
         for bad_range in ([0, 5], [1], [True, 3], "x"):
             self.assertIsNone(pan_range({"pan_range": bad_range}))
+
+
+class ShareTests(unittest.TestCase):
+    def frames(self):
+        import random
+
+        rng = random.Random(5)
+        width, height = 320, 192
+        base = bytes(rng.randrange(256) for _ in range(width * height * 3))
+        return width, height, base
+
+    def test_a_pan_changes_most_of_the_picture(self) -> None:
+        from mipc_local.app import PAN_SHARE
+        from mipc_local.play import changed_share
+
+        width, height, base = self.frames()
+        row = width * 3
+        # The picture shifted 40 px left, as a pan would move it.
+        panned = b"".join(
+            base[y * row + 120 : (y + 1) * row] + base[y * row : y * row + 120]
+            for y in range(height)
+        )
+        self.assertGreaterEqual(changed_share(base, panned, width, height), PAN_SHARE)
+
+    def test_the_clock_or_a_person_is_not_a_pan(self) -> None:
+        from mipc_local.app import PAN_SHARE
+        from mipc_local.play import ShareMeter, changed_share
+
+        width, height, base = self.frames()
+        clock = bytearray(base)
+        # New digits in the corner and a person-sized block: every pixel
+        # in them changes, but they are a small part of the picture.
+        for y in range(0, 24):
+            for x in range(0, 120):
+                i = (y * width + x) * 3
+                clock[i : i + 3] = bytes(255 - v for v in clock[i : i + 3])
+        for y in range(60, 140):
+            for x in range(200, 240):
+                i = (y * width + x) * 3
+                clock[i : i + 3] = bytes(3)
+        share = changed_share(base, bytes(clock), width, height)
+        self.assertGreater(share, 0)
+        self.assertLess(share, PAN_SHARE)
+        meter = ShareMeter()
+        meter.read(base, 0.0, width, height)
+        self.assertEqual(meter.read(bytes(clock), 0.6, width, height), share)
+        self.assertEqual(changed_share(None, base, width, height), 0)
 
 
 class ViewerPositionTests(unittest.TestCase):
@@ -164,8 +218,10 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.camera.at, (0, 0))
         self.assertEqual(self.viewer._aim.at, (0, 0))
         self.assertIn("At the corner", self.viewer.status.get())
-        # Two corner steps moved, the third did not: it stopped there.
-        self.assertEqual(self.nudges(), 3)
+        # The corner is found by count, not by the picture (#135).
+        from mipc_local.aim import BLIND_HOME_STEPS
+
+        self.assertEqual(self.nudges(), BLIND_HOME_STEPS)
         for _ in range(5):
             self.viewer.nudge(20, 0)
         self.viewer.store_position(1)
@@ -423,6 +479,37 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.add(500, 500)
         self.assertEqual(self.viewer._aim.at, far)
 
+    def test_calibrate_pans_where_a_pan_shows(self) -> None:
+        # The owner's run: at the corner the camera looks down at the
+        # desk, and a pan there does not show in the picture.
+        self.camera = Camera(nadir=60)
+        self.viewer.session = self.camera
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain()
+        far = self.viewer._aim.far
+        self.assertIsNotNone(far, self.viewer.status.get())
+        self.assertLessEqual(abs(far[0] - 700), 20)
+        self.assertLessEqual(abs(far[1] - 200), 8)
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"))
+        self.assertLessEqual(abs(self.camera.at[0] - 350), 40)
+        self.assertLessEqual(abs(self.camera.at[1] - 100), 15)
+
+    def test_a_calibrated_range_shortens_the_corner(self) -> None:
+        from mipc_local.aim import home_steps
+
+        self.assertEqual(home_steps(None), 8)
+        self.assertEqual(home_steps((700, 200)), 4)
+        self.assertEqual(home_steps((100_000, 10)), 8)
+        self.viewer._aim.far = (700, 200)
+        self.viewer._spots = {1: (100, 20)}
+        self.camera.at = (700, 200)
+        self.viewer.go_position(1)
+        self.drain()
+        homing = [c for c in self.camera.calls if c[1:] == HOME_STEP]
+        self.assertEqual(len(homing), 4)
+        self.assertEqual(self.camera.at, (100, 20))
+
     def test_a_lagging_picture_does_not_fake_the_corner(self) -> None:
         self.camera.lag = 2.0
         self.viewer.find_corner()
@@ -469,6 +556,24 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.store_position(1)
         self.assertEqual(self.viewer._spots, {})
         self.viewer._nudging = False
+
+    def test_every_move_is_logged(self) -> None:
+        self.viewer.find_corner()
+        self.drain()
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("start 'Finding the corner'", log)
+        self.assertIn("home step=(-300, -90)", log)
+        self.assertIn("settled moved=False peak_share=0%", log)
+        self.assertIn("done", log)
+
+    def test_a_new_move_during_calibrate_keeps_the_old_range(self) -> None:
+        self.viewer._frame_at = self.clock
+        self.viewer._aim.far = (500, 150)
+        self.viewer.calibrate()
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "x")
+        self.viewer._spots = {1: (40, 0)}
+        self.viewer.go_position(1)
+        self.assertEqual(self.viewer._aim.far, (500, 150))
 
     def test_calibrate_needs_the_picture(self) -> None:
         self.viewer._frame_at = -100.0

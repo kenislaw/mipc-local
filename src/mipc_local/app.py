@@ -44,17 +44,16 @@ from mipc_local.hardware import (
     night_mode,
 )
 from mipc_local.aim import (
-    BLIND_HOME_STEPS,
     CAL_MAX_STEPS,
     CAL_STEP,
     HOME_STEP,
-    HOME_TRIES,
     MOVE_STEPS,
     Aim,
+    home_steps,
     steps_to,
 )
 from mipc_local.play import (
-    MOTION_MARK,
+    ShareMeter,
     ZONE_COLUMNS,
     ZONE_ROWS,
     MotionAlert,
@@ -412,8 +411,17 @@ SETTLE_MIN_S = 3.0
 SETTLE_STILL_S = 0.8
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
+# Corner steps run into a hard stop, so they wait only this long; the
+# last one waits until the camera has stopped.
+HOME_WAIT_S = 2.0
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
+# A step moved the camera when this percent of the picture changed. The
+# clock in the picture, or a person, changes far less of it (#135).
+PAN_SHARE = 30
+# Every move is written here, beside the settings, for tuning.
+MOVE_LOG = "moves.log"
+MOVE_LOG_BYTES = 512 * 1024
 
 
 ZONE_HINT = (
@@ -545,7 +553,7 @@ class Viewer:
         self._frame_at = 0.0
         # Moves are judged on the whole picture: motion zones would hide
         # a pan, so they have their own meter without zones.
-        self._route_meter = MotionMeter()
+        self._route_meter = ShareMeter()
         self._route_pct = 0
         self._patrol_job: str | None = None
         self._patrol_session = None
@@ -1923,19 +1931,39 @@ class Viewer:
         done: Callable[[], None] | None = None,
         calibrate: bool = False,
     ) -> None:
-        """Start a move: the corner first, then sweeps or steps out.
+        """Start a move: a plan of phases run one after another.
 
-        Phases: "home" sends corner steps until one moves nothing;
-        "x" and "y" (calibration only) sweep to each far stop the same
-        way; "out" sends the planned steps.
+        A Go: "home" (the corner, by count) then "target" (steps out).
+        Calibrate: "home", "y" (up to the top stop), "tilt_middle", "x"
+        (right to the far stop, at mid tilt where a pan shows), then
+        "middle". A sweep step that moves nothing in the picture is at
+        its stop (#135).
         """
+        # A route already on its way ends first, so its range comes back.
+        self._route_cancel()
         self._route_gen += 1
+        old_far = self._aim.far
         self._aim.lose()
+        if calibrate:
+            # The old range would clamp the count; it is being relearned.
+            self._aim.far = None
         self._route_meter.reset()
         self._route_pct = 0
+        self._log_move(
+            f"start {going!r} target={target} calibrate={calibrate} "
+            f"far={old_far} live={self._live()}",
+            fresh=True,
+        )
+        plan = (
+            ["home", "y", "tilt_middle", "x", "middle"]
+            if calibrate
+            else ["home", "target"]
+        )
         self._route = {
-            "phase": "home",
+            "plan": plan,
+            "phase": None,
             "tries": 0,
+            "limit": 0,
             "count": 0,
             "target": target,
             "steps": [],
@@ -1943,11 +1971,10 @@ class Viewer:
             "there": there,
             "done": done,
             "calibrate": calibrate,
-            "old_far": self._aim.far,
+            "old_far": old_far,
             "session": self.session,
         }
-        self.status.set(f"{going}: finding the corner")
-        self._route_next(self._route_gen)
+        self._route_advance(self._route_gen)
 
     def _route_cancel(self) -> None:
         self._route_gen += 1
@@ -1955,11 +1982,13 @@ class Viewer:
         if route is not None:
             # Stopped half way: where the camera points is not known.
             self._aim.lose()
-            self._aim.far = route["old_far"] if self._aim.far is None else self._aim.far
+            if self._aim.far is None:
+                self._aim.far = route["old_far"]
         self._route = None
 
     def _route_end(self, route: dict, exc: Exception | None = None) -> None:
         self._route = None
+        self._log_move(f"end {exc or 'stopped'}")
         if self._aim.far is None:
             # A calibration that did not finish keeps the range it had.
             self._aim.far = route["old_far"]
@@ -1971,6 +2000,51 @@ class Viewer:
             self.patrol.set(False)
             self._stop_patrol()
 
+    def _route_advance(self, gen: int) -> None:
+        """Start the next phase of the plan, or finish."""
+        route = self._route
+        if gen != self._route_gen or route is None:
+            return
+        if not route["plan"]:
+            self._route = None
+            self._log_move(f"done {route['there']!r} aim={self._aim.at}")
+            self.status.set(route["there"])
+            if route["done"] is not None:
+                route["done"]()
+            return
+        item = route["plan"].pop(0)
+        going = route["going"]
+        route["count"] = 0
+        if item == "home":
+            route["phase"] = "home"
+            route["tries"] = 0
+            far = None if route["calibrate"] else self._aim.far
+            route["limit"] = home_steps(far)
+            self.status.set(f"{going}: finding the corner")
+        elif item in ("x", "y"):
+            route["phase"] = item
+            way = "right" if item == "x" else "up"
+            self.status.set(f"{going}: turning {way} to the stop")
+        else:
+            route["phase"] = "out"
+            at = self._aim.at or (0, 0)
+            if item == "tilt_middle":
+                route["steps"] = steps_to(0, route["far_y"] // 2 - at[1])
+                self.status.set(f"{going}: turning down to mid tilt")
+            elif item == "middle":
+                far = self._aim.far or (0, 0)
+                route["steps"] = steps_to(far[0] // 2 - at[0], far[1] // 2 - at[1])
+                route["there"] = (
+                    f"Calibrated: pan 0 to {far[0]}, tilt 0 to {far[1]} "
+                    "steps. At the middle"
+                )
+                self.status.set(f"{going}: going to the middle")
+            else:
+                route["steps"] = steps_to(*route["target"])
+                self.status.set(going)
+        self._log_move(f"phase {item}")
+        self._route_next(gen)
+
     def _route_next(self, gen: int) -> None:
         route = self._route
         if gen != self._route_gen or route is None:
@@ -1981,9 +2055,9 @@ class Viewer:
             return
         phase = route["phase"]
         if phase == "home":
-            limit = HOME_TRIES if self._live() else BLIND_HOME_STEPS
-            if route["tries"] >= limit:
-                self._route_homed(gen)
+            if route["tries"] >= route["limit"]:
+                self._aim.home()
+                self._route_advance(gen)
                 return
             route["tries"] += 1
             step = HOME_STEP
@@ -1994,10 +2068,7 @@ class Viewer:
         elif route["steps"]:
             step = route["steps"].pop(0)
         else:
-            self._route = None
-            self.status.set(route["there"])
-            if route["done"] is not None:
-                route["done"]()
+            self._route_advance(gen)
             return
         session = route["session"]
         try:
@@ -2008,52 +2079,39 @@ class Viewer:
             return
         if gen != self._route_gen:
             return
-        if phase == "out":
+        if phase != "home":
             self._aim.add(*step)
+        route["seen"] = 0
+        self._log_move(f"{phase} step={step} aim={self._aim.at}")
         self._settle(gen, self._now(), False, None)
-
-    def _route_homed(self, gen: int) -> None:
-        route = self._route
-        if gen != self._route_gen or route is None:
-            return
-        self._aim.home()
-        if route["calibrate"]:
-            # The old range would clamp the count; it is being relearned.
-            self._aim.far = None
-            route["phase"] = "x"
-            route["count"] = 0
-            self.status.set(f"{route['going']}: turning right to the stop")
-        else:
-            route["phase"] = "out"
-            route["steps"] = steps_to(*route["target"])
-            self.status.set(route["going"])
-        self._route_next(gen)
 
     def _route_swept(self, gen: int) -> None:
         """A sweep step moved nothing: that axis is at its far stop."""
         route = self._route
-        size = CAL_STEP[0 if route["phase"] == "x" else 1]
+        phase = route["phase"]
+        size = CAL_STEP[0 if phase == "x" else 1]
         # The last step that moved ran into the stop part way: count it
         # as half a step.
         reach = max(0, route["count"] * size - size // 2)
-        if route["phase"] == "x":
-            route["far_x"] = reach
-            route["phase"] = "y"
-            route["count"] = 0
-            self.status.set(f"{route['going']}: turning up to the stop")
-            self._route_next(gen)
-            return
-        far = (route["far_x"], reach)
-        if min(far) <= 0:
+        if reach <= 0:
+            way = "right" if phase == "x" else "up"
             self._route_end(
                 route,
                 RuntimeError(
-                    "Calibrate saw no movement. Check that Watch shows the "
-                    "camera, then try again"
+                    f"Calibrate saw no movement turning {way}. Check that "
+                    "Watch shows the room, then try again"
                 ),
             )
             return
-        self._aim.at = far
+        at = self._aim.at or (0, 0)
+        self._log_move(f"  stop {phase} after {route['count']} steps: {reach}")
+        if phase == "y":
+            route["far_y"] = reach
+            self._aim.at = (at[0], reach)
+            self._route_advance(gen)
+            return
+        far = (reach, route["far_y"])
+        self._aim.at = (reach, at[1])
         self._aim.far = far
         try:
             save_config(
@@ -2065,18 +2123,22 @@ class Viewer:
         except (OSError, ValueError) as exc:
             self._route_end(route, exc)
             return
-        middle = (far[0] // 2, far[1] // 2)
-        route["phase"] = "out"
-        route["steps"] = steps_to(middle[0] - far[0], middle[1] - far[1])
-        route["there"] = (
-            f"Calibrated: pan 0 to {far[0]}, tilt 0 to {far[1]} steps. "
-            "At the middle"
-        )
-        self.status.set(f"{route['going']}: going to the middle")
-        self._route_next(gen)
+        self._route_advance(gen)
 
     def _now(self) -> float:
         return time.monotonic()
+
+    def _log_move(self, text: str, fresh: bool = False) -> None:
+        """One line per move event, so a real run can be read back."""
+        path = Path(self.config_file).parent / MOVE_LOG
+        try:
+            if fresh and path.is_file() and path.stat().st_size > MOVE_LOG_BYTES:
+                path.unlink()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+        except OSError:
+            return
 
     def _live(self) -> bool:
         return self._now() - self._frame_at < FRAME_FRESH_S
@@ -2101,12 +2163,18 @@ class Viewer:
                 ),
             )
             return
-        if not self._live():
+        if route["phase"] == "home" and route["tries"] < route["limit"]:
+            # Not the last corner step: the stop ends it, no need to see.
+            if waited >= HOME_WAIT_S:
+                self._settled(gen, True)
+                return
+        elif not self._live():
             if waited >= BLIND_WAIT_S:
                 self._settled(gen, True)
                 return
         else:
-            if self._route_pct >= MOTION_MARK:
+            route["seen"] = max(route.get("seen", 0), self._route_pct)
+            if self._route_pct >= PAN_SHARE:
                 moved = True
                 still_since = None
             elif still_since is None:
@@ -2125,10 +2193,10 @@ class Viewer:
         if gen != self._route_gen or route is None:
             return
         phase = route["phase"]
-        if phase == "home" and not moved:
-            # A corner step that moved nothing: the motors are at the stop.
-            self._route_homed(gen)
-            return
+        self._log_move(
+            f"  settled moved={moved} peak_share={route.get('seen', 0)}% "
+            f"live={self._live()}"
+        )
         if phase in ("x", "y"):
             if not moved:
                 self._route_swept(gen)
