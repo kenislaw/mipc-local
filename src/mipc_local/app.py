@@ -2730,9 +2730,14 @@ class Viewer:
                 self._route_say(f"{going}: going to the middle")
             else:
                 at = self._aim.at or (0, 0)
-                route["steps"] = steps_to(
-                    route["target"][0] - at[0], route["target"][1] - at[1]
-                )
+                dx = route["target"][0] - at[0]
+                dy = route["target"][1] - at[1]
+                if self._aim.far is not None and self._speed is not None:
+                    # One smooth move (#167): the calibrated range bounds
+                    # it, and the wait grows with it at the measured speed.
+                    route["steps"] = [(dx, dy)] if (dx, dy) != (0, 0) else []
+                else:
+                    route["steps"] = steps_to(dx, dy)
                 self._route_say(going)
         self._log_move(f"phase {item}")
         self._route_next(gen)

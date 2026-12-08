@@ -276,6 +276,19 @@ class ViewerPositionTests(unittest.TestCase):
         outward = [c for c in self.camera.calls if c[1] >= 0 and c[2] >= 0]
         self.assertTrue(all(c[1] <= STEP_X and c[2] <= STEP_Y for c in outward))
 
+    def test_go_after_calibrate_is_one_move(self) -> None:
+        self.viewer._aim.far = (440, 44)
+        self.viewer._aim.at = (350, 27)
+        self.camera.at = (350, 27)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._spots = {1: (100, 27)}
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(self.camera.at, (100, 27))
+        self.assertEqual(self.camera.calls[0][1:3], (-250, 0))
+        # The wait covers the whole move at the measured speed.
+        self.assertGreaterEqual(self.viewer._step_wait((-250, 0)), 250 / 54.0)
+
     def test_empty_slot_and_no_connection(self) -> None:
         self.viewer.go_position(2)
         self.assertEqual(
