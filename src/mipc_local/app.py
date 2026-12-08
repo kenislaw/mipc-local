@@ -71,7 +71,7 @@ from mipc_local.motionlog import MotionLog
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, levels_from_dark
 from mipc_local.session import Session
 from mipc_local.tips import HoverTip
-from mipc_local.vision import measure_shift, thumb
+from mipc_local.vision import MAX_DX, MAX_DY, measure_shift, thumb
 
 _T = TypeVar("_T")
 
@@ -617,6 +617,13 @@ MIN_SHIFT_PX = 2
 # most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
 FINE_STEP = (STEP_X // 2, STEP_Y // 2)
+# Once a trusted correction has led here, this many thumbnail pixels or
+# less is a match: near alignment the no-shift cost is low too, so the
+# trust ratio says nothing more (#171).
+MATCH_NEAR_PX = 3
+# Two corrections this close, in steps, are the same one: the stored
+# position is off, not the count.
+KEEP_AGREE = 6
 # Picture changes the camera makes itself are not motion in the room
 # (#172): after a restart it turns through its range, and a new image
 # setting changes the whole picture.
@@ -768,6 +775,12 @@ class Viewer:
         self._aim = Aim()
         self._aim.far = pan_range(stored)
         self._spots = stored_spots(stored)
+        # Where the camera pointed when the picture last confirmed it: a
+        # matched Go, or the stops of Find corner or Calibrate (#173).
+        self._verified_at: tuple[int, int] | None = None
+        # The correction each position needed on its last Go, kept once
+        # the next Go needs the same (#173 review).
+        self._pending_keep: dict[int, tuple[int, int]] = {}
         self.move_step = tk.StringVar(value=f"Step {move_step(stored)}")
         self._route: dict | None = None
         self._route_gen = 0
@@ -2460,6 +2473,7 @@ class Viewer:
             f"{prefix}At position {slot}",
             done,
             snap=self._stored_view(slot),
+            slot=slot,
         )
 
     def go_home(self) -> None:
@@ -2653,6 +2667,7 @@ class Viewer:
         done: Callable[[], None] | None = None,
         plan: list[str] | None = None,
         snap: "Image.Image | None" = None,
+        slot: int | None = None,
     ) -> None:
         """Start a move: a plan of phases run one after another (#142).
 
@@ -2667,6 +2682,10 @@ class Viewer:
         "fine": small moves until the view matches the stored one.
         """
         replaced = self._route["going"] if self._route is not None else None
+        # Read before a running route is cancelled, which loses the aim.
+        from_verified = (
+            self._verified_at is not None and self._verified_at == self._aim.at
+        )
         # A route already on its way ends first, so its range comes back;
         # then the plan is chosen from what is known after it.
         self._route_cancel()
@@ -2712,6 +2731,9 @@ class Viewer:
             "done": done,
             "old_far": old_far,
             "snap": snap,
+            "slot": slot,
+            "from_verified": from_verified,
+            "from_stops": any(item.startswith("seek") for item in plan),
             "pos": [None, None],
             "out_units": 0,
             "moved_out": 0,
@@ -2844,6 +2866,7 @@ class Viewer:
                         min(max(target[0], 0), far[0]),
                         min(max(target[1], 0), far[1]),
                     )
+                route["aimed"] = target
                 dx = target[0] - at[0]
                 dy = target[1] - at[1]
                 if far is not None and self._speed is not None:
@@ -2855,6 +2878,53 @@ class Viewer:
                 self._route_say(going)
         self._log_move(f"phase {item}")
         self._route_next(gen)
+
+    def _keep_matched(self, route: dict) -> str:
+        """Keep where the corrections matched as the stored position.
+
+        The view says where the position is; the count said otherwise.
+        Kept, the next Go there is one move with nothing to correct
+        (#171). The stored view stays: it is what was matched.
+
+        A wrong count would be kept too, so only a Go that started where
+        the picture had confirmed the camera, with Track off, counts;
+        and only when the Go before it needed the same correction. A
+        dropped step happens once; a position stored off is off every
+        time (#173 review).
+        """
+        slot = route.get("slot")
+        at = self._aim.at
+        aimed = route.get("aimed")
+        if slot is None or at is None or aimed is None:
+            return ""
+        if not route.get("from_verified") or self.motion_track.get():
+            self._pending_keep.pop(slot, None)
+            return ""
+        fix = (at[0] - aimed[0], at[1] - aimed[1])
+        seen = self._pending_keep.get(slot)
+        self._pending_keep[slot] = fix
+        self._log_move(f"  position {slot} needed {fix}")
+        if seen is None or max(abs(seen[0] - fix[0]), abs(seen[1] - fix[1])) > KEEP_AGREE:
+            return ""
+        old = self._spots.get(slot)
+        self._spots[slot] = at
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                spots=self._spots,
+            )
+        except (OSError, ValueError) as exc:
+            # Not kept means not kept: the old position stays in use too.
+            if old is None:
+                self._spots.pop(slot, None)
+            else:
+                self._spots[slot] = old
+            return f". Not kept: {_status_text(exc)}"
+        del self._pending_keep[slot]
+        self._log_move(f"  kept position {slot} at {at}")
+        return "; kept, so the next Go lands there in one move"
 
     def _route_pos(self, route: dict) -> list[int]:
         """Where the camera points in this route, 0 where not yet known."""
@@ -2884,6 +2954,16 @@ class Viewer:
                 "The camera may still be busy; try again in a minute"
             )
             self._aim.lose()
+        if self._aim.at is not None and route.get("matched") and route.get("tries"):
+            there += self._keep_matched(route)
+        # A match that needed no correction confirms the count; one that
+        # did may mean the count is off, so it confirms nothing (#173
+        # review): only a stored position off by the same amount from
+        # confirmed places, twice, is kept.
+        confirmed = (
+            route.get("matched") and not route.get("tries")
+        ) or route.get("from_stops")
+        self._verified_at = self._aim.at if confirmed else None
         self._log_move(f"done {there!r} aim={self._aim.at}")
         self.status.set(there + self._route_note)
         if route["done"] is not None:
@@ -3055,7 +3135,9 @@ class Viewer:
         # Up or right: the count is the range; the picture sizes only the
         # last step, which ran into the stop part way (#140).
         reach = max(0, route["count"] * size - size // 2)
-        k = self._sweep_scale(route["shifts"], size)
+        k = self._sweep_scale(
+            route["shifts"], size, MAX_DX if axis == "x" else MAX_DY
+        )
         if k is not None:
             route["k_" + axis] = k
             if route["count"] and route["shifts"]:
@@ -3143,7 +3225,7 @@ class Viewer:
         dx, dy, cost, still = shift
         error = max(abs(dx), abs(dy))
         self._log_move(f"  fine dx={dx} dy={dy} cost={cost:.1f} still={still:.1f}")
-        if error <= 1:
+        if error <= 1 or (error <= MATCH_NEAR_PX and route["tries"]):
             route["matched"] = True
             return None
         if cost >= MATCH_TRUST * still:
@@ -3169,11 +3251,17 @@ class Viewer:
         return step
 
     @staticmethod
-    def _sweep_scale(shifts: list[int], size: int) -> float | None:
+    def _sweep_scale(
+        shifts: list[int], size: int, edge: int | None = None
+    ) -> float | None:
         """Picture shift per step, from the full steps of a sweep."""
         # The last two can be the part-step and the stop: leave them out
         # when there are enough others.
         full = shifts[:-1] if len(shifts) >= 3 else shifts[:1]
+        if edge is not None:
+            # A shift at the search's edge says "this far or more", not
+            # how far: a scale from it comes out too small (#171).
+            full = [n for n in full if abs(n) < edge]
         if len(full) < 1:
             return None
         ordered = sorted(full)

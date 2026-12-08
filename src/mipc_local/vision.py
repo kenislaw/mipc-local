@@ -9,8 +9,10 @@ is coarse, then fine.
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
 THUMB = (96, 54)
-# Shifts searched, in thumbnail pixels: up to 40 % of the view.
-MAX_DX = 38
+# Shifts searched, in thumbnail pixels: up to 58 % of the width, so a
+# 40-step calibration sweep (about 51 px on the owner's camera) fits
+# inside the search instead of reading as its edge (#171).
+MAX_DX = 56
 MAX_DY = 21
 # At least this share of the picture must overlap to compare.
 MIN_OVERLAP = 0.4
