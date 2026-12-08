@@ -70,6 +70,46 @@ class FeedbackTests(unittest.TestCase):
             self.viewer._apply_defaults()
         self.assertEqual(self.viewer.status.get(), "Settings file not saved: locked")
 
+    def test_a_failed_save_while_connected_still_says_so(self) -> None:
+        sent: list[int] = []
+
+        class Session:
+            def set_image(inner, setup) -> None:
+                sent.append(setup.brightness)
+
+        self.viewer.session = Session()
+        self.viewer.brightness.set(33)
+        self.viewer._scale_pending = {"image"}
+        with mock.patch("mipc_local.app.save_config", side_effect=OSError("locked")):
+            self.viewer._apply_scales()
+        self.assertEqual(sent, [33])
+        self.assertEqual(
+            self.viewer.status.get(), "Picture saved; settings file not saved: locked"
+        )
+        # The next Connect sends the level chosen, not the old one.
+        self.assertEqual(self.viewer._pending_sliders["brightness"], 33)
+        with mock.patch("mipc_local.app.save_config", side_effect=OSError("locked")), \
+                mock.patch.object(self.viewer, "_push_sliders", return_value=""):
+            self.viewer._apply_defaults()
+        self.assertEqual(
+            self.viewer.status.get(), "Defaults saved; settings file not saved: locked"
+        )
+
+    def test_each_stream_attempt_starts_without_a_reason(self) -> None:
+        self.viewer._stream_reason = "old reason"
+        with mock.patch("mipc_local.play.find_ffmpeg", return_value=None):
+            self.assertFalse(self.viewer._stream_loop(self.viewer._watch_gen, False))
+        self.assertEqual(self.viewer._stream_reason, "")
+
+    def test_copy_during_card_playback_waits(self) -> None:
+        self.viewer.session = object()
+        self.viewer.watch.set(True)
+        self.viewer._card = object()
+        with mock.patch.object(self.viewer, "_start_watch") as start:
+            self.viewer._apply_copy()
+        start.assert_not_called()
+        self.assertIn("applies when card playback ends", self.viewer.status.get())
+
     def test_connected_but_says_what_followed(self) -> None:
         class Session:
             def __init__(self, *_args: object) -> None:
@@ -89,6 +129,10 @@ class FeedbackTests(unittest.TestCase):
             self.viewer._web_action("umount", {})
             self.viewer._web_action("mount", {})
         disk.assert_called_once_with("mount")
+        self.viewer._web_action("umount", {})
+        self.assertEqual(
+            self.viewer.status.get(), "Unmount asks for a confirm: use the window on the PC"
+        )
         self.assertIsNone(self.viewer._web_percent("\u00b2"))
 
     def test_browser_page_offers_only_what_works(self) -> None:

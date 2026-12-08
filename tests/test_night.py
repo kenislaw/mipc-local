@@ -68,6 +68,8 @@ class KeeperTests(unittest.TestCase):
         self.assertEqual(keeper.update(8.0 + PROBE_LOOK_S, 10), "night")
         keeper.sent(20.0)
         self.assertIsNone(keeper.update(8.0 + PROBE_S, 10))
+        # Timed from the send (20), not from the decision (12).
+        self.assertIsNone(keeper.update(12.0 + PROBE_S, 10))
         self.assertEqual(keeper.update(20.0 + PROBE_S, 10), "day")
 
 
@@ -144,13 +146,20 @@ class ViewerNightTests(unittest.TestCase):
         with mock.patch("mipc_local.app.time.monotonic", now):
             self.viewer._night_tick(light, 32, 18)
             self.root.update()
-        # A new session starts over; its send failed, so it is tried again.
+        # A new session starts over; its send failed, so it is tried again,
+        # but not before NIGHT_RETRY_S.
         self.assertIsNone(self.viewer._night_keeper.mode)
         self.assertFalse(self.viewer._night_busy)
+        self.assertGreater(self.viewer._night_checked, clock[0] + 20)
 
     def test_no_decision_during_a_move_or_inside_a_frame(self) -> None:
         dark = bytes([10]) * (32 * 18 * 3)
         self.viewer.night.set("pc")
+        # A send still waiting: no tick decides anything.
+        self.viewer._night_busy = True
+        self.viewer._night_tick(dark, 32, 18)
+        self.assertIsNone(self.viewer._night_keeper.mode)
+        self.viewer._night_busy = False
         self.viewer._route = {"going": 1}
         self.viewer._night_tick(dark, 32, 18)
         self.root.update()
