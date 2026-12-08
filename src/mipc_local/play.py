@@ -214,8 +214,10 @@ MOTION_CELLS = 3
 # out before comparing: an exposure step, a cloud, a slight shadow. A
 # larger change counts for the part beyond it.
 MOTION_GAIN = 1.33
-# Below this median brightness no gain is taken out (#151 review).
-MOTION_GAIN_FLOOR = 16
+# Below this median brightness no gain is taken out (#151 review): a
+# median is whole grey levels, and one level near the floor moves
+# the gain by 1/median. At 32 that stays under the 4% mark.
+MOTION_GAIN_FLOOR = 32
 # The changed-share measure for camera moves keeps its own mark (#135).
 SHARE_MARK = 8
 

@@ -141,6 +141,20 @@ class MotionNoiseTests(unittest.TestCase):
         lifted = paint(bytearray(bytes([1]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, 200)
         self.assertLess(motion_peak(dark, lifted, WIDTH, HEIGHT)[0], MOTION_MARK)
 
+    def test_a_one_level_step_of_a_dim_room_is_still(self) -> None:
+        # A dim room steps one grey level with an unchanged bright area:
+        # the gain must not turn that step into motion.
+        for level in (16, 20, 31):
+            before = paint(bytearray(bytes([level]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, 220)
+            after = paint(bytearray(bytes([level + 1]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, 220)
+            percent, box = motion_peak(before, after, WIDTH, HEIGHT)
+            self.assertLess(percent, MOTION_MARK, level)
+            self.assertIsNone(box, level)
+        # Just over the floor the gain still takes a light change out.
+        before = paint(bytearray(bytes([50]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, 100)
+        after = paint(bytearray(bytes([62]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, 124)
+        self.assertLess(motion_peak(before, after, WIDTH, HEIGHT)[0], MOTION_MARK)
+
     def test_a_large_thing_does_not_move_the_whole_picture(self) -> None:
         # A bright thing over 45% of the picture: with the mean as the
         # gain the rest of the room would read as changed too.
