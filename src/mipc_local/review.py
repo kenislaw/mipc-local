@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tkinter import ttk
+from typing import BinaryIO
 from urllib.parse import urlparse
 
 from mipc_local.archive import FOOTAGE, saved_copies
@@ -34,8 +35,8 @@ from mipc_local.play import (
     motion_word,
     next_frame,
     open_player,
+    parse_video_size,
     stop_player,
-    watch_stderr,
 )
 
 PLAY_VOLUME = 70
@@ -1276,6 +1277,50 @@ class CardAudio:
             kernel.CloseHandle(handle)
 
 
+OPENING = "Opening the copy on this PC..."
+PLAYING = "Playing the copy on this PC."
+
+
+# ffmpeg lines that say something went wrong, not progress or stream info.
+_ERROR_WORDS = ("error", "invalid", "partial file", "corrupt", "no such file", "failed")
+
+
+def _watch_errors(stream: BinaryIO, found: dict, last: list[str]) -> None:
+    """Like play.watch_stderr, and keep ffmpeg's last error line for a
+    failure message (#157). ``found["partial"]`` marks a copy that ends
+    early: ffmpeg still exits 0 for it."""
+    for raw in iter(stream.readline, b""):
+        line = raw.decode("utf-8", "replace").strip()
+        lowered = line.lower()
+        if any(word in lowered for word in _ERROR_WORDS):
+            last[:] = [line]
+        if "partial file" in lowered:
+            found["partial"] = (1, 1)
+        if "size" not in found:
+            size = parse_video_size(line)
+            if size is not None:
+                found["size"] = size
+
+
+def ffmpeg_reason(last: list[str]) -> str:
+    """The end of ffmpeg's last line, short, with no address in it."""
+    if not last:
+        return ""
+    line = last[0]
+    if "://" in line:
+        return ""
+    # "[mov @ 0x..] stream 0, offset 0x561dd: partial file" -> "partial file"
+    line = line.rsplit(": ", 1)[-1].strip()
+    if line.startswith("[") and "] " in line:
+        line = line.split("] ", 1)[1]
+    return line[:100]
+
+
+def stopped(last: list[str]) -> str:
+    reason = ffmpeg_reason(last)
+    return f"Playback stopped: {reason}" if reason else "Playback stopped"
+
+
 # Focus reads the folder again at most this often, in seconds.
 RESCAN_S = 10.0
 
@@ -1713,7 +1758,7 @@ class FootageWindow:
         self._run.set()
         self.transport.set("Pause")
         if self._from_copy:
-            self.status.set("Playing the copy on this PC.")
+            self.status.set(PLAYING if self._frame_at else OPENING)
         else:
             self.status.set("Playing")
 
@@ -1862,7 +1907,8 @@ class FootageWindow:
         self._frame_at = 0.0
         self._run.set()
         self.transport.set("Pause")
-        self.status.set("Playing the copy on this PC.")
+        # Playing once the first picture is drawn (#157).
+        self.status.set(OPENING)
         self._motion.reset()
         threading.Thread(
             target=self._play_loop,
@@ -1927,6 +1973,10 @@ class FootageWindow:
         player = None
         natural = False
         incomplete = False
+        # ffmpeg's last error line, and how many pictures came (#157).
+        last: list[str] = []
+        shown = 0
+        found: dict[str, tuple[int, int]] = {}
         local = command is not None
         reader: threading.Thread | None = None
         audio: CardAudio | None = None
@@ -1957,13 +2007,12 @@ class FootageWindow:
                 if generation != self._play_gen:
                     return
                 self._player = player
-            found: dict[str, tuple[int, int]] = {}
             if player.stderr is None or player.stdout is None:
                 incomplete = True
                 return
             threading.Thread(
-                target=watch_stderr,
-                args=(player.stderr, found),
+                target=_watch_errors,
+                args=(player.stderr, found, last),
                 daemon=True,
             ).start()
             packets: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
@@ -2042,6 +2091,7 @@ class FootageWindow:
                 if payload is None:
                     natural = True
                     break
+                shown += 1
                 with self._lock:
                     if generation != self._play_gen:
                         break
@@ -2057,6 +2107,14 @@ class FootageWindow:
             if generation == self._play_gen:
                 self._fail_later("Playback stopped", generation)
         finally:
+            # A copy that ended with an error did not play to its end
+            # (#157). At a natural end ffmpeg has exited, or exits now.
+            code = None
+            if natural and local and player is not None:
+                try:
+                    code = player.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    code = None
             self._release_own(audio, player)
             if reader is not None:
                 reader.join(timeout=1)
@@ -2068,14 +2126,19 @@ class FootageWindow:
             ):
                 drain(player.stdout)
             if incomplete and generation == self._play_gen:
-                note = (
-                    "Playback stopped"
-                    if local
-                    else "The card sent no picture"
-                )
+                note = stopped(last) if local else "The card sent no picture"
                 self._fail_later(note, generation)
             elif natural and generation == self._play_gen:
-                self._finish_later(generation)
+                if local and (code not in (None, 0) or shown == 0):
+                    # No picture at all, or an error exit: not an end.
+                    self._fail_later(stopped(last), generation)
+                elif local and "partial" in found:
+                    self._fail_later(
+                        "Playback stopped: the copy ends early (partial file)",
+                        generation,
+                    )
+                else:
+                    self._finish_later(generation)
 
     def _card_command(
         self, clip: Clip, ffmpeg: str, pipe: str, generation: int
@@ -2152,6 +2215,8 @@ class FootageWindow:
         now = time.monotonic()
         if not self._frame_at:
             self._play_started = now
+            if self.status.get() == OPENING:
+                self.status.set(PLAYING)
         self._frame_at = now
         self._shown = (payload, width, height)
         self._draw_frame(payload, width, height)

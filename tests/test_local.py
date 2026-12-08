@@ -2095,7 +2095,7 @@ class WindowTests(unittest.TestCase):
                     self.assertIn(str(older.resolve()), started[0])
                     self.assertEqual(
                         window.status.get(),
-                        "Playing the copy on this PC.",
+                        "Opening the copy on this PC...",
                     )
                     self.assertTrue(view.watch.get())
                     self.assertIsNone(view._player)
@@ -2845,7 +2845,7 @@ class ReviewTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         window.status.get(),
-                        "Playing the copy on this PC.",
+                        "Opening the copy on this PC...",
                     )
                     self.assertTrue(window._alive)
                     held = window._cursor
