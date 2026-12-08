@@ -11,13 +11,10 @@ picture, so one step here stays within what that app sends.
 
 STEP_X = 150
 STEP_Y = 45
-# Toward the corner: left and down, the way the Left and Down buttons
-# move. A large step, as the motors stop at the corner anyway.
-HOME_STEP = (-2 * STEP_X, -2 * STEP_Y)
-# The corner is found by count, not by the picture: turned down, the
-# camera looks at the floor or a desk, where a pan barely changes the
-# view (#135). Enough steps reach the stop from anywhere.
-BLIND_HOME_STEPS = 8
+# After the bottom stop, raise the view this far before seeking the
+# left stop: turned down, the camera looks at a desk, where a pan does
+# not show (#135). Half the calibrated tilt range when it is known.
+HOME_RAISE = 60
 # A stored position farther than this is not a real one.
 LIMIT = 100_000
 # Calibration sweeps in small steps, so the stop is found to within one.
@@ -32,18 +29,6 @@ DEFAULT_MOVE_STEP = 20
 def _part(total: int, index: int, count: int) -> int:
     # Toward zero, so the last part ends exactly on the total.
     return int(total * index / count)
-
-
-def home_steps(far: tuple[int, int] | None) -> int:
-    """Corner steps that reach the stop from anywhere in the range."""
-    if far is None:
-        return BLIND_HOME_STEPS
-    count = max(
-        -(-far[0] // -HOME_STEP[0]),
-        -(-far[1] // -HOME_STEP[1]),
-    )
-    # One more, as the range is known to within a step.
-    return min(BLIND_HOME_STEPS, count + 1)
 
 
 def steps_to(dx: int, dy: int) -> list[tuple[int, int]]:

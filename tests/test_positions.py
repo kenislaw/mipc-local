@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import ttk
 from unittest import mock
 
-from mipc_local.aim import HOME_STEP, STEP_X, STEP_Y, Aim, steps_to
+from mipc_local.aim import STEP_X, STEP_Y, Aim, steps_to
 from mipc_local.app import PATROL_DWELL_MS, Viewer
 from mipc_local.config import load_config, save_config, stored_spots
 
@@ -39,8 +39,20 @@ class Camera:
     """
 
     def __init__(
-        self, at=(420, 100), far=(700, 200), lag=0.0, nadir=0, gain=1.0
+        self,
+        at=(420, 100),
+        far=(700, 200),
+        lag=0.0,
+        nadir=0,
+        gain=1.0,
+        speed=10_000.0,
     ) -> None:
+        # Steps per second. A move runs for its whole length, against a
+        # stop too, and a move sent while one runs waits behind it.
+        self.speed = speed
+        self.busy_until = 0.0
+        self.queued = 0
+        self.windows: list[tuple[float, float]] = []
         # A motor that turns this share of each step it is sent.
         self.gain = gain
         # Below this tilt the camera looks down at a desk: a pan there
@@ -60,13 +72,21 @@ class Camera:
         if self.fail:
             raise RuntimeError("timed out")
         self.calls.append(("nudge", x, y))
+        if self.clock < self.busy_until:
+            self.queued += 1
+        start = max(self.clock, self.busy_until)
+        self.busy_until = start + max(abs(x), abs(y)) / self.speed
         x, y = round(x * self.gain), round(y * self.gain)
         new = (
             min(max(self.at[0] + x, 0), self.far[0]),
             min(max(self.at[1] + y, 0), self.far[1]),
         )
         if new != self.at:
-            self.moved_at = self.clock
+            self.moved_at = start
+            travel = max(abs(new[0] - self.at[0]), abs(new[1] - self.at[1]))
+            # The picture shows the move while it runs, and the meter
+            # holds it for a second after.
+            self.windows.append((start, start + travel / self.speed + 1.0))
             self.panned_low = new[1] == self.at[1] and new[1] < self.nadir
         self.at = new
 
@@ -78,10 +98,10 @@ class Camera:
         return view.convert("RGB").tobytes(), 320, 180
 
     def motion(self) -> int:
-        since = self.clock - self.moved_at
         if self.panned_low:
             return 3
-        return 60 if self.lag <= since < self.lag + 1.0 else 0
+        seen = self.clock - self.lag
+        return 60 if any(a <= seen < b for a, b in self.windows[-4:]) else 0
 
 
 class AimTests(unittest.TestCase):
@@ -106,8 +126,6 @@ class AimTests(unittest.TestCase):
         self.assertEqual(aim.at, (0, 30))
         aim.lose()
         self.assertIsNone(aim.at)
-        self.assertLess(HOME_STEP[0], 0)
-        self.assertLess(HOME_STEP[1], 0)
 
     def test_stored_spots_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -250,39 +268,6 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIn("not known yet", self.viewer.status.get())
         self.assertEqual(self.viewer._spots, {})
 
-    def test_find_corner_store_and_go(self) -> None:
-        self.viewer.find_corner()
-        self.drain()
-        self.assertEqual(self.camera.at, (0, 0))
-        self.assertEqual(self.viewer._aim.at, (0, 0))
-        self.assertIn("At the corner", self.viewer.status.get())
-        # The corner is found by count, not by the picture (#135).
-        from mipc_local.aim import BLIND_HOME_STEPS
-
-        self.assertEqual(self.nudges(), BLIND_HOME_STEPS)
-        for _ in range(5):
-            self.viewer.nudge(20, 0)
-        self.viewer.store_position(1)
-        self.viewer.nudge(0, 20)
-        self.viewer.nudge(0, 20)
-        self.viewer.store_position(2)
-        self.assertEqual(self.viewer._spots, {1: (100, 0), 2: (100, 40)})
-        self.assertIn("Stored: 1, 2", self.viewer.status.get())
-        self.assertEqual(
-            json.loads(self.file.read_text(encoding="utf-8"))["positions"],
-            {"1": [100, 0], "2": [100, 40]},
-        )
-        # The camera turns by itself; Go still lands, from the corner.
-        self.camera.at = (650, 180)
-        self.viewer.go_position(1)
-        self.drain()
-        self.assertEqual(self.camera.at, (100, 0))
-        self.assertEqual(self.viewer.status.get(), "At position 1")
-        self.viewer.go_position(2)
-        self.drain()
-        self.assertEqual(self.camera.at, (100, 40))
-        self.assertEqual(self.viewer._aim.at, (100, 40))
-
     def test_go_far_takes_small_steps(self) -> None:
         self.viewer._spots = {3: (640, 170)}
         self.viewer.go_position(3)
@@ -290,18 +275,6 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.camera.at, (640, 170))
         outward = [c for c in self.camera.calls if c[1] >= 0 and c[2] >= 0]
         self.assertTrue(all(c[1] <= STEP_X and c[2] <= STEP_Y for c in outward))
-
-    def test_without_the_picture_the_corner_takes_fixed_steps(self) -> None:
-        from mipc_local.aim import BLIND_HOME_STEPS
-
-        self.live = False
-        self.viewer._frame_at = -100.0
-        self.viewer._spots = {1: (100, 20)}
-        self.viewer.go_position(1)
-        self.drain()
-        self.assertEqual(self.camera.at, (100, 20))
-        homing = [c for c in self.camera.calls if (c[1], c[2]) == HOME_STEP]
-        self.assertEqual(len(homing), BLIND_HOME_STEPS)
 
     def test_empty_slot_and_no_connection(self) -> None:
         self.viewer.go_position(2)
@@ -332,14 +305,18 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIn("Wait until the camera stops", self.viewer.status.get())
         self.drain()
         self.viewer.store_position(1)
-        self.assertEqual(self.viewer._spots, {1: (0, 0)})
+        from mipc_local.aim import HOME_RAISE
+
+        self.assertEqual(self.viewer._spots, {1: (0, HOME_RAISE)})
 
     def test_a_failed_step_says_why(self) -> None:
         self.viewer._spots = {1: (100, 0)}
         self.camera.fail = True
         self.viewer.go_position(1)
         self.drain()
-        self.assertEqual(self.viewer.status.get(), "timed out")
+        self.assertEqual(
+            self.viewer.status.get(), "Going to position 1 failed: timed out"
+        )
         self.assertIsNone(self.viewer._route)
         self.assertIsNone(self.viewer._aim.at)
 
@@ -353,32 +330,6 @@ class ViewerPositionTests(unittest.TestCase):
             self.assertIsNone(other._aim.at)
         finally:
             root.destroy()
-
-    def test_store_offers_each_slot_and_the_corner_in_a_menu(self) -> None:
-        with mock.patch("tkinter.Menu.tk_popup") as popup:
-            self.viewer._store_menu()
-        popup.assert_called_once()
-        menu = self.viewer._store_choices
-        labels = [
-            menu.entrycget(i, "label")
-            for i in range(menu.index("end") + 1)
-            if menu.type(i) == "command"
-        ]
-        self.assertEqual(
-            labels,
-            [
-                "Find the corner (once after Connect)",
-                "Calibrate: find every stop (a few minutes)",
-                "Go home (the middle of the range)",
-                "Restart camera (it turns through its range)",
-            ]
-            + [f"Store this view as position {n}" for n in range(1, 5)],
-        )
-        menu.invoke(0)
-        self.assertEqual(self.camera.calls[0][1:], HOME_STEP)
-        self.viewer.session = None
-        self.viewer._store_menu()
-        self.assertEqual(self.viewer.status.get(), "Connect first")
 
     def test_a_store_result_outlives_the_watch_line(self) -> None:
         self.viewer._aim.home()
@@ -535,43 +486,32 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertLessEqual(abs(self.camera.at[0] - 350), 40)
         self.assertLessEqual(abs(self.camera.at[1] - 100), 15)
 
-    def test_a_calibrated_range_shortens_the_corner(self) -> None:
-        from mipc_local.aim import home_steps
-
-        self.assertEqual(home_steps(None), 8)
-        self.assertEqual(home_steps((700, 200)), 4)
-        self.assertEqual(home_steps((100_000, 10)), 8)
-        self.viewer._aim.far = (700, 200)
-        self.viewer._spots = {1: (100, 20)}
-        self.camera.at = (700, 200)
-        self.viewer.go_position(1)
-        self.drain()
-        homing = [c for c in self.camera.calls if c[1:] == HOME_STEP]
-        self.assertEqual(len(homing), 4)
-        self.assertEqual(self.camera.at, (100, 20))
-
     def test_a_lagging_picture_does_not_fake_the_corner(self) -> None:
+        from mipc_local.aim import HOME_RAISE
+
         self.camera.lag = 2.0
         self.viewer.find_corner()
         self.drain()
-        self.assertEqual(self.camera.at, (0, 0))
+        self.assertEqual(self.camera.at, (0, HOME_RAISE))
 
     def test_calibrate_stops_when_the_picture_goes(self) -> None:
         self.viewer._frame_at = self.clock
         self.viewer._aim.far = (500, 150)
         self.viewer.calibrate()
-        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "x")
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["item"] == "seek_up")
         self.live = False
         self.viewer._frame_at = -100.0
         self.drain()
         self.assertIn("the picture is gone", self.viewer.status.get())
         right = [c for c in self.camera.calls if c[1:] == (40, 0)]
-        self.assertLessEqual(len(right), 1)
+        self.assertEqual(right, [])
         # The range it had before stays.
         self.assertEqual(self.viewer._aim.far, (500, 150))
 
     def test_a_failure_on_the_way_out_forgets_the_aim(self) -> None:
         self.viewer._spots = {1: (300, 90)}
+        self.viewer._aim.at = (0, 60)
+        self.camera.at = (0, 60)
         self.viewer.go_position(1)
         self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "out")
         self.camera.fail = True
@@ -579,6 +519,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIsNone(self.viewer._aim.at)
         self.camera.fail = False
         self.viewer._spots = {1: (300, 90)}
+        self.viewer._aim.at = (0, 60)
+        self.camera.at = (0, 60)
         self.viewer.go_position(1)
         self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "out")
         self.viewer._route_cancel()
@@ -602,8 +544,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("start 'Finding the corner'", log)
-        self.assertIn("home step=(-300, -90)", log)
-        self.assertIn("settled moved=False peak_share=0%", log)
+        self.assertIn("seek_down step=(0, -15)", log)
+        self.assertIn("stop seek_left", log)
         self.assertIn("done", log)
 
     def test_the_log_holds_no_address_or_serial(self) -> None:
@@ -627,7 +569,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._frame_at = self.clock
         self.viewer._aim.far = (500, 150)
         self.viewer.calibrate()
-        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "x")
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["item"] == "seek_up")
         self.viewer._spots = {1: (40, 0)}
         self.viewer.go_position(1)
         self.assertEqual(self.viewer._aim.far, (500, 150))
@@ -657,7 +599,7 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer.restart_camera()
         self.assertEqual(self.camera.restarts, 1)
         self.assertIsNone(self.viewer._aim.at)
-        self.assertIn("Find the corner", self.viewer.status.get())
+        self.assertIn("Find corner", self.viewer.status.get())
 
     def test_a_refused_restart_says_why(self) -> None:
         from mipc_local.hardware import HardwareError
@@ -671,7 +613,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.camera.restart = refuse
         with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=True):
             self.viewer.restart_camera()
-        self.assertEqual(self.viewer.status.get(), "err.busy")
+        self.assertEqual(self.viewer.status.get(), "Restart refused: err.busy")
         self.camera.restart = dropped
         with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=True):
             self.viewer.restart_camera()
@@ -694,29 +636,6 @@ class ViewerPositionTests(unittest.TestCase):
         )
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("view scale", log)
-
-    def test_go_matches_the_stored_view_when_steps_fall_short(self) -> None:
-        self.viewer._view_scale = (-0.2, 0.2)
-        self.viewer.find_corner()
-        self.drain()
-        for _ in range(10):
-            self.viewer.nudge(20, 0)
-        for _ in range(4):
-            self.viewer.nudge(0, 20)
-        self.viewer._last_frame = self.camera.frame()
-        self.viewer._frame_at = self.clock
-        self.viewer.store_position(1)
-        self.assertTrue((self.file.parent / "positions" / "1.png").is_file())
-        self.assertEqual(self.camera.at, (200, 80))
-        # Now the motor turns only 85 % of each step: counting alone lands
-        # at (170, 68); the picture brings it back.
-        self.camera.gain = 0.85
-        self.camera.at = (600, 180)
-        self.viewer.go_position(1)
-        self.drain()
-        self.assertLessEqual(abs(self.camera.at[0] - 200), 10)
-        self.assertLessEqual(abs(self.camera.at[1] - 80), 10)
-        self.assertIn("matched to the stored view", self.viewer.status.get())
 
     def test_a_flat_picture_keeps_the_share_verdict(self) -> None:
         import random
@@ -771,7 +690,7 @@ class ViewerPositionTests(unittest.TestCase):
     def test_calibrate_needs_the_picture(self) -> None:
         self.viewer._frame_at = -100.0
         self.viewer.calibrate()
-        self.assertIn("tick Watch first", self.viewer.status.get())
+        self.assertIn("Tick Watch first", self.viewer.status.get())
         self.assertEqual(self.camera.calls, [])
 
     def test_calibrate_without_any_stop_gives_up(self) -> None:
@@ -783,11 +702,202 @@ class ViewerPositionTests(unittest.TestCase):
         self.camera.frame = None
         self.viewer._frame_at = self.clock
         self.viewer.calibrate()
-        self.drain()
-        self.assertIn("found no stop", self.viewer.status.get())
+        self.drain(limit=3000)
+        self.assertIn("no stop found", self.viewer.status.get())
         self.assertIsNone(self.viewer._aim.far)
         right = [c for c in self.camera.calls if c[1:] == (40, 0)]
         self.assertEqual(len(right), CAL_MAX_STEPS)
+
+    def corner(self) -> None:
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.find_corner()
+        self.drain()
+
+    def test_find_corner_seeks_each_stop_in_small_steps(self) -> None:
+        self.corner()
+        from mipc_local.aim import HOME_RAISE
+
+        self.assertEqual(self.camera.at, (0, HOME_RAISE))
+        self.assertEqual(self.viewer._aim.at, (0, HOME_RAISE))
+        self.assertIn("At the corner", self.viewer.status.get())
+        # Every step is small: no long run against a stop.
+        self.assertTrue(all(abs(x) <= 40 and abs(y) <= 45 for _n, x, y in self.camera.calls))
+
+    def test_find_corner_store_and_go_from_where_it_points(self) -> None:
+        self.corner()
+        for _ in range(5):
+            self.viewer.nudge(20, 0)
+        self.viewer.store_position(1)
+        self.viewer.nudge(0, 20)
+        self.viewer.store_position(2)
+        self.assertEqual(self.viewer._spots, {1: (100, 60), 2: (100, 80)})
+        sent = self.nudges()
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(self.camera.at, (100, 60))
+        self.assertEqual(
+            self.viewer.status.get(),
+            "At position 1, view not matched (run Calibrate to learn the picture scale)",
+        )
+        # No trip to the stops: one step straight there.
+        self.assertEqual(self.camera.calls[sent:], [("nudge", 0, -20)])
+
+    def test_go_without_a_known_aim_finds_the_corner_first(self) -> None:
+        self.viewer._spots = {2: (100, 40)}
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.go_position(2)
+        self.drain()
+        self.assertEqual(self.camera.at, (100, 40))
+        self.assertEqual(self.viewer.status.get(), "At position 2")
+
+    def test_go_without_a_known_aim_needs_the_picture(self) -> None:
+        self.viewer._spots = {2: (100, 40)}
+        self.viewer._frame_at = -100.0
+        self.live = False
+        self.viewer.go_position(2)
+        self.assertIn("Tick Watch first", self.viewer.status.get())
+        self.assertEqual(self.camera.calls, [])
+
+    def test_a_known_aim_goes_without_the_picture(self) -> None:
+        self.viewer._spots = {2: (100, 40)}
+        self.viewer._aim.at = (0, 60)
+        self.camera.at = (0, 60)
+        self.viewer._frame_at = -100.0
+        self.live = False
+        self.viewer.go_position(2)
+        self.drain()
+        self.assertEqual(self.camera.at, (100, 40))
+
+    def test_no_command_is_sent_while_the_camera_is_busy(self) -> None:
+        # A slow motor: 20 steps a second. Each step waits for the last.
+        self.camera = Camera(speed=20.0)
+        self.viewer.session = self.camera
+        self.viewer._spots = {1: (500, 150)}
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.go_position(1)
+        self.drain(limit=900)
+        self.assertEqual(self.camera.at, (500, 150))
+        self.assertEqual(self.camera.queued, 0)
+
+    def test_steps_the_picture_did_not_show_are_reported(self) -> None:
+        self.viewer._spots = {1: (300, 60)}
+        self.viewer._aim.at = (0, 60)
+        self.camera.at = (0, 60)
+        self.camera.motion = lambda: 0
+        self.camera.frame = None
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertIn("the picture did not move", self.viewer.status.get())
+        self.assertIsNone(self.viewer._aim.at)
+
+    def test_go_matches_the_stored_view_when_steps_fall_short(self) -> None:
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.corner()
+        for _ in range(10):
+            self.viewer.nudge(20, 0)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.assertEqual(self.camera.at, (200, 60))
+        # The motor now turns only 85 % of each step: counting from the
+        # corner lands at 170; the picture brings it back.
+        self.camera.gain = 0.85
+        self.viewer.find_corner()
+        self.drain()
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertLessEqual(abs(self.camera.at[0] - 200), 10)
+        self.assertIn("matched to the stored view", self.viewer.status.get())
+
+    def test_stop_ends_the_move_and_says_so(self) -> None:
+        self.viewer._spots = {1: (300, 90)}
+        self.viewer._aim.at = (0, 60)
+        self.viewer.go_position(1)
+        self.viewer.stop_route()
+        self.assertIsNone(self.viewer._route)
+        self.assertIn("Stopped: Going to position 1", self.viewer.status.get())
+        self.assertIsNone(self.viewer._aim.at)
+
+    def test_a_new_move_says_what_it_stopped(self) -> None:
+        self.viewer._spots = {1: (300, 90), 2: (100, 60)}
+        self.viewer._aim.at = (0, 60)
+        self.viewer.go_position(1)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.go_position(2)
+        self.assertIn("(stopped: Going to position 1)", self.viewer.status.get())
+
+    def test_store_offers_each_slot_in_a_menu(self) -> None:
+        with mock.patch("tkinter.Menu.tk_popup") as popup:
+            self.viewer._store_menu()
+        popup.assert_called_once()
+        menu = self.viewer._store_choices
+        labels = [
+            menu.entrycget(i, "label")
+            for i in range(menu.index("end") + 1)
+            if menu.type(i) == "command"
+        ]
+        self.assertEqual(
+            labels, [f"Store this view as position {n}" for n in range(1, 5)]
+        )
+
+    def test_buttons_for_corner_calibrate_home_restart(self) -> None:
+        spots = self.viewer._store_button.master
+        texts = {w.cget("text") for w in spots.winfo_children()}
+        self.assertTrue({"Find corner", "Calibrate", "Home", "Restart"} <= texts)
+
+    def test_small_actions_say_what_they_did(self) -> None:
+        self.viewer.motion_alert.set(True)
+        self.viewer._apply_alert()
+        self.assertEqual(self.viewer.status.get(), "Motion alert on")
+        self.viewer._zoom_reset()
+        self.assertEqual(self.viewer.status.get(), "Zoom 1x, the whole picture")
+        self.viewer.watch.set(False)
+        self.viewer._toggle_watch()
+        self.assertEqual(self.viewer.status.get(), "Watch off")
+        with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=False):
+            self.viewer.restart_camera()
+        self.assertEqual(self.viewer.status.get(), "Restart cancelled")
+
+    def test_a_move_keeps_the_status_line_from_the_watch_line(self) -> None:
+        self.viewer._spots = {1: (300, 90)}
+        self.viewer._aim.at = (0, 60)
+        self.viewer.go_position(1)
+        said = self.viewer.status.get()
+        self.viewer._said_at -= 60
+        self.viewer._watch_say("Watching 14.0 fps")
+        self.assertEqual(self.viewer.status.get(), said)
+
+    def test_popups_open_in_the_middle_of_the_window(self) -> None:
+        from mipc_local.app import center_window
+
+        self.root.deiconify()
+        self.root.geometry("800x600+300+200")
+        self.root.update()
+        popup = tk.Toplevel(self.root)
+        popup.geometry("200x100")
+        center_window(popup, self.root)
+        popup.update()
+        x = popup.winfo_rootx() + popup.winfo_width() // 2
+        y = popup.winfo_rooty() + popup.winfo_height() // 2
+        mx = self.root.winfo_rootx() + self.root.winfo_width() // 2
+        my = self.root.winfo_rooty() + self.root.winfo_height() // 2
+        self.assertLessEqual(abs(x - mx), 20)
+        self.assertLessEqual(abs(y - my), 40)
+        # Moved with the main window.
+        self.viewer._popups.append(popup)
+        self.root.geometry("800x600+500+250")
+        self.root.update()
+        self.viewer._recenter_popups(mock.Mock(widget=self.root))
+        popup.update()
+        x = popup.winfo_rootx() + popup.winfo_width() // 2
+        mx = self.root.winfo_rootx() + self.root.winfo_width() // 2
+        self.assertLessEqual(abs(x - mx), 20)
+        popup.destroy()
+        self.root.withdraw()
 
     def test_picture_keeps_its_height(self) -> None:
         self.root.deiconify()

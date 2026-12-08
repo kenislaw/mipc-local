@@ -286,6 +286,7 @@ class SettingsWindow:
             filetypes=[("JSON", "*.json")],
         )
         if not path:
+            self.status.set("Save cancelled")
             return
         try:
             details = self._call("read_details")
@@ -310,7 +311,13 @@ class SettingsWindow:
             parent=self.window,
         )
         if not allowed:
+            self.status.set("Restart cancelled")
             return
+        # The main window forgets where the camera points, as its own
+        # Restart does (#142).
+        restarting = getattr(self.host, "camera_restarting", None)
+        if callable(restarting):
+            restarting()
         try:
             self._call("restart")
         except HardwareError as exc:
