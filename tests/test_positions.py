@@ -699,6 +699,68 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertAlmostEqual(Viewer._sweep_scale([-8, -8, 40, -8, -8, -3], 40), -0.2)
         self.assertIsNone(Viewer._sweep_scale([], 40))
 
+    def test_a_shift_at_the_search_edge_gives_no_scale(self) -> None:
+        from mipc_local.app import Viewer
+        from mipc_local.vision import MAX_DX
+
+        # A sweep step wider than the search reads as its edge: 40 px
+        # for 40 steps, a scale of 1.0 that is really about 1.27 (#171).
+        self.assertIsNone(Viewer._sweep_scale([40, 40, 40, 40, 9], 40, 38))
+        self.assertAlmostEqual(
+            Viewer._sweep_scale([51, 51, 52, 51, 9], 40, MAX_DX), 51 / 40
+        )
+        # A calibration step of the owner's camera fits the search now.
+        self.assertGreater(MAX_DX, 52)
+
+    def test_a_corrected_position_is_kept_for_the_next_go(self) -> None:
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.corner()
+        for _ in range(10):
+            self.viewer.nudge(20, 0)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.assertEqual(self.camera.at, (200, 60))
+        # Stored under an older count: the view is 40 steps further on.
+        self.viewer._spots[1] = (160, 60)
+        for _ in range(5):
+            self.viewer.nudge(-20, 0)
+        self.viewer.go_position(1)
+        self.drain()
+        status = self.viewer.status.get()
+        self.assertIn("matched to the stored view", status)
+        self.assertIn("next Go lands there in one move", status)
+        kept = self.viewer._spots[1]
+        self.assertLessEqual(abs(kept[0] - 200), 5)
+        saved = json.loads(self.file.read_text(encoding="utf-8"))["positions"]
+        self.assertEqual(tuple(saved["1"]), kept)
+        # The next Go is the one move, with nothing left to correct.
+        for _ in range(5):
+            self.viewer.nudge(-20, 0)
+        before = self.nudges()
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(self.nudges() - before, 1)
+        self.assertEqual(self.viewer.status.get(), "At position 1")
+
+    def test_a_near_match_after_a_correction_is_a_match(self) -> None:
+        from mipc_local.app import MATCH_NEAR_PX
+
+        route = {"snap": object(), "tries": 1, "fine_error": 9}
+        self.viewer._view_scale = (-0.2, 0.2)
+        with mock.patch.object(
+            self.viewer, "_shift_from", return_value=(MATCH_NEAR_PX, 0, 31.5, 43.4)
+        ):
+            self.assertIsNone(self.viewer._fine_step(route))
+        self.assertTrue(route.get("matched"))
+        # Before any correction, the same reading is not trusted.
+        route = {"snap": object(), "tries": 0}
+        with mock.patch.object(
+            self.viewer, "_shift_from", return_value=(MATCH_NEAR_PX, 0, 31.5, 43.4)
+        ):
+            self.assertIsNone(self.viewer._fine_step(route))
+        self.assertFalse(route.get("matched"))
+
     def test_fine_stops_when_it_does_not_get_closer(self) -> None:
         # A scale with the wrong sign: each move makes the view worse.
         self.viewer._view_scale = (0.2, -0.2)

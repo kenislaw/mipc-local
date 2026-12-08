@@ -70,7 +70,7 @@ from mipc_local.play import (
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, levels_from_dark
 from mipc_local.session import Session
 from mipc_local.tips import HoverTip
-from mipc_local.vision import measure_shift, thumb
+from mipc_local.vision import MAX_DX, MAX_DY, measure_shift, thumb
 
 _T = TypeVar("_T")
 
@@ -615,6 +615,10 @@ MIN_SHIFT_PX = 2
 # most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
 FINE_STEP = (STEP_X // 2, STEP_Y // 2)
+# Once a trusted correction has led here, this many thumbnail pixels or
+# less is a match: near alignment the no-shift cost is low too, so the
+# trust ratio says nothing more (#171).
+MATCH_NEAR_PX = 3
 # Every move is written here, beside the settings, for tuning.
 MOVE_LOG = "moves.log"
 MOVE_LOG_BYTES = 512 * 1024
@@ -2441,6 +2445,7 @@ class Viewer:
             f"{prefix}At position {slot}",
             done,
             snap=self._stored_view(slot),
+            slot=slot,
         )
 
     def go_home(self) -> None:
@@ -2632,6 +2637,7 @@ class Viewer:
         done: Callable[[], None] | None = None,
         plan: list[str] | None = None,
         snap: "Image.Image | None" = None,
+        slot: int | None = None,
     ) -> None:
         """Start a move: a plan of phases run one after another (#142).
 
@@ -2691,6 +2697,7 @@ class Viewer:
             "done": done,
             "old_far": old_far,
             "snap": snap,
+            "slot": slot,
             "pos": [None, None],
             "out_units": 0,
             "moved_out": 0,
@@ -2827,6 +2834,30 @@ class Viewer:
         self._log_move(f"phase {item}")
         self._route_next(gen)
 
+    def _keep_matched(self, route: dict) -> str:
+        """Keep where the corrections matched as the stored position.
+
+        The view says where the position is; the count said otherwise.
+        Kept, the next Go there is one move with nothing to correct
+        (#171). The stored view stays: it is what was matched.
+        """
+        slot = route.get("slot")
+        at = self._aim.at
+        if slot is None or at is None or self._spots.get(slot) == at:
+            return ""
+        self._spots[slot] = at
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                spots=self._spots,
+            )
+        except (OSError, ValueError) as exc:
+            return f". Not kept: {_status_text(exc)}"
+        self._log_move(f"  kept position {slot} at {at}")
+        return "; kept, so the next Go lands there in one move"
+
     def _route_pos(self, route: dict) -> list[int]:
         """Where the camera points in this route, 0 where not yet known."""
         if self._aim.at is not None:
@@ -2839,6 +2870,7 @@ class Viewer:
         there = route["there"]
         if route.get("matched") and route.get("tries"):
             there += ", matched to the stored view"
+            there += self._keep_matched(route)
         elif route["snap"] is not None and not route.get("matched"):
             there += f", view not matched ({route.get('fine_why', 'no live picture')})"
         if route["out_units"] and not route.get("judged"):
@@ -3026,7 +3058,9 @@ class Viewer:
         # Up or right: the count is the range; the picture sizes only the
         # last step, which ran into the stop part way (#140).
         reach = max(0, route["count"] * size - size // 2)
-        k = self._sweep_scale(route["shifts"], size)
+        k = self._sweep_scale(
+            route["shifts"], size, MAX_DX if axis == "x" else MAX_DY
+        )
         if k is not None:
             route["k_" + axis] = k
             if route["count"] and route["shifts"]:
@@ -3114,7 +3148,7 @@ class Viewer:
         dx, dy, cost, still = shift
         error = max(abs(dx), abs(dy))
         self._log_move(f"  fine dx={dx} dy={dy} cost={cost:.1f} still={still:.1f}")
-        if error <= 1:
+        if error <= 1 or (error <= MATCH_NEAR_PX and route["tries"]):
             route["matched"] = True
             return None
         if cost >= MATCH_TRUST * still:
@@ -3140,11 +3174,17 @@ class Viewer:
         return step
 
     @staticmethod
-    def _sweep_scale(shifts: list[int], size: int) -> float | None:
+    def _sweep_scale(
+        shifts: list[int], size: int, edge: int | None = None
+    ) -> float | None:
         """Picture shift per step, from the full steps of a sweep."""
         # The last two can be the part-step and the stop: leave them out
         # when there are enough others.
         full = shifts[:-1] if len(shifts) >= 3 else shifts[:1]
+        if edge is not None:
+            # A shift at the search's edge says "this far or more", not
+            # how far: a scale from it comes out too small (#171).
+            full = [n for n in full if abs(n) < edge]
         if len(full) < 1:
             return None
         ordered = sorted(full)
