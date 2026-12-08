@@ -76,5 +76,38 @@ class MinimizedTests(unittest.TestCase):
         viewer._on_map(SimpleNamespace(widget=self.root))
         self.assertIsNone(viewer._route_busy)
 
+    def test_a_real_restore_opens_one_stop_window(self) -> None:
+        from mipc_local.app import BusyNotice
+
+        viewer = self.viewer
+        errors: list[object] = []
+        self.root.report_callback_exception = lambda *args: errors.append(args)
+        self.root.iconify()
+        self.root.update()
+        viewer._route = {"going": "Going to position 2"}
+        viewer._route_busy = viewer._open_notice("Camera", "Going to position 2", viewer.stop_route)
+        self.root.deiconify()
+        self.root.update()
+        busy = viewer._route_busy
+        self.assertIsInstance(busy, BusyNotice)
+        self.assertEqual(busy.window.title(), "Camera")
+        labels = [
+            child.cget("text")
+            for child in busy.window.winfo_children()
+            if child.winfo_class() == "TButton"
+        ]
+        self.assertIn("Stop", labels)
+        # Shown again (minimize, restore): the same window, not a second.
+        self.root.iconify()
+        self.root.update()
+        self.root.deiconify()
+        self.root.update()
+        self.assertIs(viewer._route_busy, busy)
+        self.assertEqual(errors, [])
+        busy.close()
+        viewer._route = None
+        viewer._route_busy = None
+        self.root.withdraw()
+
 if __name__ == "__main__":
     unittest.main()
