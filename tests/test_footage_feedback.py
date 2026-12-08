@@ -110,14 +110,45 @@ class FootageFeedbackTests(unittest.TestCase):
         window.volume.set(40)
         window._on_sound("40")
         self.assertEqual(window.sound.get(), "Sound 40% (none in this clip)")
-        # A clip with sound: a device problem from the sound thread shows,
-        # but only for the current play.
+        # The sound thread's problem shows on the clock tick, never over
+        # the clip's own note.
+        window._audio = mock.Mock(problem="no sound device")
+        window._sound_check()
+        self.assertEqual(window.sound.get(), "Sound 40% (none in this clip)")
         window._sound_note = ""
-        with mock.patch.object(window.window, "after", lambda ms, fn: fn()):
-            window._sound_later("no sound device", window._play_gen - 1)
-            self.assertEqual(window.sound.get(), "Sound 40% (none in this clip)")
-            window._sound_later("no sound device", window._play_gen)
+        window._sound_check()
         self.assertEqual(window.sound.get(), "Sound 40% (no sound device)")
+        window._clock()  # the tick calls it
+        window._audio = None
+        # A new play starts without the last clip's note, even when it
+        # stops early (ffmpeg missing).
+        window._ffmpeg_lookup = lambda: None
+        window._play(window._clips[0], 0)
+        self.assertEqual(window.sound.get(), "Sound 40%")
+
+    def test_the_sound_thread_reports_without_tk(self) -> None:
+        from mipc_local.review import CardAudio
+
+        audio = CardAudio("pipe", lambda: 70, mock.Mock())
+        with mock.patch("mipc_local.review._create_pipe", return_value=None):
+            audio._loop()
+        self.assertEqual(audio.problem, "no sound: the sound pipe did not open")
+
+        class Mute:
+            ok = False
+
+            def close(self) -> None:
+                pass
+
+        audio = CardAudio("pipe", lambda: 70, mock.Mock())
+        kernel = mock.Mock()
+        kernel.ReadFile.return_value = 0
+        with mock.patch("mipc_local.review._create_pipe", return_value=1), \
+                mock.patch("mipc_local.review._kernel", return_value=kernel), \
+                mock.patch("mipc_local.review._Speaker", Mute):
+            audio._playing.wait.return_value = True
+            audio._loop()
+        self.assertEqual(audio.problem, "no sound device")
 
     def test_an_unreadable_copy_says_which(self) -> None:
         clip_path = self.base / "20261206-100000.mp4"
