@@ -1383,6 +1383,9 @@ class CardAudio:
         self._quit = threading.Event()
         self._ready = threading.Event()
         self._handle: object | None = None
+        # The pipe is cancelled from stop() and closed by the loop: never
+        # one after the other on a handle value Windows may reuse (#188).
+        self._handle_lock = threading.Lock()
         self._thread = threading.Thread(
             target=self._loop, name="mipc-replay-audio", daemon=True
         )
@@ -1397,9 +1400,10 @@ class CardAudio:
     def stop(self) -> None:
         self._quit.set()
         # This event is the shared run flag. Do not set it.
-        handle = self._handle
-        if handle is not None:
-            _kernel().CancelIoEx(handle, None)
+        with self._handle_lock:
+            handle = self._handle
+            if handle is not None:
+                _kernel().CancelIoEx(handle, None)
         try:
             with open(self.path, "wb", buffering=0) as pipe:
                 pipe.write(b"")
@@ -1441,7 +1445,9 @@ class CardAudio:
                 speaker.write(scale_pcm(chunk, self._level()))
         finally:
             speaker.close()
-            kernel.CloseHandle(handle)
+            with self._handle_lock:
+                self._handle = None
+                kernel.CloseHandle(handle)
 
 
 OPENING = "Opening the copy on this PC..."

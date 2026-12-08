@@ -3077,6 +3077,22 @@ class ReviewTests(unittest.TestCase):
         audio.stop()
         self.assertFalse(flag.is_set())
 
+    def test_a_second_stop_cancels_nothing_on_a_closed_pipe(self) -> None:
+        from mipc_local import review
+
+        flag = threading.Event()
+        pipe = rf"\\.\pipe\mipc-test-{os.getpid()}-twice"
+        audio = CardAudio(pipe, lambda: 0, flag)
+        audio.start()
+        audio.stop()
+        # The loop closed the pipe and forgot it: a second stop, as
+        # _release_own makes after _stop_audio, cancels nothing (#188).
+        self.assertIsNone(audio._handle)
+        kernel = mock.Mock()
+        with mock.patch.object(review, "_kernel", return_value=kernel):
+            audio.stop()
+        kernel.CancelIoEx.assert_not_called()
+
     def test_old_failure_leaves_the_newer_play(self) -> None:
         root = tk.Tk()
         root.withdraw()

@@ -65,14 +65,19 @@ class MotionLog:
             ):
                 self._pruned_at = self.last
                 _prune(path, self.last - KEEP_S)
-        except OSError:
+        except (OSError, ValueError):
+            # A log edited into bytes that are not UTF-8 raises a
+            # ValueError: it must not stop Watch or the window closing
+            # (#188).
             return
 
 
 def _prune(path: Path, oldest: float) -> None:
     kept = [
         line
-        for line in path.read_text(encoding="utf-8").splitlines()
+        # A byte that is not UTF-8 spoils only its line, which _parse
+        # drops: the rest is kept and the file is clean again (#189).
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
         if (span := _parse(line)) is not None and span[1] >= oldest
     ]
     # Written beside it, then swapped in: a crash part way through
@@ -99,8 +104,8 @@ def read_motion(folder: Path) -> tuple[tuple[float, float, int], ...]:
     """Every stretch in the folder's log, oldest first. Bad lines are
     skipped: the file is plain text a person may have edited."""
     try:
-        text = (folder / MOTION_FILE).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = (folder / MOTION_FILE).read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return ()
     found = [span for line in text.splitlines() if (span := _parse(line))]
     found.sort()
