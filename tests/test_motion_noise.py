@@ -154,6 +154,18 @@ class MotionNoiseTests(unittest.TestCase):
             self.assertLess(percent, MOTION_MARK, level)
             self.assertIsNone(box, level)
 
+    def test_an_exposure_step_lifting_a_bright_area_to_white_is_still(self) -> None:
+        for level in (24, 60, 100):
+            for area in (225, 235, 245):
+                before = self.flat(level, area)
+                after = self.flat(round(level * 1.12), min(255, round(area * 1.12)))
+                percent, box = motion_peak(before, after, WIDTH, HEIGHT)
+                self.assertLess(percent, MOTION_MARK, (level, area))
+                self.assertIsNone(box, (level, area))
+                # Exposure down: the same, the other way.
+                percent, box = motion_peak(after, before, WIDTH, HEIGHT)
+                self.assertLess(percent, MOTION_MARK, (level, area))
+
     def test_an_exposure_step_of_a_dim_room_is_still(self) -> None:
         # The whole picture, bright area too, 12% brighter: an exposure
         # step. Dim rooms over the floor still take it out.

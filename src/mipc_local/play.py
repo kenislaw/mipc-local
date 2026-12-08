@@ -216,9 +216,6 @@ MOTION_CELLS = 3
 MOTION_GAIN = 1.33
 # Below this median brightness no gain is taken out (#151 review).
 MOTION_GAIN_FLOOR = 16
-# Blocks this bright or more are clipped white: they do not follow an
-# exposure change, so the gain leaves them as they are (#160 review).
-MOTION_CLIPPED = 250
 # The changed-share measure for camera moves keeps its own mark (#135).
 SHARE_MARK = 8
 
@@ -409,9 +406,13 @@ def motion_peak(
     else:
         gain = median_before / median_after
         gain = min(max(gain, 1 / MOTION_GAIN), MOTION_GAIN)
-    after = after.point(
-        lambda value: value if value >= MOTION_CLIPPED else min(255, round(value * gain))
-    )
+    # The darker frame is raised to the brighter one, capped at white:
+    # a light clipped white in both stays equal, and an area an
+    # exposure step lifts to white is raised to white too (#160 review).
+    if gain >= 1:
+        after = after.point(lambda value: min(255, round(value * gain)))
+    else:
+        before = before.point(lambda value: min(255, round(value / gain)))
     diff = ImageChops.difference(before, after)
     # Each cell is CELL / MOTION_BLOCK blocks square.
     per = 16 // MOTION_BLOCK
