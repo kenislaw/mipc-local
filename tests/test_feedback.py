@@ -110,6 +110,23 @@ class FeedbackTests(unittest.TestCase):
         start.assert_not_called()
         self.assertIn("applies when card playback ends", self.viewer.status.get())
 
+    def test_watch_with_copy_runs_the_piped_copy(self) -> None:
+        commands: list[list[str]] = []
+
+        def open_player(command, stdin=None):
+            commands.append(command)
+            raise OSError("not started")
+
+        self.viewer.footage_dir.set(str(Path(self.folder.name) / "footage"))
+        with mock.patch("mipc_local.play.open_player", open_player):
+            self.assertFalse(
+                self.viewer._decode_stream(self.viewer._watch_gen, "ffmpeg", "rtmp://192.168.1.9/live", True)
+            )
+            self.viewer._decode_stream(self.viewer._watch_gen, "ffmpeg", "rtmp://192.168.1.9/live", False)
+        self.assertEqual(commands[0][-3:], ["-f", "nut", "pipe:1"])
+        self.assertIn("-segment_time", commands[0])
+        self.assertNotIn("-segment_time", commands[1])
+
     def test_connected_but_says_what_followed(self) -> None:
         class Session:
             def __init__(self, *_args: object) -> None:

@@ -71,6 +71,13 @@ class PictureOnlyTests(unittest.TestCase):
     def test_full_screen_is_not_stored_as_the_window_size(self) -> None:
         viewer = Viewer(self.root, config_file=self.config)
         self.root.update()
+        # On a busy machine the window's own 800 ms size timer can fire
+        # inside update() and store the size first: this test is about
+        # the full-screen flag, so drop that timer.
+        if viewer._window_job is not None:
+            self.root.after_cancel(viewer._window_job)
+            viewer._window_job = None
+        self.config.unlink(missing_ok=True)
         # The flag alone, so the test does not take over the screen.
         viewer._fullscreen = True
         viewer._store_window()

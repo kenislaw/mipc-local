@@ -23,10 +23,26 @@ PROBE_S = 600.0
 PROBE_LOOK_S = 4.0
 
 
+# Set dark level: night vision goes on at the measured room's brightness
+# plus DARK_MARGIN, and off again LEVEL_GAP above that.
+DARK_MARGIN = 5
+LEVEL_GAP = NIGHT_OFF - NIGHT_ON
+
+
+def levels_from_dark(brightness: float) -> tuple[int, int]:
+    """The on and off levels for a room measured as dark enough."""
+    on = min(max(round(brightness) + DARK_MARGIN, 5), 200)
+    return on, on + LEVEL_GAP
+
+
 class NightKeeper:
     """Decides "day" or "night" from the picture's brightness over time."""
 
-    def __init__(self) -> None:
+    def __init__(self, on: int = NIGHT_ON, off: int = NIGHT_OFF) -> None:
+        # Under ``on`` for DARK_S: night vision on. A look at ``off`` or
+        # more: off. Set dark level chooses them (#145).
+        self.on = on
+        self.off = off
         self.mode: str | None = None
         self.dark_since: float | None = None
         self.night_since = 0.0
@@ -67,11 +83,11 @@ class NightKeeper:
             if now - self.look_since < PROBE_LOOK_S:
                 return None
             self.look_since = None
-            if brightness >= NIGHT_OFF:
+            if brightness >= self.off:
                 self.reason = "the room is light"
                 return None
             return self._night(now, "the room is dark")
-        if brightness < NIGHT_ON:
+        if brightness < self.on:
             if self.dark_since is None:
                 self.dark_since = now
             if now - self.dark_since >= DARK_S:
