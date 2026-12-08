@@ -1204,11 +1204,12 @@ class CardAudio:
         path: str,
         level: Callable[[], int],
         playing: threading.Event,
-        problem: Callable[[str], None] | None = None,
     ) -> None:
         self.path = path
-        # Called from the sound thread when no sound can play (#157).
-        self._problem = problem
+        # Why no sound can play, set by the sound thread and read by the
+        # window's clock on its own thread: the sound thread never calls
+        # into Tk, which could stall a stop() that joins it (#162 review).
+        self.problem = ""
         self._level = level
         self._playing = playing
         self._quit = threading.Event()
@@ -1223,8 +1224,7 @@ class CardAudio:
         self._ready.wait(2)
 
     def _say(self, text: str) -> None:
-        if self._problem is not None:
-            self._problem(text)
+        self.problem = text
 
     def stop(self) -> None:
         self._quit.set()
@@ -1483,18 +1483,15 @@ class FootageWindow:
             return f"Sound {self._level}% ({self._sound_note})"
         return f"Sound {self._level}%"
 
-    def _sound_later(self, text: str, generation: int) -> None:
-        def show() -> None:
-            # Only the play that asked, and only a clip with sound.
-            if generation != self._play_gen or self._sound_note:
-                return
-            self._sound_note = text
-            self.sound.set(self._sound_text())
-
-        try:
-            self.window.after(0, show)
-        except tk.TclError:
+    def _sound_check(self) -> None:
+        """Show why the current play's sound cannot play, once, and
+        never over the clip's own "none in this clip"."""
+        with self._lock:
+            audio = self._audio
+        if audio is None or not audio.problem or self._sound_note:
             return
+        self._sound_note = audio.problem
+        self.sound.set(self._sound_text())
 
     def _status_line(self) -> str:
         if self._clips:
@@ -1659,6 +1656,7 @@ class FootageWindow:
             return
         if self._alive and self._run.is_set():
             self._advance(time.monotonic())
+        self._sound_check()
         self._draw_now()
         if not self._hovering:
             self.when.set(self._now_text())
@@ -1797,6 +1795,8 @@ class FootageWindow:
         cover = local_at(local_clips(self.folder), moment)
         self._play_gen += 1
         generation = self._play_gen
+        self._sound_note = ""
+        self.sound.set(self._sound_text())
         self._frame_at = 0.0
         with self._lock:
             previous = self._player
@@ -1931,12 +1931,7 @@ class FootageWindow:
         reader: threading.Thread | None = None
         audio: CardAudio | None = None
         if pipe:
-            audio = CardAudio(
-                pipe,
-                lambda: self._level,
-                self._run,
-                lambda text, gen=generation: self._sound_later(text, gen),
-            )
+            audio = CardAudio(pipe, lambda: self._level, self._run)
             audio.start()
         with self._lock:
             if generation != self._play_gen:
