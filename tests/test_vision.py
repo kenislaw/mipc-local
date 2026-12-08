@@ -29,7 +29,7 @@ class ShiftTests(unittest.TestCase):
     def test_the_search_reaches_as_far_up_as_down(self) -> None:
         from test_positions import Camera
 
-        from mipc_local.vision import MAX_DY, measure_shift, thumb
+        from mipc_local.vision import measure_shift, thumb
 
         # 115 world steps are 23 thumbnail pixels: up and down must
         # read the same size. Up stopped at 22 before (#175).
@@ -40,8 +40,8 @@ class ShiftTests(unittest.TestCase):
             camera.at = (300, y)
             dx, dy, _cost, _still = measure_shift(middle, thumb(*camera.frame()))
             found.append(dy)
-        self.assertEqual(found[0], -found[1])
-        self.assertLessEqual(abs(found[0]), MAX_DY + 1)
+        # Exactly: a search that stops short reads 22 both ways.
+        self.assertEqual(found, [23, -23])
 
     def test_unrelated_pictures_are_not_trusted(self) -> None:
         dx, dy, cost, still = measure_shift(view(0, 0), view(800, 280))
