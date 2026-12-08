@@ -1111,6 +1111,11 @@ class _Speaker:
         self._ok = opened == 0
         self._busy: list[tuple[object, _WaveHeader]] = []
 
+    @property
+    def ok(self) -> bool:
+        """Whether a sound device opened. Off Windows there is none."""
+        return self._ok
+
     def write(self, payload: bytes) -> None:
         """Queue sound. Drop a chunk rather than block the picture."""
         if not self._ok or not payload or self._winmm is None:
@@ -1199,8 +1204,11 @@ class CardAudio:
         path: str,
         level: Callable[[], int],
         playing: threading.Event,
+        problem: Callable[[str], None] | None = None,
     ) -> None:
         self.path = path
+        # Called from the sound thread when no sound can play (#157).
+        self._problem = problem
         self._level = level
         self._playing = playing
         self._quit = threading.Event()
@@ -1213,6 +1221,10 @@ class CardAudio:
     def start(self) -> None:
         self._thread.start()
         self._ready.wait(2)
+
+    def _say(self, text: str) -> None:
+        if self._problem is not None:
+            self._problem(text)
 
     def stop(self) -> None:
         self._quit.set()
@@ -1232,9 +1244,12 @@ class CardAudio:
         self._handle = handle
         self._ready.set()
         if handle is None:
+            self._say("no sound: the sound pipe did not open")
             return
         kernel = _kernel()
         speaker = _Speaker()
+        if not speaker.ok:
+            self._say("no sound device")
         leftover = b""
         try:
             kernel.ConnectNamedPipe(handle, None)
@@ -1300,6 +1315,7 @@ class FootageWindow:
         self.when = tk.StringVar(value="")
         self.volume = tk.IntVar(value=70)
         self.sound = tk.StringVar(value="Sound 70%")
+        self._sound_note = ""
         self.motion = tk.StringVar(value="Sampled still")
         self._motion = MotionMeter()
         self._from_copy = False
@@ -1459,7 +1475,26 @@ class FootageWindow:
         if level > 100:
             level = 100
         self._level = level
-        self.sound.set(f"Sound {level}%")
+        self.sound.set(self._sound_text())
+
+    def _sound_text(self) -> str:
+        """The level, and why nothing plays when nothing does (#157)."""
+        if self._sound_note:
+            return f"Sound {self._level}% ({self._sound_note})"
+        return f"Sound {self._level}%"
+
+    def _sound_later(self, text: str, generation: int) -> None:
+        def show() -> None:
+            # Only the play that asked, and only a clip with sound.
+            if generation != self._play_gen or self._sound_note:
+                return
+            self._sound_note = text
+            self.sound.set(self._sound_text())
+
+        try:
+            self.window.after(0, show)
+        except tk.TclError:
+            return
 
     def _status_line(self) -> str:
         if self._clips:
@@ -1792,6 +1827,8 @@ class FootageWindow:
         # The last clip's motion and picture do not belong to this one.
         self.motion.set("Sampled still")
         try:
+            self._sound_note = "" if _file_has_audio(saved.path) else "none in this clip"
+            self.sound.set(self._sound_text())
             command = file_command(
                 ffmpeg, saved.path, self.folder, seek, pipe
             )
@@ -1894,7 +1931,12 @@ class FootageWindow:
         reader: threading.Thread | None = None
         audio: CardAudio | None = None
         if pipe:
-            audio = CardAudio(pipe, lambda: self._level, self._run)
+            audio = CardAudio(
+                pipe,
+                lambda: self._level,
+                self._run,
+                lambda text, gen=generation: self._sound_later(text, gen),
+            )
             audio.start()
         with self._lock:
             if generation != self._play_gen:
@@ -1990,6 +2032,14 @@ class FootageWindow:
 
             while generation == self._play_gen:
                 if not self._run.wait(0.2):
+                    # Paused: a player that failed meanwhile is said now,
+                    # not on resume (#157). A clean exit near the end
+                    # leaves its last frames to play.
+                    if player.poll() not in (None, 0):
+                        self._fail_later(
+                            "Playback stopped: ffmpeg ended while paused", generation
+                        )
+                        return
                     continue
                 if generation != self._play_gen:
                     break
