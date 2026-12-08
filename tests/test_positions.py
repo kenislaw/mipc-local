@@ -303,11 +303,11 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.at = (350, 27)
         self.camera.at = (350, 27)
         self.viewer._speed = (54.0, 28.7)
-        self.viewer._spots = {1: (100_000, 27)}
+        self.viewer._spots = {1: (100_000, 999)}
         self.viewer.go_position(1)
         self.drain()
-        self.assertEqual(self.camera.calls[0][1:3], (90, 0))
-        self.assertEqual(self.viewer._aim.at[0], 440)
+        self.assertEqual(self.camera.calls[0][1:3], (90, 17))
+        self.assertEqual(self.viewer._aim.at, (440, 44))
 
     def test_empty_slot_and_no_connection(self) -> None:
         self.viewer.go_position(2)
