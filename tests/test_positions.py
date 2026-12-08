@@ -276,6 +276,39 @@ class ViewerPositionTests(unittest.TestCase):
         outward = [c for c in self.camera.calls if c[1] >= 0 and c[2] >= 0]
         self.assertTrue(all(c[1] <= STEP_X and c[2] <= STEP_Y for c in outward))
 
+    def test_go_after_calibrate_is_one_move(self) -> None:
+        self.viewer._aim.far = (440, 44)
+        self.viewer._aim.at = (350, 27)
+        self.camera.at = (350, 27)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._spots = {1: (100, 27)}
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(self.camera.at, (100, 27))
+        self.assertEqual(self.camera.calls[0][1:3], (-250, 0))
+
+    def test_one_move_waits_for_the_whole_turn(self) -> None:
+        self.viewer._aim.far = (440, 44)
+        self.viewer._aim.at = (350, 27)
+        self.camera.at = (350, 27)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._spots = {1: (100, 27)}
+        self.viewer.go_position(1)
+        # 250 steps at 54 a second: still turning at 4.5 s.
+        self.drain(limit=4.5)
+        self.assertIsNotNone(self.viewer._route)
+
+    def test_a_position_past_the_range_stops_at_the_range(self) -> None:
+        self.viewer._aim.far = (440, 44)
+        self.viewer._aim.at = (350, 27)
+        self.camera.at = (350, 27)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._spots = {1: (100_000, 999)}
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(self.camera.calls[0][1:3], (90, 17))
+        self.assertEqual(self.viewer._aim.at, (440, 44))
+
     def test_empty_slot_and_no_connection(self) -> None:
         self.viewer.go_position(2)
         self.assertEqual(
@@ -582,6 +615,10 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.go_home()
         self.drain()
         self.assertEqual(self.camera.at, (350, 100))
+        # The range alone, with no measured speed: still split (#167).
+        self.assertTrue(
+            all(abs(c[1]) <= STEP_X and abs(c[2]) <= STEP_Y for c in self.camera.calls)
+        )
         self.assertEqual(self.viewer.status.get(), "At home, the middle of the range")
 
     def test_restart_asks_then_forgets_the_aim(self) -> None:
