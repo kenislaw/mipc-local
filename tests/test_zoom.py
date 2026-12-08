@@ -100,6 +100,22 @@ class ViewerZoomTests(unittest.TestCase):
         self.drag((left + 100, top), (left, top))
         self.assertGreater(self.viewer._placed[4][0], 0)
 
+    def test_a_vertical_drag_uses_the_height_scale(self) -> None:
+        # A 16:9 picture: the vertical scale differs from the horizontal.
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top, shown_w, shown_h, crop = self.viewer._placed
+        self.drag((left + 100, top + 100), (left + 100, top + 120))
+        moved = crop[1] - self.viewer._placed[4][1]
+        self.assertAlmostEqual(moved, 20 * (crop[3] - crop[1]) / shown_h, delta=1.5)
+
+    def test_a_press_at_the_whole_picture_does_nothing(self) -> None:
+        left, top = self.viewer._placed[:2]
+        result = self.viewer._zone_press(mock.Mock(x=left + 10, y=top + 10))
+        self.assertIsNone(result)
+        self.assertIsNone(self.viewer._pan_from)
+        self.assertEqual(str(self.viewer.stage.cget("cursor")), "")
+
     def test_no_drag_at_the_whole_picture_or_while_editing_zones(self) -> None:
         left, top, shown_w, _h, _crop = self.viewer._placed
         self.drag((left + 100, top + 100), (left + 300, top + 100))
