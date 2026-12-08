@@ -65,7 +65,10 @@ class MotionLog:
             ):
                 self._pruned_at = self.last
                 _prune(path, self.last - KEEP_S)
-        except OSError:
+        except (OSError, ValueError):
+            # A log edited into bytes that are not UTF-8 raises a
+            # ValueError: it must not stop Watch or the window closing
+            # (#188).
             return
 
 
