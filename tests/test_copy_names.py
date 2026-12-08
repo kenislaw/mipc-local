@@ -48,6 +48,46 @@ class CopyNameTests(unittest.TestCase):
             self.assertEqual(saved_copies(folder), (a, b))
             self.assertEqual([c.start for c in local_clips(folder)], [older, newer])
 
+    def test_order_is_by_start_where_names_disagree(self) -> None:
+        # A UTC name sorts after a local one of a later start west of UTC
+        # (and before east of it): only the start gives the order.
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            older = time.mktime((2026, 12, 8, 9, 0, 0, 0, 0, -1))
+            newer = older + 3600
+            a = folder / time.strftime("%Y%m%d-%H%M%SZ.mp4", time.gmtime(older))
+            b = folder / time.strftime("%Y%m%d-%H%M%S.mp4", time.localtime(newer))
+            c = folder / time.strftime("%Y%m%d-%H%M%SZ.mp4", time.gmtime(newer + 3600))
+            d = folder / time.strftime("%Y%m%d-%H%M%S.mp4", time.localtime(older - 3600))
+            for path in (a, b, c, d):
+                path.write_bytes(b"x" * 2048)
+            self.assertEqual(saved_copies(folder), (d, a, b, c))
+            # The drive is full: the reserve pass takes the oldest first.
+            frees = iter([0, 0, 10**15])
+            prune(folder, now=newer + 40 * 3600, keep_days=30, reserve=10,
+                  free_bytes=lambda _root: next(frees))
+            self.assertEqual(saved_copies(folder), (b, c))
+
+    def test_a_name_from_a_clock_ahead_is_aged_by_its_file_time(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            now = time.time()
+            ahead = folder / time.strftime("%Y%m%d-%H%M%SZ.mp4", time.gmtime(now + 400 * 86400))
+            ahead.write_bytes(b"x" * 2048)
+            self.assertIsNone(recorded_at(ahead.name))
+            os.utime(ahead, (now - 40 * 86400, now - 40 * 86400))
+            prune(folder, now=now, free_bytes=lambda _root: 10**15)
+            self.assertFalse(ahead.exists())
+
+    def test_open_player_passes_the_environment(self) -> None:
+        from unittest import mock
+
+        from mipc_local import play
+
+        with mock.patch.object(play.subprocess, "Popen") as popen:
+            play.open_player(["ffmpeg"], env={"TZ": "UTC0"})
+        self.assertEqual(popen.call_args.kwargs["env"], {"TZ": "UTC0"})
+
     def test_age_is_by_the_recorded_start_not_the_file_time(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)

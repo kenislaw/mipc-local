@@ -964,13 +964,15 @@ class WatchPaceTests(unittest.TestCase):
             view.session = Cam()
             play.find_ffmpeg = found
             opened: list[float] = []
+            envs: list[dict[str, str] | None] = []
 
             def open_player(
                 command: list[str],
                 stdin: BinaryIO | int | None = None,
                 env: dict[str, str] | None = None,
             ) -> subprocess.Popen[bytes]:
-                del command, stdin, env
+                del command, stdin
+                envs.append(env)
                 opened.append(time.monotonic())
                 view._copy_gen += 1
                 raise OSError("stopped")
@@ -983,6 +985,8 @@ class WatchPaceTests(unittest.TestCase):
             view._copy_loop(1)
             self.assertEqual(len(opened), 1)
             self.assertGreaterEqual(opened[0], start + 0.2)
+            # The copy names its files in UTC (#186).
+            self.assertEqual(envs[0]["TZ"], "UTC0")
             stopped: list[subprocess.Popen[bytes]] = []
 
             def open_late(

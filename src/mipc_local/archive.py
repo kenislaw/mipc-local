@@ -60,10 +60,16 @@ def recorded_at(name: str) -> float | None:
     try:
         parsed = time.strptime(name[:15], "%Y%m%d-%H%M%S")
         if name[15] == "Z":
-            return float(calendar.timegm(parsed))
-        return time.mktime(parsed)
+            start = float(calendar.timegm(parsed))
+        else:
+            start = time.mktime(parsed)
     except (ValueError, OverflowError):
         return None
+    # A name more than a day ahead came from a clock that ran ahead: as
+    # good as no date, so the file time ages it (#187 review).
+    if start > time.time() + 24 * 60 * 60:
+        return None
+    return start
 
 
 def _in_time_order(path: Path) -> tuple[float, str]:
@@ -227,7 +233,7 @@ def finalize_command(ffmpeg: str, source: Path, dest: Path) -> list[str]:
 
 
 def saved_copies(folder: Path) -> tuple[Path, ...]:
-    """Dated mp4 copies of at least 1024 bytes, oldest name first."""
+    """Dated mp4 copies of at least 1024 bytes, oldest recording first."""
     if not folder.is_dir():
         return ()
     found: list[Path] = []
