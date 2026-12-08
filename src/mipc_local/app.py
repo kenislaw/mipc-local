@@ -743,7 +743,7 @@ class Viewer:
         self._frame_lock = threading.Lock()
         self._web_at = 0.0
         self._web_seq = 0
-        self._web_raw: tuple[bytes, int, int] | None = None
+        self._web_raw: "Image.Image | None" = None
         self._web_jpeg = b""
         self._web_sent = -1
         self._picture = None
@@ -3623,10 +3623,12 @@ class Viewer:
         if now - self._web_at < 0.2:
             return
         self._web_at = now
-        raw = image.tobytes()
+        # The image itself, not a copy of its 2.7 MB of bytes: nothing
+        # changes a frame's image after it is made, and only a browser
+        # asking for a picture pays for the JPEG (#197).
         with self._frame_lock:
             self._web_seq += 1
-            self._web_raw = (raw, image.size[0], image.size[1])
+            self._web_raw = image
 
     def _on_stage(self, event: tk.Event) -> None:
         if event.widget is not self.stage or self._picture is None:
@@ -3669,7 +3671,6 @@ class Viewer:
             frame = self._picture
         else:
             frame = self._picture.resize(size, method, reducing_gap=2.0)
-        self._photo = ImageTk.PhotoImage(frame)
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
         self._placed = (
@@ -3679,14 +3680,25 @@ class Viewer:
             frame.height,
             crop,
         )
+        # One Tk image and one canvas item, the new frame pasted in: a new
+        # image and item for every frame cost most of the frame (#197).
+        photo = self._photo
+        if photo is None or (photo.width(), photo.height()) != frame.size:
+            self._photo = ImageTk.PhotoImage(frame)
+            self.stage.delete("picture")
+            self.stage.create_image(
+                center_x,
+                center_y,
+                image=self._photo,
+                anchor="center",
+                tags="picture",
+            )
+            self.stage.tag_lower("picture")
+        else:
+            photo.paste(frame)
+            self.stage.coords("picture", center_x, center_y)
+        # The motion box is drawn again over it.
         self.stage.delete("pic")
-        self.stage.create_image(
-            center_x,
-            center_y,
-            image=self._photo,
-            anchor="center",
-            tags="pic",
-        )
         self._draw_motion(frame.size, center_x, center_y, crop)
         self._draw_zones()
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
@@ -4508,10 +4520,12 @@ class Viewer:
 
         self._frame_at = time.monotonic()
         self._last_frame = (data, width, height)
+        # One image of the frame for the meter and the window (#197).
+        picture = Image.frombytes("RGB", (width, height), data)
         self._switch_tick(data, width, height, self._frame_at)
         self._night_tick(data, width, height)
         self._motion_pct = self._motion.read(
-            data, time.monotonic(), width, height
+            data, time.monotonic(), width, height, picture
         )
         if self._route is not None:
             self._route_pct = self._route_meter.read(
@@ -4540,7 +4554,7 @@ class Viewer:
         ):
             self._on_motion()
         self._frame_size = (width, height)
-        self._present(Image.frombytes("RGB", (width, height), data))
+        self._present(picture)
 
     def _watch_error(self, exc: BaseException, gen: int) -> None:
         if gen != self._watch_gen:
@@ -5229,10 +5243,8 @@ class Viewer:
                 return None
             if self._web_sent == seq and self._web_jpeg:
                 return self._web_jpeg
-        from PIL import Image
-
-        payload, width, height = raw
-        image = Image.frombytes("RGB", (width, height), payload)
+        width, height = raw.size
+        image = raw.copy()
         image.thumbnail((1280, 720))
         box = self._motion_box
         if box is not None and width > 0 and height > 0:
