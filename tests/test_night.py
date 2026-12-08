@@ -282,7 +282,10 @@ class ViewerNightTests(unittest.TestCase):
         self.viewer.session = Refusing()
         self.calibrate()
         self.assertIsNone(self.viewer._calibrating)
-        self.assertEqual(self.scheduled, [])
+        # No sample: at most the read-back of the refused change (#155).
+        self.assertEqual(
+            [fn for fn in self.scheduled if fn != self.viewer._reread_hardware], []
+        )
         self.assertEqual(self.viewer.status.get(), "refused")
 
     def test_set_dark_level_needs_a_picture(self) -> None:
