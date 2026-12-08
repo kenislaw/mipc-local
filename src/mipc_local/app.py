@@ -1229,8 +1229,10 @@ class Viewer:
         self._scale_job = None
         pending = set(self._scale_pending)
         self._scale_pending.clear()
-        self._save_sliders()
+        saved = self._save_sliders()
         if self.session is None:
+            if pending and saved:
+                self.status.set("Saved on this PC; sent to the camera on Connect")
             return
         if "image" in pending:
             self._apply_image("Picture saved")
@@ -1488,17 +1490,25 @@ class Viewer:
             key: int(var.get()) for key, var in self._slider_map().items()
         }
 
-    def _save_sliders(self) -> None:
+    def _save_setting(self, **values: object) -> bool:
+        """Save one change to the settings file; say so when it fails."""
         try:
             save_config(
                 self.config_file,
                 self.host.get().strip(),
                 self.username.get().strip(),
-                sliders=self._slider_payload(),
+                **values,
             )
-        except (OSError, ValueError):
-            return
+        except (OSError, ValueError) as exc:
+            self.status.set(f"Settings file not saved: {_status_text(exc)}")
+            return False
+        return True
+
+    def _save_sliders(self) -> bool:
+        if not self._save_setting(sliders=self._slider_payload()):
+            return False
         self._pending_sliders = self._slider_payload()
+        return True
 
     def _sliders_match(self, state: object, chosen: dict[str, int]) -> bool:
         image = getattr(state, "image")
@@ -1580,12 +1590,16 @@ class Viewer:
             if self._scale_job is not None:
                 self.root.after_cancel(self._scale_job)
                 self._scale_job = None
-        self._save_sliders()
+        saved = self._save_sliders()
         if self.session is None:
-            self.status.set("Defaults saved")
+            if saved:
+                self.status.set("Defaults saved; sent to the camera on Connect")
             return
         note = self._push_sliders()
-        self.status.set(note or "Defaults saved")
+        if note:
+            self.status.set(note)
+        elif saved:
+            self.status.set("Defaults saved")
 
     def _footage_path(self) -> Path:
         text = self.footage_dir.get().strip()
@@ -1609,20 +1623,13 @@ class Viewer:
             self.status.set("Choose a folder on this PC")
             return
         self.footage_dir.set(str(Path(chosen)))
-        self._save_folder()
+        saved = self._save_folder()
         self._retarget_footage()
-        self.status.set("Folder saved. The next copy uses it.")
+        if saved:
+            self.status.set("Folder saved. The next copy uses it.")
 
-    def _save_folder(self) -> None:
-        try:
-            save_config(
-                self.config_file,
-                self.host.get().strip(),
-                self.username.get().strip(),
-                footage_dir=self.footage_dir.get(),
-            )
-        except (OSError, ValueError):
-            return
+    def _save_folder(self) -> bool:
+        return self._save_setting(footage_dir=self.footage_dir.get())
 
     def _retarget_footage(self) -> None:
         current = getattr(self, "_footage", None)
@@ -1639,14 +1646,8 @@ class Viewer:
         notice = self._open_notice("Picture", "Loading...")
         opened = time.monotonic()
         try:
-            try:
-                save_config(
-                    self.config_file,
-                    self.host.get().strip(),
-                    self.username.get().strip(),
-                    picture_size=_picture_name(self.picture.get()),
-                )
-            except (OSError, ValueError):
+            if not self._save_setting(picture_size=_picture_name(self.picture.get())):
+                # The size did not change: the stream stays as it was.
                 return
             playing = (
                 self._player is not None
@@ -1920,7 +1921,10 @@ class Viewer:
         self._load_positions()
         if getattr(self, "_destroyed", False):
             return
-        self.status.set(save_error or note or "Connected")
+        if save_error or note:
+            self.status.set(f"Connected, but: {save_error or note}")
+        else:
+            self.status.set("Connected")
         if (
             self.watch.get()
             and hasattr(session, "stream_url")
@@ -2007,7 +2011,11 @@ class Viewer:
             return
         from pathlib import Path
 
-        Path(path).write_bytes(self._jpeg)
+        try:
+            Path(path).write_bytes(self._jpeg)
+        except OSError as exc:
+            self.status.set(f"Not saved: {_status_text(exc)}")
+            return
         self.status.set(f"Saved {path}")
 
     def nudge(self, tilt_x, tilt_y):
@@ -3285,15 +3293,7 @@ class Viewer:
 
     def _apply_view(self) -> None:
         self._show_panels()
-        try:
-            save_config(
-                self.config_file,
-                self.host.get().strip(),
-                self.username.get().strip(),
-                only_picture=bool(self.picture_only.get()),
-            )
-        except (OSError, ValueError):
-            return
+        self._save_setting(only_picture=bool(self.picture_only.get()))
 
     def _toggle_view(self, _event: object = None) -> str:
         if self.edit_zones.get():
@@ -3486,7 +3486,8 @@ class Viewer:
         if gen != self._watch_gen:
             return
         self._show(data)
-        self._watch_say("Reconnecting stream")
+        reason = getattr(self, "_stream_reason", "")
+        self._watch_say(f"Reconnecting stream ({reason})" if reason else "Reconnecting stream")
 
     def _jpeg_loop(self, gen: int, note: str | None = None) -> None:
         while gen == self._watch_gen:
@@ -3514,6 +3515,8 @@ class Viewer:
     def _stream_loop(self, gen: int, copying: bool) -> bool:
         from mipc_local.play import find_ffmpeg
 
+        # Each attempt gives its own reason, or none.
+        self._stream_reason = ""
         ffmpeg = find_ffmpeg()
         if ffmpeg is None or self.session is None:
             return False
@@ -3526,7 +3529,8 @@ class Viewer:
                 if gen != self._watch_gen or self.session is None:
                     return True
                 url = self.session.stream_url(token)
-        except Exception:
+        except Exception as exc:
+            self._stream_reason = _status_text(exc)
             return False
         return self._decode_stream(gen, ffmpeg, url, copying)
 
@@ -3610,6 +3614,9 @@ class Viewer:
 
         def give_up() -> None:
             if "size" not in found:
+                self._stream_reason = (
+                    f"no picture from the camera in {START_TIMEOUT_S} s"
+                )
                 terminate_player(source)
                 if source is not player:
                     terminate_player(player)
@@ -3636,6 +3643,7 @@ class Viewer:
             width, height = found["size"]
             self._copy_live = copying
             self._stream_went_live = True
+            self._stream_reason = ""
             needed = frame_bytes(width, height)
             while gen == self._watch_gen and not self._watch_stop.is_set():
                 payload = next_frame(pending, source.stdout, needed)
@@ -3807,26 +3815,34 @@ class Viewer:
             minutes = 30
         return segment_choice({"segment_minutes": minutes})
 
-    def _save_archive(self) -> None:
-        try:
-            save_config(
-                self.config_file,
-                self.host.get().strip(),
-                self.username.get().strip(),
-                segment=self._minutes(),
-                copy=bool(self.copy_pc.get()),
-            )
-        except (OSError, ValueError):
-            return
+    def _save_archive(self) -> bool:
+        return self._save_setting(
+            segment=self._minutes(), copy=bool(self.copy_pc.get())
+        )
 
     def _apply_copy(self) -> None:
-        self._save_archive()
+        # Items 1 and 2 of #143: a Copy or file-length change says what
+        # it does, as it can stop the picture for a few seconds.
+        if not self._save_archive():
+            return
+        copying = bool(self.copy_pc.get())
+        what = (
+            f"Copy to this PC on, {self._minutes()} min files"
+            if copying
+            else "Copy to this PC off"
+        )
         if self.session is None:
+            self.status.set(f"{what}: starts after Connect")
             return
         if self.watch.get():
+            if self._card:
+                self.status.set(f"{what}: applies when card playback ends")
+                return
+            self.status.set(f"{what}: restarting the picture")
             self._start_watch()
             return
         self._sync_copy()
+        self.status.set(what)
 
     def _sync_copy(self) -> None:
         if self.watch.get():
@@ -4215,12 +4231,11 @@ class Viewer:
         return str(self.web_invoke(run))
 
     def _web_percent(self, text: str) -> int | None:
-        if not text.isdigit():
+        if not text.isdecimal() or not text.isascii() or int(text) > 100:
+            # Item 6 of #143: say why nothing changed.
+            self.status.set("Level must be a whole number from 0 to 100")
             return None
-        value = int(text)
-        if value > 100:
-            return None
-        return value
+        return int(text)
 
     def _web_action(self, action: str, form: dict[str, str]) -> None:
         if action == "watch":
@@ -4307,7 +4322,13 @@ class Viewer:
             self.record.set(form.get("value") == "1")
             self._apply_record()
             return
-        if action in ("format", "repair", "mount", "umount"):
+        if action in ("format", "repair", "umount"):
+            # These ask for a confirm, which would open on the PC and hold
+            # the browser's request: they stay in the window (#143).
+            name = "Unmount" if action == "umount" else action.capitalize()
+            self.status.set(f"{name} asks for a confirm: use the window on the PC")
+            return
+        if action == "mount":
             self._disk_action(action)
             return
         if action == "brightness":
@@ -4384,9 +4405,13 @@ class Viewer:
             self.status.set("Take a snapshot first")
             return
         folder = self._footage_path()
-        folder.mkdir(parents=True, exist_ok=True)
         name = time.strftime("snapshot-%Y%m%d-%H%M%S.jpg")
-        (folder / name).write_bytes(self._jpeg)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(self._jpeg)
+        except OSError as exc:
+            self.status.set(f"Not saved: {_status_text(exc)}")
+            return
         self.status.set("Saved " + name)
 
     def web_jpeg(self) -> bytes | None:

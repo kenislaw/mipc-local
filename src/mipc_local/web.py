@@ -226,10 +226,13 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
     picture = (
         "<img src=\"/live\" alt=\"Live picture\">"
         f"<p id=\"status\">{status}</p>"
-        "<script>setInterval(function(){fetch('/state').then(function(r)"
-        "{return r.json()}).then(function(d){var el="
-        "document.getElementById('status');if(el)el.textContent="
-        "d.status||'';}).catch(function(){})},2000)</script>"
+        "<script>setInterval(function(){var el="
+        "document.getElementById('status');fetch('/state').then(function(r)"
+        "{if(r.status===401){throw new Error('out')}return r.json()})"
+        ".then(function(d){if(el)el.textContent=d.status||'';})"
+        ".catch(function(e){if(el)el.textContent=e.message==='out'?"
+        "'Signed out: reload the page to sign in again':"
+        "'The viewer did not answer'})},2000)</script>"
     )
     watch = "Stop watch" if state.get("watch") == "1" else "Watch"
     watch_value = "0" if state.get("watch") == "1" else "1"
@@ -303,10 +306,9 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
             "Record off" if state.get("record") == "1" else "Record on",
             _hidden("value", "0" if state.get("record") == "1" else "1"),
         ),
-        _form(csrf, "format", "Format"),
-        _form(csrf, "repair", "Repair"),
+        # Format, Repair and Unmount ask for a confirm on the PC: they
+        # are in the window only (#143).
         _form(csrf, "mount", "Mount"),
-        _form(csrf, "umount", "Unmount"),
         _level(csrf, "brightness", "Brightness", state.get("brightness", "0")),
         _level(csrf, "contrast", "Contrast", state.get("contrast", "0")),
         _level(csrf, "color", "Color", state.get("color", "0")),
@@ -537,7 +539,11 @@ class BrowserHandler(BaseHTTPRequestHandler):
             token, cookie = self._login_cookie()
             self._send(
                 401,
-                login_page("The camera refused the request", token),
+                login_page(
+                    "Not signed in. Connect in the window on the PC first, "
+                    "then use the same address, user and password.",
+                    token,
+                ),
                 "text/html; charset=utf-8",
                 cookie,
             )
