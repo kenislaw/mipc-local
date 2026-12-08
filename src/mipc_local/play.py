@@ -214,10 +214,11 @@ MOTION_CELLS = 3
 # out before comparing: an exposure step, a cloud, a slight shadow. A
 # larger change counts for the part beyond it.
 MOTION_GAIN = 1.33
-# Below this median brightness no gain is taken out (#151 review): a
-# median is whole grey levels, and one level near the floor moves
-# the gain by 1/median. At 32 that stays under the 4% mark.
-MOTION_GAIN_FLOOR = 32
+# Below this median brightness no gain is taken out (#151 review).
+MOTION_GAIN_FLOOR = 16
+# Blocks this bright or more are clipped white: they do not follow an
+# exposure change, so the gain leaves them as they are (#160 review).
+MOTION_CLIPPED = 250
 # The changed-share measure for camera moves keeps its own mark (#135).
 SHARE_MARK = 8
 
@@ -408,7 +409,9 @@ def motion_peak(
     else:
         gain = median_before / median_after
         gain = min(max(gain, 1 / MOTION_GAIN), MOTION_GAIN)
-    after = after.point(lambda value: min(255, round(value * gain)))
+    after = after.point(
+        lambda value: value if value >= MOTION_CLIPPED else min(255, round(value * gain))
+    )
     diff = ImageChops.difference(before, after)
     # Each cell is CELL / MOTION_BLOCK blocks square.
     per = 16 // MOTION_BLOCK
