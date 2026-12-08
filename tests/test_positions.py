@@ -19,7 +19,9 @@ class Camera:
     ends. The picture moves for a second after a step that turned it.
     """
 
-    def __init__(self, at=(420, 100), far=(700, 200)) -> None:
+    def __init__(self, at=(420, 100), far=(700, 200), lag=0.0) -> None:
+        # The picture shows a move this many seconds late.
+        self.lag = lag
         self.at = at
         self.far = far
         self.calls: list[tuple] = []
@@ -40,7 +42,8 @@ class Camera:
         self.at = new
 
     def motion(self) -> int:
-        return 60 if self.clock - self.moved_at < 1.0 else 0
+        since = self.clock - self.moved_at
+        return 60 if self.lag <= since < self.lag + 1.0 else 0
 
 
 class AimTests(unittest.TestCase):
@@ -73,9 +76,13 @@ class AimTests(unittest.TestCase):
             file = Path(folder) / "config.json"
             save_config(file, "h", "u", spots={1: (100, 0), 4: (300, 45)})
             self.assertEqual(stored_spots(load_config(file)), {1: (100, 0), 4: (300, 45)})
-            # A save about something else keeps them.
+            save_config(file, "h", "u", step=40, far=(700, 200))
+            # A save about something else keeps them all.
             save_config(file, "h", "u", alert=True)
-            self.assertEqual(stored_spots(load_config(file)), {1: (100, 0), 4: (300, 45)})
+            loaded = load_config(file)
+            self.assertEqual(stored_spots(loaded), {1: (100, 0), 4: (300, 45)})
+            self.assertEqual(loaded["move_step"], 40)
+            self.assertEqual(loaded["pan_range"], [700, 200])
         bad = {"positions": {
             "1": [1, 2], "0": [1, 1], "5": [1, 1], "x": [1, 1], "2": [-1, 3],
             "3": [True, 1], "4": [1, 2, 3],
@@ -140,6 +147,7 @@ class ViewerPositionTests(unittest.TestCase):
             if self.live:
                 self.viewer._frame_at = self.clock
             self.viewer._motion_pct = self.camera.motion()
+            self.viewer._route_pct = self.camera.motion()
             fn()
 
     def nudges(self) -> int:
@@ -266,7 +274,7 @@ class ViewerPositionTests(unittest.TestCase):
             labels,
             [
                 "Find the corner (once after Connect)",
-                "Calibrate: find every stop (about 2 minutes)",
+                "Calibrate: find every stop (a few minutes)",
             ]
             + [f"Store this view as position {n}" for n in range(1, 5)],
         )
@@ -386,6 +394,10 @@ class ViewerPositionTests(unittest.TestCase):
             self.assertEqual(Viewer(root, config_file=self.file).move_step.get(), "Step 80")
         finally:
             root.destroy()
+        # The box hands the keys back, so the arrows move the camera.
+        with mock.patch.object(self.viewer.stage, "focus_set") as focus:
+            self.viewer._apply_step()
+        focus.assert_called_once()
         # A value that is not offered falls back to the default.
         self.viewer.move_step.set("Step 7")
         self.viewer._apply_step()
@@ -397,8 +409,9 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         far = self.viewer._aim.far
         # Within one small step of the real stops (700, 200).
-        self.assertLessEqual(abs(far[0] - 700), 40)
-        self.assertLessEqual(abs(far[1] - 200), 15)
+        # Within half a small step of the real stops (700, 200).
+        self.assertLessEqual(abs(far[0] - 700), 20)
+        self.assertLessEqual(abs(far[1] - 200), 8)
         self.assertTrue(self.viewer.status.get().startswith("Calibrated: pan 0 to"))
         self.assertLessEqual(abs(self.camera.at[0] - 350), 40)
         self.assertLessEqual(abs(self.camera.at[1] - 100), 15)
@@ -409,6 +422,53 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.at = far
         self.viewer._aim.add(500, 500)
         self.assertEqual(self.viewer._aim.at, far)
+
+    def test_a_lagging_picture_does_not_fake_the_corner(self) -> None:
+        self.camera.lag = 2.0
+        self.viewer.find_corner()
+        self.drain()
+        self.assertEqual(self.camera.at, (0, 0))
+
+    def test_calibrate_stops_when_the_picture_goes(self) -> None:
+        self.viewer._frame_at = self.clock
+        self.viewer._aim.far = (500, 150)
+        self.viewer.calibrate()
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "x")
+        self.live = False
+        self.viewer._frame_at = -100.0
+        self.drain()
+        self.assertIn("the picture is gone", self.viewer.status.get())
+        right = [c for c in self.camera.calls if c[1:] == (40, 0)]
+        self.assertLessEqual(len(right), 1)
+        # The range it had before stays.
+        self.assertEqual(self.viewer._aim.far, (500, 150))
+
+    def test_a_failure_on_the_way_out_forgets_the_aim(self) -> None:
+        self.viewer._spots = {1: (300, 90)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "out")
+        self.camera.fail = True
+        self.drain()
+        self.assertIsNone(self.viewer._aim.at)
+        self.camera.fail = False
+        self.viewer._spots = {1: (300, 90)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["phase"] == "out")
+        self.viewer._route_cancel()
+        self.assertIsNone(self.viewer._aim.at)
+
+    def test_a_failed_hand_move_forgets_the_aim(self) -> None:
+        self.viewer._aim.home()
+        self.camera.fail = True
+        self.viewer.nudge(20, 0)
+        self.assertIsNone(self.viewer._aim.at)
+
+    def test_store_waits_for_a_hand_move(self) -> None:
+        self.viewer._aim.home()
+        self.viewer._nudging = True
+        self.viewer.store_position(1)
+        self.assertEqual(self.viewer._spots, {})
+        self.viewer._nudging = False
 
     def test_calibrate_needs_the_picture(self) -> None:
         self.viewer._frame_at = -100.0

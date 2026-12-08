@@ -285,8 +285,6 @@ def replay_open(nid: str, serial: str, token: str) -> dict[str, object]:
 POSITION_SLOTS = 4
 
 
-
-
 def _io_mode(value: str) -> str:
     if value not in IO_MODES:
         raise HardwareError("Camera did not return an input mode")
@@ -334,8 +332,6 @@ def _flatten(obj: object, prefix: str = "") -> list[tuple[str, object]]:
         else:
             parts.append((path, value))
     return parts
-
-
 
 
 def alarm_set(

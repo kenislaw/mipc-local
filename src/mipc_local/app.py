@@ -406,7 +406,9 @@ PATROL_DWELL_MS = 20_000
 # the picture lag, then SETTLE_STILL_S without motion, at most
 # SETTLE_MAX_S. Without live frames it waits BLIND_WAIT_S (#133).
 SETTLE_POLL_MS = 200
-SETTLE_MIN_S = 1.5
+# The camera's own delay is not measured: allow the 1 to 3 s the
+# owner saw before #119, so a lagging picture is not read as still.
+SETTLE_MIN_S = 3.0
 SETTLE_STILL_S = 0.8
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
@@ -541,6 +543,10 @@ class Viewer:
         self._route: dict | None = None
         self._route_gen = 0
         self._frame_at = 0.0
+        # Moves are judged on the whole picture: motion zones would hide
+        # a pan, so they have their own meter without zones.
+        self._route_meter = MotionMeter()
+        self._route_pct = 0
         self._patrol_job: str | None = None
         self._patrol_session = None
         self._patrol_next = 1
@@ -1744,6 +1750,8 @@ class Viewer:
         try:
             self._camera_call(lambda: session.nudge(tilt_x, tilt_y))
         except Exception as exc:
+            # It may have moved, or not: the count is no longer sure.
+            self._aim.lose()
             self.status.set(_status_text(exc))
             return
         finally:
@@ -1779,9 +1787,14 @@ class Viewer:
         except (OSError, ValueError) as exc:
             self.status.set(_status_text(exc))
             return
+        # Give the keys back to the picture: arrows in the box would
+        # change the step, not move the camera.
+        self.stage.focus_set()
         self.status.set(f"Arrows move {size} steps")
 
-    def go_position(self, slot: int, done=None) -> None:
+    def go_position(
+        self, slot: int, done: Callable[[], None] | None = None
+    ) -> None:
         """Turn to a stored position: to the corner, then out by its steps.
 
         The corner each time, so a step lost on the way, or a move the
@@ -1855,7 +1868,7 @@ class Viewer:
             command=self.find_corner,
         )
         menu.add_command(
-            label="Calibrate: find every stop (about 2 minutes)",
+            label="Calibrate: find every stop (a few minutes)",
             command=self.calibrate,
         )
         menu.add_separator()
@@ -1878,7 +1891,7 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
-        if self._route is not None:
+        if self._route is not None or self._nudging:
             self.status.set("Wait until the camera stops, then Store")
             return
         if self._aim.at is None:
@@ -1907,7 +1920,7 @@ class Viewer:
         target: tuple[int, int] | None,
         going: str,
         there: str,
-        done=None,
+        done: Callable[[], None] | None = None,
         calibrate: bool = False,
     ) -> None:
         """Start a move: the corner first, then sweeps or steps out.
@@ -1918,6 +1931,8 @@ class Viewer:
         """
         self._route_gen += 1
         self._aim.lose()
+        self._route_meter.reset()
+        self._route_pct = 0
         self._route = {
             "phase": "home",
             "tries": 0,
@@ -1928,6 +1943,7 @@ class Viewer:
             "there": there,
             "done": done,
             "calibrate": calibrate,
+            "old_far": self._aim.far,
             "session": self.session,
         }
         self.status.set(f"{going}: finding the corner")
@@ -1935,13 +1951,18 @@ class Viewer:
 
     def _route_cancel(self) -> None:
         self._route_gen += 1
-        if self._route is not None:
+        route = self._route
+        if route is not None:
             # Stopped half way: where the camera points is not known.
             self._aim.lose()
+            self._aim.far = route["old_far"] if self._aim.far is None else self._aim.far
         self._route = None
 
     def _route_end(self, route: dict, exc: Exception | None = None) -> None:
         self._route = None
+        if self._aim.far is None:
+            # A calibration that did not finish keeps the range it had.
+            self._aim.far = route["old_far"]
         if exc is not None:
             self._aim.lose()
             self.status.set(_status_text(exc))
@@ -2069,12 +2090,23 @@ class Viewer:
             return
         now = self._now()
         waited = now - started
+        if not self._live() and route["phase"] in ("x", "y"):
+            # A stop is only seen in the picture: without it every step
+            # would look like a move, into the stop (#134 review).
+            self._route_end(
+                route,
+                RuntimeError(
+                    "Calibrate stopped: the picture is gone. Tick Watch "
+                    "and try again"
+                ),
+            )
+            return
         if not self._live():
             if waited >= BLIND_WAIT_S:
                 self._settled(gen, True)
                 return
         else:
-            if self._motion_pct >= MOTION_MARK:
+            if self._route_pct >= MOTION_MARK:
                 moved = True
                 still_since = None
             elif still_since is None:
@@ -3016,6 +3048,10 @@ class Viewer:
         self._motion_pct = self._motion.read(
             data, time.monotonic(), width, height
         )
+        if self._route is not None:
+            self._route_pct = self._route_meter.read(
+                data, time.monotonic(), width, height
+            )
         self._motion_box = self._motion.box
         if self.motion_alert.get() and self._alert.check(
             self._motion_pct, time.monotonic()
