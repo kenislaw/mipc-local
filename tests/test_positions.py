@@ -566,6 +566,23 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIn("settled moved=False peak_share=0%", log)
         self.assertIn("done", log)
 
+    def test_the_log_holds_no_address_or_serial(self) -> None:
+        self.viewer._spots = {1: (100, 0)}
+
+        def leak(_x: int, _y: int) -> None:
+            raise RuntimeError(
+                "HTTPConnectionPool(host='192.168.1.9'): /ccm/ccm_ptz_ctl.js"
+                "?dsess_sn=TESTSERIAL0042&dsess_nid=nid-secret"
+            )
+
+        self.camera.nudge = leak
+        self.viewer.go_position(1)
+        self.drain()
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        for secret in ("192.168.1.9", "TESTSERIAL0042", "nid-secret"):
+            self.assertNotIn(secret, log)
+        self.assertIn("end RuntimeError", log)
+
     def test_a_new_move_during_calibrate_keeps_the_old_range(self) -> None:
         self.viewer._frame_at = self.clock
         self.viewer._aim.far = (500, 150)

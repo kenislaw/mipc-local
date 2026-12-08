@@ -1980,6 +1980,7 @@ class Viewer:
         self._route_gen += 1
         route = self._route
         if route is not None:
+            self._log_move("cancelled")
             # Stopped half way: where the camera points is not known.
             self._aim.lose()
             if self._aim.far is None:
@@ -1988,7 +1989,9 @@ class Viewer:
 
     def _route_end(self, route: dict, exc: Exception | None = None) -> None:
         self._route = None
-        self._log_move(f"end {exc or 'stopped'}")
+        # The kind only: a camera error carries the request URL, with the
+        # camera's address and serial, and a save error the user's path.
+        self._log_move(f"end {type(exc).__name__ if exc else 'stopped'}")
         if self._aim.far is None:
             # A calibration that did not finish keeps the range it had.
             self._aim.far = route["old_far"]
@@ -2136,7 +2139,7 @@ class Viewer:
                 path.unlink()
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+                handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
         except OSError:
             return
 
