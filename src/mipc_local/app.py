@@ -488,6 +488,8 @@ DARK_MAX = 100
 
 # How often the picture's brightness is measured for night vision.
 NIGHT_CHECK_S = 2.0
+# After a failed night vision send, wait this long before the next try.
+NIGHT_RETRY_S = 30.0
 # After a switch this PC made, the picture changes on its own: no motion
 # alert for this long after the camera took the switch.
 NIGHT_QUIET_S = 8.0
@@ -1272,14 +1274,17 @@ class Viewer:
             if pending and saved:
                 self.status.set("Saved on this PC; sent to the camera on Connect")
             return
-        if "image" in pending:
-            self._apply_image("Picture saved")
-        if "mic" in pending:
-            self._apply_mic()
-        if "speaker" in pending:
-            self._apply_speaker()
-        if "motion" in pending:
-            self._apply_motion()
+        def send() -> None:
+            if "image" in pending:
+                self._apply_image("Picture saved")
+            if "mic" in pending:
+                self._apply_mic()
+            if "speaker" in pending:
+                self._apply_speaker()
+            if "motion" in pending:
+                self._apply_motion()
+
+        self._keep_save_failure(saved, send)
 
     def _image_setup(self) -> ImageSetup:
         if self._calibrating is not None:
@@ -1517,9 +1522,13 @@ class Viewer:
                 lambda: self.session.set_image(setup), status, reread=False
             )
             if not sent:
-                # Try again from the next frame rather than trust a mode
-                # the camera never took.
+                # Try again later rather than trust a mode the camera
+                # never took; not on every check, which would send and
+                # log every 2 s while the camera refuses.
                 self._night_keeper.lost()
+                self._night_checked = (
+                    time.monotonic() + NIGHT_RETRY_S - NIGHT_CHECK_S
+                )
                 return
             now = time.monotonic()
             self._night_keeper.sent(now)
@@ -1711,10 +1720,18 @@ class Viewer:
         return True
 
     def _save_sliders(self) -> bool:
-        if not self._save_setting(sliders=self._slider_payload()):
-            return False
+        # The levels chosen are what the next Connect sends, whether or
+        # not the settings file took them.
         self._pending_sliders = self._slider_payload()
-        return True
+        return self._save_setting(sliders=self._pending_sliders)
+
+    def _keep_save_failure(self, saved: bool, send: Callable[[], object]) -> None:
+        """Send a change; a failed settings save stays in the message."""
+        failure = "" if saved else self.status.get()
+        send()
+        now = self.status.get()
+        if failure and now != failure:
+            self.status.set(f"{now}; {failure[0].lower()}{failure[1:]}")
 
     def _sliders_match(self, state: object, chosen: dict[str, int]) -> bool:
         image = getattr(state, "image")
@@ -1805,11 +1822,11 @@ class Viewer:
             if saved:
                 self.status.set("Defaults saved; sent to the camera on Connect")
             return
-        note = self._push_sliders()
-        if note:
-            self.status.set(note)
-        elif saved:
-            self.status.set("Defaults saved")
+        def send() -> None:
+            note = self._push_sliders()
+            self.status.set(note or "Defaults saved")
+
+        self._keep_save_failure(saved, send)
 
     def _footage_path(self) -> Path:
         text = self.footage_dir.get().strip()
@@ -4523,8 +4540,7 @@ class Viewer:
             if level_now is None:
                 return
             self.mic_level.set(level_now)
-            self._save_sliders()
-            self._apply_mic()
+            self._keep_save_failure(self._save_sliders(), self._apply_mic)
             return
         if action == "mic_mute":
             self.mic_mute.set(form.get("value") == "1")
@@ -4535,8 +4551,7 @@ class Viewer:
             if level_now is None:
                 return
             self.speaker_level.set(level_now)
-            self._save_sliders()
-            self._apply_speaker()
+            self._keep_save_failure(self._save_sliders(), self._apply_speaker)
             return
         if action == "record":
             self.record.set(form.get("value") == "1")
@@ -4609,16 +4624,16 @@ class Viewer:
         if level_now is None:
             return
         variable.set(level_now)
-        self._save_sliders()
-        self._apply_image("Picture saved")
+        self._keep_save_failure(
+            self._save_sliders(), lambda: self._apply_image("Picture saved")
+        )
 
     def _web_motion(self, variable: tk.IntVar, form: dict[str, str]) -> None:
         level_now = self._web_percent(form.get("level", ""))
         if level_now is None:
             return
         variable.set(level_now)
-        self._save_sliders()
-        self._apply_motion()
+        self._keep_save_failure(self._save_sliders(), self._apply_motion)
 
     def _web_save(self) -> None:
         if not self._jpeg:
