@@ -1827,6 +1827,59 @@ class Viewer:
             done,
         )
 
+    def go_home(self) -> None:
+        """Turn to the middle of the range Calibrate found."""
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        far = self._aim.far
+        if far is None:
+            self.status.set("Home is the middle of the range: run Calibrate first")
+            return
+        if self.patrol.get():
+            self.patrol.set(False)
+            self._stop_patrol()
+        self._route_start(
+            (far[0] // 2, far[1] // 2),
+            "Going home",
+            "At home, the middle of the range",
+        )
+
+    def restart_camera(self) -> None:
+        """Restart the camera; on start it turns through its own range."""
+        from mipc_local.hardware import HardwareError
+        from mipc_local.settings import RESTART_NOTE
+
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        allowed = messagebox.askokcancel(
+            "Restart camera",
+            "Restart the camera? It turns through its range as it starts. "
+            "The picture and recording stop for about a minute.",
+            parent=self.root,
+        )
+        if not allowed:
+            return
+        if self.patrol.get():
+            self.patrol.set(False)
+            self._stop_patrol()
+        self._route_cancel()
+        # Where it points after its own start-up turn is not known.
+        self._aim.lose()
+        self._log_move("restart sent")
+        session = self.session
+        try:
+            self._camera_call(session.restart)
+        except HardwareError as exc:
+            # The camera answered and refused: it is not restarting.
+            self.status.set(_status_text(exc))
+            return
+        except Exception:
+            # A camera that restarts at once can drop the answer.
+            pass
+        self.status.set(f"{RESTART_NOTE} Then use Find the corner before Store.")
+
     def find_corner(self) -> None:
         """Turn to the corner, so Store knows where the camera points."""
         if self.session is None:
@@ -1878,6 +1931,14 @@ class Viewer:
         menu.add_command(
             label="Calibrate: find every stop (a few minutes)",
             command=self.calibrate,
+        )
+        menu.add_command(
+            label="Go home (the middle of the range)",
+            command=self.go_home,
+        )
+        menu.add_command(
+            label="Restart camera (it turns through its range)",
+            command=self.restart_camera,
         )
         menu.add_separator()
         for slot in range(1, POSITION_SLOTS + 1):

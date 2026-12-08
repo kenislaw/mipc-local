@@ -331,6 +331,8 @@ class ViewerPositionTests(unittest.TestCase):
             [
                 "Find the corner (once after Connect)",
                 "Calibrate: find every stop (a few minutes)",
+                "Go home (the middle of the range)",
+                "Restart camera (it turns through its range)",
             ]
             + [f"Store this view as position {n}" for n in range(1, 5)],
         )
@@ -591,6 +593,51 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._spots = {1: (40, 0)}
         self.viewer.go_position(1)
         self.assertEqual(self.viewer._aim.far, (500, 150))
+
+    def test_go_home_is_the_middle(self) -> None:
+        self.viewer.go_home()
+        self.assertIn("run Calibrate first", self.viewer.status.get())
+        self.assertEqual(self.camera.calls, [])
+        self.viewer._aim.far = (700, 200)
+        self.viewer.go_home()
+        self.drain()
+        self.assertEqual(self.camera.at, (350, 100))
+        self.assertEqual(self.viewer.status.get(), "At home, the middle of the range")
+
+    def test_restart_asks_then_forgets_the_aim(self) -> None:
+        self.camera.restarts = 0
+
+        def restart() -> None:
+            self.camera.restarts += 1
+
+        self.camera.restart = restart
+        self.viewer._aim.home()
+        with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=False):
+            self.viewer.restart_camera()
+        self.assertEqual((self.camera.restarts, self.viewer._aim.at), (0, (0, 0)))
+        with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=True):
+            self.viewer.restart_camera()
+        self.assertEqual(self.camera.restarts, 1)
+        self.assertIsNone(self.viewer._aim.at)
+        self.assertIn("Find the corner", self.viewer.status.get())
+
+    def test_a_refused_restart_says_why(self) -> None:
+        from mipc_local.hardware import HardwareError
+
+        def refuse() -> None:
+            raise HardwareError("err.busy")
+
+        def dropped() -> None:
+            raise ConnectionError("reset")
+
+        self.camera.restart = refuse
+        with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=True):
+            self.viewer.restart_camera()
+        self.assertEqual(self.viewer.status.get(), "err.busy")
+        self.camera.restart = dropped
+        with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=True):
+            self.viewer.restart_camera()
+        self.assertIn("Restart sent", self.viewer.status.get())
 
     def test_calibrate_needs_the_picture(self) -> None:
         self.viewer._frame_at = -100.0
