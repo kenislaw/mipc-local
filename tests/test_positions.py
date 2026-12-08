@@ -781,6 +781,32 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.viewer._spots[1], (160, 60))
         self.assertEqual(self.viewer._pending_keep, {})
 
+    def test_two_different_corrections_are_not_kept(self) -> None:
+        from mipc_local.config import save_config
+
+        self._stored_at_200(160)
+        self._go()
+        self.assertEqual(self.viewer._pending_keep, {1: (40, 0)})
+        # Stored further off now: the next correction is 60, not 40.
+        self.viewer._spots[1] = (140, 60)
+        save_config(self.file, "", "", spots=self.viewer._spots)
+        self.corner()
+        self.assertNotIn("kept", self._go())
+        self.assertEqual(self.viewer._spots[1], (140, 60))
+        self.assertEqual(self.viewer._pending_keep, {1: (60, 0)})
+
+    def test_an_unconfirmed_go_forgets_the_last_correction(self) -> None:
+        self._stored_at_200(160)
+        self._go()
+        self.assertEqual(self.viewer._pending_keep, {1: (40, 0)})
+        self.viewer.nudge(-20, 0)
+        self._go()
+        self.assertEqual(self.viewer._pending_keep, {})
+        # So the next confirmed Go is a first correction again.
+        self.corner()
+        self.assertNotIn("kept", self._go())
+        self.assertEqual(self.viewer._spots[1], (160, 60))
+
     def test_a_keep_that_cannot_be_saved_keeps_the_old_position(self) -> None:
         self._stored_at_200(160)
         self._go()
