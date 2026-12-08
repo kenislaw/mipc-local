@@ -259,11 +259,19 @@ class BusyNotice:
 
     def close(self) -> None:
         try:
-            self.window.grab_release()
+            # Only its own grab: another notice may hold it now.
+            if self.window.grab_status():
+                self.window.grab_release()
         except tk.TclError:
             pass
         try:
             self.window.destroy()
+        except tk.TclError:
+            return
+
+    def regrab(self) -> None:
+        try:
+            self.window.grab_set()
         except tk.TclError:
             return
 
@@ -1537,6 +1545,18 @@ class Viewer:
             return _QuietNotice()
         notice = BusyNotice(self.root, title, text, on_stop)
         self._popups.append(notice.window)
+        route_busy = self._route_busy
+        if isinstance(route_busy, BusyNotice) and on_stop is None:
+            # A notice during a move: when it closes, the move's window
+            # blocks the viewer again.
+            close = notice.close
+
+            def close_and_regrab() -> None:
+                close()
+                if self._route_busy is route_busy:
+                    route_busy.regrab()
+
+            notice.close = close_and_regrab
         return notice
 
     def _keep_centered(self, window: tk.Misc) -> None:
@@ -1984,19 +2004,23 @@ class Viewer:
             return
         except Exception as exc:
             # A camera that restarts at once can drop the answer.
+            self.camera_restarted()
             self.status.set(
                 f"{RESTART_NOTE} ({_status_text(exc)}) Then use Find corner."
             )
             return
+        self.camera_restarted()
         self.status.set(f"{RESTART_NOTE} Then use Find corner.")
 
     def camera_restarting(self) -> None:
-        """Any restart: end moves and Patrol; the aim is no longer known."""
+        """Before any restart: end moves and Patrol."""
         if self.patrol.get():
             self.patrol.set(False)
             self._stop_patrol()
         self._route_cancel()
-        # Where it points after its own start-up turn is not known.
+
+    def camera_restarted(self) -> None:
+        """After a restart was sent: where it points is no longer known."""
         self._aim.lose()
         self._log_move("restart sent")
 
@@ -2137,21 +2161,24 @@ class Viewer:
         "raise", "tilt_middle", "middle", "target": counted steps out.
         "fine": small moves until the view matches the stored one.
         """
-        if plan is None and self._aim.at is None:
-            plan = list(CORNER_PLAN) + ["target"]
-        if plan and any(item.startswith("seek") for item in plan) and not self._live():
+        replaced = self._route["going"] if self._route is not None else None
+        # A route already on its way ends first, so its range comes back;
+        # then the plan is chosen from what is known after it.
+        self._route_cancel()
+        if plan is None:
+            plan = ["target"] if self._aim.at is not None else list(CORNER_PLAN) + ["target"]
+        if any(item.startswith("seek") for item in plan) and not self._live():
             self.status.set(
                 f"{going}: the camera's place is found in the live picture. "
                 "Tick Watch first"
             )
+            if done is not None or self.patrol.get():
+                # Patrol cannot go on without it: end it, with the reason.
+                self.patrol.set(False)
+                self._stop_patrol()
             return
-        replaced = self._route["going"] if self._route is not None else None
-        # A route already on its way ends first, so its range comes back.
-        self._route_cancel()
         self._route_gen += 1
         old_far = self._aim.far
-        if plan is None:
-            plan = ["target"] if self._aim.at is not None else list(CORNER_PLAN) + ["target"]
         if plan[0].startswith("seek"):
             # Where it points is learned again from the stops.
             self._aim.lose()
@@ -2550,12 +2577,13 @@ class Viewer:
     def _measured_speed(route: dict) -> tuple[float, float] | None:
         """Steps per second from how long the picture moved per step.
 
-        The meter holds a change for about a second after it ends, so a
-        second comes off each span.
+        The meter holds a change for one to two seconds after it ends.
+        Only half a second comes off each span: the speed then errs low
+        and the waits long, never short, which would queue moves.
         """
         found = []
         for axis, size in (("x", CAL_STEP[0]), ("y", CAL_STEP[1])):
-            spans = sorted(s - 1.0 for s in route["durations"][axis] if s > 1.2)
+            spans = sorted(s - 0.5 for s in route["durations"][axis] if s > 0.7)
             if not spans:
                 return None
             found.append(size / spans[len(spans) // 2])

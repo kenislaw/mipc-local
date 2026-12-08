@@ -899,6 +899,100 @@ class ViewerPositionTests(unittest.TestCase):
         popup.destroy()
         self.root.withdraw()
 
+    def test_patrol_without_the_picture_ends_with_the_reason(self) -> None:
+        self.viewer._spots = {1: (100, 60), 2: (200, 60)}
+        self.viewer._frame_at = -100.0
+        self.live = False
+        self.viewer.patrol.set(True)
+        self.viewer._apply_patrol()
+        self.assertFalse(self.viewer.patrol.get())
+        self.assertIn("Tick Watch first", self.viewer.status.get())
+        self.assertEqual(self.camera.calls, [])
+
+    def test_a_refused_replacement_sends_nothing(self) -> None:
+        self.viewer._spots = {1: (300, 90), 2: (100, 60)}
+        self.viewer._aim.at = (0, 60)
+        self.live = False
+        self.viewer._frame_at = -100.0
+        self.viewer.go_position(1)
+        sent = self.nudges()
+        self.viewer.go_position(2)
+        self.assertEqual(self.nudges(), sent)
+        self.assertIn("Tick Watch first", self.viewer.status.get())
+
+    def test_a_second_find_corner_starts_again(self) -> None:
+        from mipc_local.aim import HOME_RAISE
+
+        self.corner()
+        self.viewer.nudge(40, 0)
+        self.corner()
+        self.assertEqual(self.viewer._aim.at, (0, HOME_RAISE))
+        self.assertEqual(self.camera.at, (0, HOME_RAISE))
+
+    def test_calibrate_measures_the_motor_speed(self) -> None:
+        self.camera = Camera(speed=20.0)
+        self.viewer.session = self.camera
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain(limit=5000)
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        speed = self.viewer._speed
+        self.assertIsNotNone(speed)
+        # The real speed is 20. The estimate may err low (longer waits),
+        # never high (waits too short, which would queue moves).
+        self.assertTrue(5 <= speed[0] <= 20 and 5 <= speed[1] <= 20, speed)
+        saved = json.loads(self.file.read_text(encoding="utf-8"))["motor_speed"]
+        self.assertEqual(saved, [round(n, 2) for n in speed])
+        self.assertEqual(self.camera.queued, 0)
+
+    def test_a_step_waits_as_long_as_the_motor_needs(self) -> None:
+        from mipc_local.app import SETTLE_MIN_S
+
+        self.viewer._speed = None
+        self.assertEqual(self.viewer._step_wait((150, 45)), SETTLE_MIN_S)
+        self.viewer._speed = (10.0, 5.0)
+        self.assertAlmostEqual(self.viewer._step_wait((150, 0)), 15.5)
+        self.assertAlmostEqual(self.viewer._step_wait((0, 45)), 9.5)
+        self.assertEqual(self.viewer._step_wait((5, 5)), SETTLE_MIN_S)
+
+    def test_every_end_of_a_move_closes_its_window(self) -> None:
+        closed = []
+        busy = mock.Mock(close=lambda: closed.append(1), set_text=lambda _t: None)
+        with mock.patch.object(self.viewer, "_open_notice", return_value=busy):
+            self.viewer._spots = {1: (300, 90)}
+            self.viewer._aim.at = (0, 60)
+            self.viewer.go_position(1)
+            self.viewer._route_cancel()
+        self.assertEqual(closed, [1])
+        self.assertIsNone(self.viewer._route_busy)
+
+    def test_the_settings_restart_forgets_the_aim(self) -> None:
+        from mipc_local.settings import SettingsWindow
+
+        host = mock.Mock()
+        win = SettingsWindow.__new__(SettingsWindow)
+        win.host = host
+        win.window = self.root
+        win.status = tk.StringVar(master=self.root, value="")
+        win._call = lambda _name: None
+        with mock.patch("mipc_local.settings.messagebox.askokcancel", return_value=True):
+            win.restart()
+        host.camera_restarting.assert_called_once()
+        host.camera_restarted.assert_called_once()
+
+    def test_a_refused_restart_keeps_the_aim(self) -> None:
+        from mipc_local.hardware import HardwareError
+
+        def refuse() -> None:
+            raise HardwareError("err.busy")
+
+        self.camera.restart = refuse
+        self.viewer._aim.at = (100, 60)
+        with mock.patch("mipc_local.app.messagebox.askokcancel", return_value=True):
+            self.viewer.restart_camera()
+        self.assertEqual(self.viewer._aim.at, (100, 60))
+
     def test_picture_keeps_its_height(self) -> None:
         self.root.deiconify()
         self.root.update()

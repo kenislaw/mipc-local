@@ -316,6 +316,7 @@ class SettingsWindow:
         # The main window forgets where the camera points, as its own
         # Restart does (#142).
         restarting = getattr(self.host, "camera_restarting", None)
+        restarted = getattr(self.host, "camera_restarted", None)
         if callable(restarting):
             restarting()
         try:
@@ -326,6 +327,10 @@ class SettingsWindow:
             return
         except Exception as exc:
             # A camera that restarts at once can drop the answer.
+            if callable(restarted):
+                restarted()
             self.status.set(f"{RESTART_NOTE} ({_status_text(exc)})")
             return
+        if callable(restarted):
+            restarted()
         self.status.set(RESTART_NOTE)
