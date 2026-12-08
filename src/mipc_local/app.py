@@ -4098,12 +4098,11 @@ class Viewer:
         return str(self.web_invoke(run))
 
     def _web_percent(self, text: str) -> int | None:
-        if not text.isdigit():
+        if not text.isdigit() or int(text) > 100:
+            # Item 6 of #143: say why nothing changed.
+            self.status.set("Level must be a whole number from 0 to 100")
             return None
-        value = int(text)
-        if value > 100:
-            return None
-        return value
+        return int(text)
 
     def _web_action(self, action: str, form: dict[str, str]) -> None:
         if action == "watch":
@@ -4190,7 +4189,14 @@ class Viewer:
             self.record.set(form.get("value") == "1")
             self._apply_record()
             return
-        if action in ("format", "repair", "mount", "umount"):
+        if action in ("format", "repair"):
+            # These ask for a confirm, which would open on the PC and hold
+            # the browser's request: they stay in the window (#143).
+            self.status.set(
+                f"{action.capitalize()} asks for a confirm: use the window on the PC"
+            )
+            return
+        if action in ("mount", "umount"):
             self._disk_action(action)
             return
         if action == "brightness":
@@ -4267,9 +4273,13 @@ class Viewer:
             self.status.set("Take a snapshot first")
             return
         folder = self._footage_path()
-        folder.mkdir(parents=True, exist_ok=True)
         name = time.strftime("snapshot-%Y%m%d-%H%M%S.jpg")
-        (folder / name).write_bytes(self._jpeg)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(self._jpeg)
+        except OSError as exc:
+            self.status.set(f"Not saved: {_status_text(exc)}")
+            return
         self.status.set("Saved " + name)
 
     def web_jpeg(self) -> bytes | None:
