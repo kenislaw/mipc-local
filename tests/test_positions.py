@@ -37,7 +37,7 @@ class Client:
             body["curise_info"] = {
                 "enable": 1,
                 "points": [
-                    {"enable": 1, "index": n, "x": 0, "y": 0}
+                    {"enable": 1, "index": n, "x": 10 * n, "y": -n}
                     for n in sorted(self.stored)
                 ],
             }
@@ -56,9 +56,9 @@ class FakeSession:
     def nudge(self, x: int, y: int) -> None:
         self.calls.append(("nudge", x, y))
 
-    def position(self, action: str, slot: int) -> frozenset[int]:
+    def position(self, action: str, slot: int) -> dict[int, tuple[int, int]]:
         self.calls.append(("position", action, slot))
-        return frozenset({1, slot})
+        return {1: (0, 0), slot: (35, -7)}
 
     def patrol(self, enabled: bool) -> None:
         self.calls.append(("patrol", enabled))
@@ -102,9 +102,20 @@ class PositionProtocolTests(unittest.TestCase):
             {"enable": 1},
             "x",
         ]}}
-        self.assertEqual(parse_points(read), {1})
-        self.assertEqual(parse_points({}), frozenset())
-        self.assertEqual(parse_points({"curise_info": {"enable": 1}}), frozenset())
+        self.assertEqual(parse_points(read), {1: (0, 0)})
+        self.assertEqual(
+            parse_points({"curise_info": {"points": [
+                {"enable": 1, "index": 2, "x": 35, "y": -7},
+                {"enable": 1, "index": 3, "x": "35", "y": None},
+                {"enable": 1, "index": 4, "x": True, "y": "far"},
+            ]}}),
+            {2: (35, -7), 3: (35, 0), 4: (0, 0)},
+        )
+        # One number reader for the module: levels still read text (#129).
+        from mipc_local.hardware import level
+        self.assertEqual(level("80"), 80)
+        self.assertEqual(parse_points({}), {})
+        self.assertEqual(parse_points({"curise_info": {"enable": 1}}), {})
 
     def session(self, client: Client) -> Session:
         session = Session("192.168.1.9", "admin", "secret")
@@ -122,8 +133,8 @@ class PositionProtocolTests(unittest.TestCase):
         client = Client(stored={2})
         session = self.session(client)
         self.assertTrue(session.read_patrol())
-        self.assertEqual(session.position("store", 1), {1, 2})
-        self.assertEqual(session.position("store", 2), {1, 2})
+        self.assertEqual(session.position("store", 1), {1: (10, -1), 2: (20, -2)})
+        self.assertEqual(set(session.position("store", 2)), {1, 2})
         self.assertEqual(self.sets(client), [("store", 1), ("delete", 2), ("store", 2)])
 
     def test_store_the_camera_did_not_keep(self) -> None:
@@ -217,16 +228,33 @@ class ViewerPositionTests(unittest.TestCase):
 
     def test_go_and_store(self) -> None:
         self.viewer.go_position(2)
-        self.assertEqual(self.viewer.status.get(), "Moving to position 2")
-        with mock.patch("mipc_local.app.simpledialog.askinteger", return_value=None):
-            self.viewer.store_position()
-        with mock.patch("mipc_local.app.simpledialog.askinteger", return_value=3):
-            self.viewer.store_position()
+        self.assertEqual(
+            self.viewer.status.get(), "Moving to position 2 at x 35, y -7"
+        )
+        self.viewer.store_position(3)
         self.assertEqual(
             self.session.calls,
             [("position", "move", 2), ("position", "store", 3)],
         )
-        self.assertEqual(self.viewer.status.get(), "Position 3 stored. Stored: 1, 3")
+        self.assertEqual(
+            self.viewer.status.get(),
+            "Position 3 stored at x 35, y -7. Stored: 1, 3",
+        )
+
+    def test_store_offers_each_slot_in_a_menu(self) -> None:
+        with mock.patch("tkinter.Menu.tk_popup") as popup:
+            self.viewer._store_menu()
+        popup.assert_called_once()
+        menu = self.viewer._store_choices
+        labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)]
+        self.assertEqual(
+            labels, [f"Store this view as position {n}" for n in range(1, 5)]
+        )
+        menu.invoke(1)
+        self.assertEqual(self.session.calls, [("position", "store", 2)])
+        self.viewer.session = None
+        self.viewer._store_menu()
+        self.assertEqual(self.viewer.status.get(), "Connect first")
 
     def test_refused_patrol_unticks_the_box(self) -> None:
         self.session.refuse = True

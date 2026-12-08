@@ -321,20 +321,23 @@ def patrol_set(
     }
 
 
-def parse_points(data: object) -> frozenset[int]:
-    """The point numbers the camera has stored."""
+def parse_points(data: object) -> dict[int, tuple[int, int]]:
+    """The stored point numbers, each with the x and y the camera keeps."""
     info = data.get("curise_info") if isinstance(data, dict) else None
     points = info.get("points") if isinstance(info, dict) else None
     if not isinstance(points, list):
-        return frozenset()
-    return frozenset(
-        point["index"]
+        return {}
+    return {
+        point["index"]: (
+            _number(point.get("x")) or 0,
+            _number(point.get("y")) or 0,
+        )
         for point in points
         if isinstance(point, dict)
         and isinstance(point.get("index"), int)
         and not isinstance(point.get("index"), bool)
         and _bit(point.get("enable"))
-    )
+    }
 
 
 def parse_patrol(data: object) -> bool:

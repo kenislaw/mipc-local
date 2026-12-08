@@ -369,10 +369,10 @@ class Session:
     def read_patrol(self) -> bool:
         return parse_patrol(self._sess_rpc("ccm_curise_get"))
 
-    def read_points(self) -> frozenset[int]:
+    def read_points(self) -> dict[int, tuple[int, int]]:
         return parse_points(self._sess_rpc("ccm_curise_get"))
 
-    def position(self, action: str, slot: int) -> frozenset[int]:
+    def position(self, action: str, slot: int) -> dict[int, tuple[int, int]]:
         """Send one point action. Return the points stored afterwards."""
         client = self._hardware_client()
         nid, serial = client.nid(), client.get_device_sn()
@@ -414,7 +414,7 @@ class Session:
             if enabled:
                 raise
             # Patrol off must still stop a patrol the read cannot see.
-            stored = frozenset()
+            stored = {}
         if enabled and len(stored) < 2:
             raise HardwareError("Patrol needs two or more stored positions")
         self._hardware_rpc(

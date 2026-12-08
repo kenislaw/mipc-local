@@ -10,7 +10,7 @@ import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from mipc_local.archive import FOOTAGE
 from mipc_local.config import (
@@ -377,11 +377,25 @@ def watch_status(
     return text
 
 
+def _spot(slot: int, stored: object) -> str:
+    # The x and y the camera keeps for a point show whether it knows
+    # where it is: two different views stored at x 0, y 0 mean it does
+    # not, and Go then has nowhere to turn to (#128).
+    if isinstance(stored, dict) and isinstance(stored.get(slot), tuple):
+        x, y = stored[slot]
+        return f" at x {x}, y {y}"
+    return ""
+
+
 def stored_text(slot: int, stored: object) -> str:
-    text = f"Position {slot} stored"
-    if isinstance(stored, frozenset) and stored:
+    text = f"Position {slot} stored" + _spot(slot, stored)
+    if isinstance(stored, (dict, frozenset, set)) and stored:
         text += ". Stored: " + ", ".join(str(n) for n in sorted(stored))
     return text
+
+
+def moving_text(slot: int, stored: object) -> str:
+    return f"Moving to position {slot}" + _spot(slot, stored)
 
 
 ZONE_HINT = (
@@ -623,9 +637,10 @@ class Viewer:
                 width=5,
                 command=lambda number=slot: self.go_position(number),
             ).grid(row=(slot - 1) // 2, column=(slot - 1) % 2, padx=2, pady=2)
-        ttk.Button(
-            spots, text="Store", width=5, command=self.store_position
-        ).grid(row=2, column=0, padx=2, pady=1)
+        self._store_button = ttk.Button(
+            spots, text="Store", width=5, command=self._store_menu
+        )
+        self._store_button.grid(row=2, column=0, padx=2, pady=1)
         ttk.Checkbutton(
             spots,
             text="Patrol",
@@ -1698,22 +1713,33 @@ class Viewer:
     def go_position(self, slot: int) -> None:
         self._run_hardware(
             lambda: self.session.position("move", slot),
-            f"Moving to position {slot}",
+            lambda stored: moving_text(slot, stored),
         )
 
-    def store_position(self) -> None:
+    def _store_menu(self) -> None:
+        """Pick the slot from a list under Store: nothing to type."""
         if self.session is None:
             self.status.set("Connect first")
             return
-        slot = simpledialog.askinteger(
-            "Store position",
-            f"Store the current view as position 1 to {POSITION_SLOTS}. "
-            "A stored position is replaced.",
-            parent=self.root,
-            minvalue=1,
-            maxvalue=POSITION_SLOTS,
-        )
-        if slot is None:
+        menu = tk.Menu(self.root, tearoff=0)
+        for slot in range(1, POSITION_SLOTS + 1):
+            menu.add_command(
+                label=f"Store this view as position {slot}",
+                command=lambda number=slot: self.store_position(number),
+            )
+        self._store_choices = menu
+        button = self._store_button
+        try:
+            menu.tk_popup(
+                button.winfo_rootx(),
+                button.winfo_rooty() + button.winfo_height(),
+            )
+        finally:
+            menu.grab_release()
+
+    def store_position(self, slot: int) -> None:
+        if self.session is None:
+            self.status.set("Connect first")
             return
         self._run_hardware(
             lambda: self.session.position("store", slot),
