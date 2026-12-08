@@ -299,8 +299,15 @@ def center_window(window: tk.Misc, parent: tk.Misc) -> None:
 
 
 class _QuietNotice:
+    """A notice not shown, while the window is minimized. It keeps its
+    words, so a move's window can be shown on a restore (#185)."""
+
+    def __init__(self, title: str = "", text: str = "") -> None:
+        self.title = title
+        self.text = text
+
     def set_text(self, text: str) -> None:
-        return
+        self.text = text
 
     def close(self) -> None:
         return
@@ -1020,6 +1027,7 @@ class Viewer:
         self.stage.bind("<MouseWheel>", self._wheel)
         self.stage.bind("<Button-3>", self._zoom_reset)
         self.root.bind("<F11>", self._toggle_fullscreen)
+        self.root.bind("<Map>", self._on_map, add="+")
         self.root.bind("<Escape>", self._leave_views)
         self._show_panels()
         size = self._restored
@@ -2036,7 +2044,7 @@ class Viewer:
         except tk.TclError:
             visible = False
         if not visible:
-            return _QuietNotice()
+            return _QuietNotice(title, text)
         notice = BusyNotice(self.root, title, text, on_stop)
         self._popups.append(notice.window)
         route_busy = self._route_busy
@@ -2052,6 +2060,15 @@ class Viewer:
 
             notice.close = close_and_regrab
         return notice
+
+    def _on_map(self, event: tk.Event) -> None:
+        """Shown again: a move started while minimized gets its window,
+        with Stop, and the main window is blocked as for any move."""
+        busy = self._route_busy
+        if event.widget is not self.root or self._route is None:
+            return
+        if isinstance(busy, _QuietNotice):
+            self._route_busy = self._open_notice(busy.title, busy.text, self.stop_route)
 
     def _keep_centered(self, window: tk.Misc) -> None:
         center_window(window, self.root)
