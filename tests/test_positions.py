@@ -343,6 +343,24 @@ class ViewerPositionTests(unittest.TestCase):
             "Position 3 stored at x 35, y -7. Stored: 1, 3",
         )
 
+    def test_a_store_result_outlives_the_watch_line(self) -> None:
+        # Watch paints about 15 times a second; a Store result must stay.
+        self.viewer.store_position(2)
+        said = self.viewer.status.get()
+        self.assertTrue(said.startswith("Position 2 stored"))
+        frame = (bytes(64 * 36 * 3), 64, 36, 14.0, 14.0)
+        self.viewer._latest = frame
+        self.viewer._paint_latest(self.viewer._watch_gen)
+        self.assertEqual(self.viewer.status.get(), said)
+        # After NOTICE_S the Watch line comes back, and then updates freely.
+        self.viewer._said_at -= 9
+        self.viewer._latest = frame
+        self.viewer._paint_latest(self.viewer._watch_gen)
+        self.assertTrue(self.viewer.status.get().startswith("Watching"))
+        self.viewer._latest = (bytes(64 * 36 * 3), 64, 36, 9.0, 9.0)
+        self.viewer._paint_latest(self.viewer._watch_gen)
+        self.assertIn("9.0 fps", self.viewer.status.get())
+
     def test_store_offers_each_slot_in_a_menu(self) -> None:
         with mock.patch("tkinter.Menu.tk_popup") as popup:
             self.viewer._store_menu()
