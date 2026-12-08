@@ -98,6 +98,27 @@ class FootageFeedbackTests(unittest.TestCase):
         self.assertIn("the next recording", window.status.get())
         window._alive = False
 
+    def test_the_sound_label_says_when_nothing_plays(self) -> None:
+        clip_path = self.base / "20261206-100000.mp4"
+        clip_path.write_bytes(b"x" * 4096)
+        window = FootageWindow(self.root, session=None, folder=self.base)
+        window._ffmpeg_lookup = lambda: "ffmpeg"
+        with mock.patch("mipc_local.review.file_command", side_effect=ValueError("x")):
+            window._play(window._clips[0], 0)
+        # No audio track in this file.
+        self.assertEqual(window.sound.get(), "Sound 70% (none in this clip)")
+        window.volume.set(40)
+        window._on_sound("40")
+        self.assertEqual(window.sound.get(), "Sound 40% (none in this clip)")
+        # A clip with sound: a device problem from the sound thread shows,
+        # but only for the current play.
+        window._sound_note = ""
+        with mock.patch.object(window.window, "after", lambda ms, fn: fn()):
+            window._sound_later("no sound device", window._play_gen - 1)
+            self.assertEqual(window.sound.get(), "Sound 40% (none in this clip)")
+            window._sound_later("no sound device", window._play_gen)
+        self.assertEqual(window.sound.get(), "Sound 40% (no sound device)")
+
     def test_an_unreadable_copy_says_which(self) -> None:
         clip_path = self.base / "20261206-100000.mp4"
         clip_path.write_bytes(b"x" * 4096)
