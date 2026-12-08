@@ -14,7 +14,7 @@ This page lists the parts of the camera that its local protocol can read or set.
 | Live picture, main 1280x720 or the smaller stream | `ccm_play` | Picture, Watch | in use |
 | Snapshot | `ccm_pic_get` | Snapshot, Save | in use |
 | Pan and tilt, a step at a time | `ccm_ptz_ctl` | Arrow pad, arrow keys | in use |
-| Stored pan/tilt positions | `ccm_preset_pos_ctrl` (`cmd` add, del, goto, get; `infos.info[{id, nick}]`), else `ccm_curise_get`, `ccm_curise_set` | Positions: Go 1 to 4, Store (a menu). The viewer asks for presets once per connection and uses the older points when the camera refuses. Patrol runs on this PC and uses Go | Older points: stored 1, 2 and 3 all kept x 0, y 0, and Go did not move (#128). Presets: not yet tried on the camera |
+| Stored pan/tilt positions | none: `ccm_curise_*` points read x 0, y 0 and `ccm_preset_pos_ctrl` is refused (#128). The viewer counts `ccm_ptz_ctl` steps from the corner instead | Go 1 to 4, Store (a menu with Find the corner and Calibrate), Patrol, the Step box. Kept on this PC | Corner found by steps that move nothing in the picture; a swipe in the vendor app is about 155 x by 45 y |
 | Night vision (auto, off, on), brightness, contrast, color, sharpness | `ccm_img_get`, `ccm_img_set` | Hardware panel | in use |
 | Flip, power-line frequency | `ccm_misc_get`, `ccm_misc_set` | Hardware panel | in use |
 | Microphone level and mute | `ccm_mic_get`, `ccm_mic_set` | Hardware panel | in use |

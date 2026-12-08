@@ -177,6 +177,56 @@ def zone_rows(zones: frozenset[tuple[int, int]]) -> list[str]:
     ]
 
 
+def stored_spots(data: dict) -> dict[int, tuple[int, int]]:
+    """Positions kept on this PC: slot to steps from the corner (#133)."""
+    from mipc_local.aim import LIMIT
+    from mipc_local.hardware import POSITION_SLOTS
+
+    raw = data.get("positions")
+    if not isinstance(raw, dict):
+        return {}
+    found: dict[int, tuple[int, int]] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key.isdigit():
+            continue
+        slot = int(key)
+        if slot < 1 or slot > POSITION_SLOTS:
+            continue
+        if not isinstance(value, list) or len(value) != 2:
+            continue
+        if not all(
+            isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= LIMIT
+            for n in value
+        ):
+            continue
+        found[slot] = (value[0], value[1])
+    return found
+
+
+def move_step(data: dict) -> int:
+    from mipc_local.aim import DEFAULT_MOVE_STEP, MOVE_STEPS
+
+    value = data.get("move_step")
+    if isinstance(value, bool) or value not in MOVE_STEPS:
+        return DEFAULT_MOVE_STEP
+    return int(value)
+
+
+def pan_range(data: dict) -> tuple[int, int] | None:
+    """The far stops calibration found, in steps from the corner."""
+    from mipc_local.aim import LIMIT
+
+    value = data.get("pan_range")
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    if not all(
+        isinstance(n, int) and not isinstance(n, bool) and 0 < n <= LIMIT
+        for n in value
+    ):
+        return None
+    return (value[0], value[1])
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -198,6 +248,14 @@ def load_config(path) -> dict:
     zones = motion_zones(data)
     if zones:
         loaded["motion_ignore"] = zone_rows(zones)
+    spots = stored_spots(data)
+    if spots:
+        loaded["positions"] = {str(k): list(v) for k, v in spots.items()}
+    if "move_step" in data:
+        loaded["move_step"] = move_step(data)
+    far = pan_range(data)
+    if far is not None:
+        loaded["pan_range"] = list(far)
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -228,6 +286,9 @@ def save_config(
     only_picture: bool | None = None,
     alert: bool | None = None,
     zones: frozenset[tuple[int, int]] | None = None,
+    spots: dict[int, tuple[int, int]] | None = None,
+    step: int | None = None,
+    far: tuple[int, int] | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -276,6 +337,26 @@ def save_config(
         zones = motion_zones({"motion_ignore": zone_rows(zones)})
     if zones:
         payload["motion_ignore"] = zone_rows(zones)
+    if spots is None:
+        spots = stored_spots(previous)
+    else:
+        # Through the stored form, so only valid positions are kept.
+        spots = stored_spots(
+            {"positions": {str(k): list(v) for k, v in spots.items()}}
+        )
+    if spots:
+        payload["positions"] = {str(k): list(v) for k, v in sorted(spots.items())}
+    if step is None:
+        if "move_step" in previous:
+            payload["move_step"] = move_step(previous)
+    else:
+        payload["move_step"] = move_step({"move_step": step})
+    if far is None:
+        far = pan_range(previous)
+    else:
+        far = pan_range({"pan_range": list(far)})
+    if far is not None:
+        payload["pan_range"] = list(far)
     if sliders is None:
         kept = slider_values(previous)
     else:
