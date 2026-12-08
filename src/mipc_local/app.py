@@ -922,6 +922,7 @@ class Viewer:
         self.stage.bind("<Button-1>", self._zone_press)
         self.stage.bind("<B1-Motion>", self._zone_drag)
         self.stage.bind("<ButtonRelease-1>", self._zone_release)
+        self.stage.bind("<FocusOut>", self._end_pan, add="+")
         self.root.bind("<Delete>", self._zones_clear)
         self._arm_destroy()
 
@@ -3011,7 +3012,17 @@ class Viewer:
             # Zone editing paints with the left button; otherwise a
             # zoomed picture moves with it (#150).
             if self._zoom > 1 and self._placed is not None:
-                self._pan_from = (event.x, event.y, *self._focus)
+                # The center of the view as shown: a wheel zoom near an
+                # edge leaves _focus outside what the view can reach,
+                # and a drag back would first have to undo that.
+                crop = self._placed[4]
+                width, height = self._picture.size if self._picture else (1, 1)
+                self._pan_from = (
+                    event.x,
+                    event.y,
+                    (crop[0] + crop[2]) / 2 / max(width, 1),
+                    (crop[1] + crop[3]) / 2 / max(height, 1),
+                )
                 self.stage.configure(cursor="fleur")
                 return "break"
             return None
@@ -3053,6 +3064,13 @@ class Viewer:
         )
         self._zone_last = zone
         return "break"
+
+    def _end_pan(self, _event: object = None) -> None:
+        """Forget a drag: its release may never come (focus lost), or
+        the zoom changed under it."""
+        if self._pan_from is not None:
+            self._pan_from = None
+            self.stage.configure(cursor="")
 
     def _pan(self, x: int, y: int) -> None:
         """Move the zoomed view with the pointer, inside the picture."""
@@ -3204,6 +3222,7 @@ class Viewer:
             (crop[0] + inside_x * (crop[2] - crop[0])) / source_w,
             (crop[1] + inside_y * (crop[3] - crop[1])) / source_h,
         )
+        self._end_pan()
         self._zoom = next_zoom(self._zoom, event.delta > 0)
         if self._zoom == 1:
             self._focus = (0.5, 0.5)
@@ -3214,6 +3233,7 @@ class Viewer:
         return "break"
 
     def _zoom_reset(self, _event: object = None) -> str:
+        self._end_pan()
         self._zoom = 1.0
         self._focus = (0.5, 0.5)
         self._draw()

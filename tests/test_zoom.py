@@ -109,6 +109,30 @@ class ViewerZoomTests(unittest.TestCase):
         moved = crop[1] - self.viewer._placed[4][1]
         self.assertAlmostEqual(moved, 20 * (crop[3] - crop[1]) / shown_h, delta=1.5)
 
+    def test_a_drag_back_after_a_wheel_zoom_at_a_corner_moves_at_once(self) -> None:
+        left, top, _w, _h, _crop = self.viewer._placed
+        self.wheel(left, top, 120)
+        self.wheel(left, top, 120)
+        self.assertEqual(self.viewer._placed[4][:2], (0, 0))
+        left, top = self.viewer._placed[:2]
+        self.drag((left + 300, top + 200), (left + 200, top + 200))
+        self.assertGreater(self.viewer._placed[4][0], 0)
+
+    def test_the_wheel_or_a_lost_release_ends_a_drag(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top = self.viewer._placed[:2]
+        self.viewer._zone_press(mock.Mock(x=left + 100, y=top + 100))
+        self.wheel(left + 100, top + 100, 120)
+        self.assertIsNone(self.viewer._pan_from)
+        crop = self.viewer._placed[4]
+        self.viewer._zone_drag(mock.Mock(x=left + 101, y=top + 100))
+        self.assertEqual(self.viewer._placed[4], crop)
+        self.viewer._zone_press(mock.Mock(x=left + 100, y=top + 100))
+        self.viewer._end_pan()
+        self.assertIsNone(self.viewer._pan_from)
+        self.assertEqual(str(self.viewer.stage.cget("cursor")), "")
+
     def test_a_press_at_the_whole_picture_does_nothing(self) -> None:
         left, top = self.viewer._placed[:2]
         result = self.viewer._zone_press(mock.Mock(x=left + 10, y=top + 10))
