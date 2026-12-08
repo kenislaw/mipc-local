@@ -12,6 +12,25 @@ from mipc_local.app import PATROL_DWELL_MS, Viewer
 from mipc_local.config import load_config, save_config, stored_spots
 
 
+def _world():
+    """A textured room, larger than the view, for picture matching."""
+    import random
+
+    from PIL import Image, ImageDraw
+
+    rng = random.Random(11)
+    world = Image.new("L", (1300, 560), 128)
+    draw = ImageDraw.Draw(world)
+    for _ in range(900):
+        x, y = rng.randrange(1300), rng.randrange(560)
+        w, h = rng.randrange(8, 70), rng.randrange(8, 50)
+        draw.rectangle((x, y, x + w, y + h), fill=rng.randrange(256))
+    return world
+
+
+WORLD = _world()
+
+
 class Camera:
     """A pan and tilt that keeps no position, like the owner's (#133).
 
@@ -19,7 +38,11 @@ class Camera:
     ends. The picture moves for a second after a step that turned it.
     """
 
-    def __init__(self, at=(420, 100), far=(700, 200), lag=0.0, nadir=0) -> None:
+    def __init__(
+        self, at=(420, 100), far=(700, 200), lag=0.0, nadir=0, gain=1.0
+    ) -> None:
+        # A motor that turns this share of each step it is sent.
+        self.gain = gain
         # Below this tilt the camera looks down at a desk: a pan there
         # barely changes the picture, as on the owner's camera (#135).
         self.nadir = nadir
@@ -37,6 +60,7 @@ class Camera:
         if self.fail:
             raise RuntimeError("timed out")
         self.calls.append(("nudge", x, y))
+        x, y = round(x * self.gain), round(y * self.gain)
         new = (
             min(max(self.at[0] + x, 0), self.far[0]),
             min(max(self.at[1] + y, 0), self.far[1]),
@@ -45,6 +69,13 @@ class Camera:
             self.moved_at = self.clock
             self.panned_low = new[1] == self.at[1] and new[1] < self.nadir
         self.at = new
+
+    def frame(self) -> tuple[bytes, int, int]:
+        """The view: one world pixel per step; up moves the view up."""
+        x0 = 50 + self.at[0]
+        y0 = 30 + (self.far[1] - self.at[1])
+        view = WORLD.crop((x0, y0, x0 + 480, y0 + 270)).resize((320, 180))
+        return view.convert("RGB").tobytes(), 320, 180
 
     def motion(self) -> int:
         since = self.clock - self.moved_at
@@ -102,6 +133,11 @@ class AimTests(unittest.TestCase):
         self.assertEqual(move_step({"move_step": 40}), 40)
         self.assertEqual(move_step({"move_step": True}), 20)
         self.assertEqual(pan_range({"pan_range": [700, 200]}), (700, 200))
+        from mipc_local.config import view_scale
+
+        self.assertEqual(view_scale({"view_scale": [-0.2, 0.25]}), (-0.2, 0.25))
+        for bad_scale in ([0, 1], [9, 1], [True, 1], [1], "x", [0.01, 1]):
+            self.assertIsNone(view_scale({"view_scale": bad_scale}))
         for bad_range in ([0, 5], [1], [True, 3], "x"):
             self.assertIsNone(pan_range({"pan_range": bad_range}))
 
@@ -202,6 +238,8 @@ class ViewerPositionTests(unittest.TestCase):
                 self.viewer._frame_at = self.clock
             self.viewer._motion_pct = self.camera.motion()
             self.viewer._route_pct = self.camera.motion()
+            if self.live and callable(getattr(self.camera, "frame", None)):
+                self.viewer._last_frame = self.camera.frame()
             fn()
 
     def nudges(self) -> int:
@@ -639,6 +677,55 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer.restart_camera()
         self.assertIn("Restart sent", self.viewer.status.get())
 
+    def test_calibrate_learns_how_far_a_step_moves_the_picture(self) -> None:
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain()
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"))
+        # 480 world px fill 96 thumbnail px: 0.2 px per step. A step
+        # right moves the picture left; a step up moves it down.
+        kx, ky = self.viewer._view_scale
+        self.assertAlmostEqual(kx, -0.2, delta=0.04)
+        self.assertAlmostEqual(ky, 0.2, delta=0.06)
+        self.assertEqual(
+            json.loads(self.file.read_text(encoding="utf-8"))["view_scale"],
+            [round(kx, 4), round(ky, 4)],
+        )
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("view scale", log)
+
+    def test_go_matches_the_stored_view_when_steps_fall_short(self) -> None:
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer.find_corner()
+        self.drain()
+        for _ in range(10):
+            self.viewer.nudge(20, 0)
+        for _ in range(4):
+            self.viewer.nudge(0, 20)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.assertTrue((self.file.parent / "positions" / "1.png").is_file())
+        self.assertEqual(self.camera.at, (200, 80))
+        # Now the motor turns only 85 % of each step: counting alone lands
+        # at (170, 68); the picture brings it back.
+        self.camera.gain = 0.85
+        self.camera.at = (600, 180)
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertLessEqual(abs(self.camera.at[0] - 200), 10)
+        self.assertLessEqual(abs(self.camera.at[1] - 80), 10)
+        self.assertIn("matched to the stored view", self.viewer.status.get())
+
+    def test_no_stored_view_means_no_fine_tune(self) -> None:
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._spots = {2: (100, 40)}
+        self.viewer.go_position(2)
+        self.drain()
+        self.assertEqual(self.viewer.status.get(), "At position 2")
+        self.assertEqual(self.camera.at, (100, 40))
+
     def test_calibrate_needs_the_picture(self) -> None:
         self.viewer._frame_at = -100.0
         self.viewer.calibrate()
@@ -649,6 +736,9 @@ class ViewerPositionTests(unittest.TestCase):
         from mipc_local.aim import CAL_MAX_STEPS
 
         self.camera.far = (100_000, 200)
+        # Past the edge of the test room the picture would end: judge
+        # this endless pan by the share alone.
+        self.camera.frame = None
         self.viewer._frame_at = self.clock
         self.viewer.calibrate()
         self.drain()

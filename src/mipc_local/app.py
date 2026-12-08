@@ -29,6 +29,7 @@ from mipc_local.config import (
     move_step,
     pan_range,
     stored_spots,
+    view_scale,
     slider_values,
     window_size,
 )
@@ -48,6 +49,8 @@ from mipc_local.aim import (
     CAL_STEP,
     HOME_STEP,
     MOVE_STEPS,
+    STEP_X,
+    STEP_Y,
     Aim,
     home_steps,
     steps_to,
@@ -61,6 +64,7 @@ from mipc_local.play import (
     zone_at,
 )
 from mipc_local.session import Session
+from mipc_local.vision import measure_shift, thumb
 
 _T = TypeVar("_T")
 
@@ -419,6 +423,12 @@ FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
 # clock in the picture, or a person, changes far less of it (#135).
 PAN_SHARE = 30
+# A picture shift counts when its match costs under this share of no
+# shift at all, and is at least MIN_SHIFT_PX thumbnail pixels (#140).
+MATCH_TRUST = 0.7
+MIN_SHIFT_PX = 2
+# After Go, small moves until the view matches the one stored.
+FINE_TRIES = 3
 # Every move is written here, beside the settings, for tuning.
 MOVE_LOG = "moves.log"
 MOVE_LOG_BYTES = 512 * 1024
@@ -551,6 +561,9 @@ class Viewer:
         self._route: dict | None = None
         self._route_gen = 0
         self._frame_at = 0.0
+        # The last decoded frame, for picture matching (#140).
+        self._last_frame: tuple[bytes, int, int] | None = None
+        self._view_scale = view_scale(stored)
         # Moves are judged on the whole picture: motion zones would hide
         # a pan, so they have their own meter without zones.
         self._route_meter = ShareMeter()
@@ -1825,6 +1838,7 @@ class Viewer:
             f"{prefix}Going to position {slot}",
             f"{prefix}At position {slot}",
             done,
+            snap=self._stored_view(slot),
         )
 
     def go_home(self) -> None:
@@ -1980,9 +1994,38 @@ class Viewer:
         except (OSError, ValueError) as exc:
             self.status.set(_status_text(exc))
             return
+        snap = self._snap_path(slot)
+        view = self._live_thumb()
+        with contextlib.suppress(OSError):
+            if view is None:
+                # An old view would mislead the fine-tune after Go.
+                snap.unlink(missing_ok=True)
+            else:
+                snap.parent.mkdir(parents=True, exist_ok=True)
+                view.save(snap)
         self.status.set(
             f"Position {slot} stored on this PC. Stored: {stored_list(self._spots)}"
         )
+
+    def _snap_path(self, slot: int) -> Path:
+        return Path(self.config_file).parent / "positions" / f"{slot}.png"
+
+    def _live_thumb(self):
+        if self._last_frame is None or not self._live():
+            return None
+        try:
+            return thumb(*self._last_frame)
+        except ValueError:
+            return None
+
+    def _stored_view(self, slot: int):
+        from PIL import Image
+
+        try:
+            with Image.open(self._snap_path(slot)) as image:
+                return image.convert("L")
+        except OSError:
+            return None
 
     def _route_start(
         self,
@@ -1991,6 +2034,7 @@ class Viewer:
         there: str,
         done: Callable[[], None] | None = None,
         calibrate: bool = False,
+        snap=None,
     ) -> None:
         """Start a move: a plan of phases run one after another.
 
@@ -2020,6 +2064,8 @@ class Viewer:
             if calibrate
             else ["home", "target"]
         )
+        if snap is not None:
+            plan.append("fine")
         self._route = {
             "plan": plan,
             "phase": None,
@@ -2033,6 +2079,7 @@ class Viewer:
             "done": done,
             "calibrate": calibrate,
             "old_far": old_far,
+            "snap": snap,
             "session": self.session,
         }
         self._route_advance(self._route_gen)
@@ -2071,8 +2118,11 @@ class Viewer:
             return
         if not route["plan"]:
             self._route = None
-            self._log_move(f"done {route['there']!r} aim={self._aim.at}")
-            self.status.set(route["there"])
+            there = route["there"]
+            if route.get("fined"):
+                there += ", matched to the stored view"
+            self._log_move(f"done {there!r} aim={self._aim.at}")
+            self.status.set(there)
             if route["done"] is not None:
                 route["done"]()
             return
@@ -2085,8 +2135,12 @@ class Viewer:
             far = None if route["calibrate"] else self._aim.far
             route["limit"] = home_steps(far)
             self.status.set(f"{going}: finding the corner")
+        elif item == "fine":
+            route["phase"] = "fine"
+            route["tries"] = 0
         elif item in ("x", "y"):
             route["phase"] = item
+            route["shifts"] = []
             way = "right" if item == "x" else "up"
             self.status.set(f"{going}: turning {way} to the stop")
         else:
@@ -2125,6 +2179,11 @@ class Viewer:
                 return
             route["tries"] += 1
             step = HOME_STEP
+        elif phase == "fine":
+            step = self._fine_step(route)
+            if step is None:
+                self._route_advance(gen)
+                return
         elif phase == "x":
             step = (CAL_STEP[0], 0)
         elif phase == "y":
@@ -2134,6 +2193,9 @@ class Viewer:
         else:
             self._route_advance(gen)
             return
+        if phase in ("x", "y"):
+            # The view before the step, to see how far it moved.
+            route["before"] = self._live_thumb()
         session = route["session"]
         try:
             self._camera_call(lambda: session.nudge(*step))
@@ -2149,6 +2211,49 @@ class Viewer:
         self._log_move(f"{phase} step={step} aim={self._aim.at}")
         self._settle(gen, self._now(), False, None)
 
+    def _shift_from(self, before):
+        now = self._live_thumb()
+        if before is None or now is None:
+            return None
+        return measure_shift(before, now)
+
+    def _fine_step(self, route: dict) -> tuple[int, int] | None:
+        """A small move toward the stored view, or None when done."""
+        scale = self._view_scale
+        if route["tries"] >= FINE_TRIES or scale is None or route["snap"] is None:
+            return None
+        shift = self._shift_from(route["snap"])
+        if shift is None:
+            return None
+        dx, dy, cost, still = shift
+        self._log_move(f"  fine dx={dx} dy={dy} cost={cost:.1f} still={still:.1f}")
+        if abs(dx) <= 1 and abs(dy) <= 1:
+            return None
+        if cost >= MATCH_TRUST * still:
+            # Not clearly the stored view: leave it where it is.
+            return None
+        step = (
+            max(-STEP_X, min(STEP_X, round(-dx / scale[0]))),
+            max(-STEP_Y, min(STEP_Y, round(-dy / scale[1]))),
+        )
+        if step == (0, 0):
+            return None
+        route["tries"] += 1
+        route["fined"] = True
+        return step
+
+    @staticmethod
+    def _sweep_scale(shifts: list[int], size: int) -> float | None:
+        """Picture shift per step, from the full steps of a sweep."""
+        # The last two can be the part-step and the stop: leave them out
+        # when there are enough others.
+        full = shifts[:-2] if len(shifts) >= 4 else shifts[:1]
+        full = [n for n in full if abs(n) >= MIN_SHIFT_PX]
+        if not full:
+            return None
+        ordered = sorted(full)
+        return ordered[len(ordered) // 2] / size
+
     def _route_swept(self, gen: int) -> None:
         """A sweep step moved nothing: that axis is at its far stop."""
         route = self._route
@@ -2157,6 +2262,12 @@ class Viewer:
         # The last step that moved ran into the stop part way: count it
         # as half a step.
         reach = max(0, route["count"] * size - size // 2)
+        k = self._sweep_scale(route["shifts"], size)
+        if k is not None:
+            # The picture measured the part-step too: the range is the
+            # whole shift over the shift of one full step (#140).
+            route["k_" + phase] = k
+            reach = max(0, round(sum(route["shifts"]) / k))
         if reach <= 0:
             way = "right" if phase == "x" else "up"
             self._route_end(
@@ -2177,12 +2288,18 @@ class Viewer:
         far = (reach, route["far_y"])
         self._aim.at = (reach, at[1])
         self._aim.far = far
+        scale = None
+        if route.get("k_x") and route.get("k_y"):
+            scale = (route["k_x"], route["k_y"])
+            self._view_scale = scale
+            self._log_move(f"  view scale {scale[0]:.3f}, {scale[1]:.3f} px per step")
         try:
             save_config(
                 self.config_file,
                 self.host.get().strip(),
                 self.username.get().strip(),
                 far=far,
+                scale=scale,
             )
         except (OSError, ValueError) as exc:
             self._route_end(route, exc)
@@ -2262,6 +2379,21 @@ class Viewer:
             f"live={self._live()}"
         )
         if phase in ("x", "y"):
+            shift = self._shift_from(route.get("before"))
+            if shift is not None:
+                dx, dy, cost, still = shift
+                along = dx if phase == "x" else dy
+                trusted = cost < MATCH_TRUST * still
+                # The picture says more than the share: it also says how
+                # far, so a stop shows even where little changes (#140).
+                moved = trusted and abs(along) >= MIN_SHIFT_PX
+                self._log_move(
+                    f"  shift dx={dx} dy={dy} cost={cost:.1f} still={still:.1f} "
+                    f"moved={moved}"
+                )
+                if trusted:
+                    # Every step's shift, the last part-step at the stop too.
+                    route["shifts"].append(along)
             if not moved:
                 self._route_swept(gen)
                 return
@@ -3177,6 +3309,7 @@ class Viewer:
         from PIL import Image
 
         self._frame_at = time.monotonic()
+        self._last_frame = (data, width, height)
         self._motion_pct = self._motion.read(
             data, time.monotonic(), width, height
         )
