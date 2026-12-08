@@ -207,7 +207,8 @@ class SaveDetailsTests(unittest.TestCase):
                     return_value="",
                 ):
                     win.save_details()
-            self.assertIn("Details saved", win.status.get())
+            # A cancelled dialog says so, after the save before it.
+            self.assertEqual("Save cancelled", win.status.get())
             win.host.session = None
             win.save_details()
             self.assertEqual(win.status.get(), "Connect first")

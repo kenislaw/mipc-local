@@ -26,6 +26,7 @@ from mipc_local.config import (
     picture_only,
     save_config,
     segment_choice,
+    motor_speed,
     move_step,
     pan_range,
     stored_spots,
@@ -47,12 +48,11 @@ from mipc_local.hardware import (
 from mipc_local.aim import (
     CAL_MAX_STEPS,
     CAL_STEP,
-    HOME_STEP,
+    HOME_RAISE,
     MOVE_STEPS,
     STEP_X,
     STEP_Y,
     Aim,
-    home_steps,
     steps_to,
 )
 from mipc_local.play import (
@@ -172,6 +172,26 @@ def notice_origin(
     )
 
 
+def center_window(window: tk.Misc, parent: tk.Misc) -> None:
+    """Put window in the middle of parent, wherever parent is now."""
+    try:
+        window.update_idletasks()
+        size = window.geometry().split("+")[0].split("x")
+        width = max(int(size[0]), window.winfo_reqwidth())
+        height = max(int(size[1]), window.winfo_reqheight())
+        x, y = notice_origin(
+            parent.winfo_rootx(),
+            parent.winfo_rooty(),
+            max(parent.winfo_width(), 1),
+            max(parent.winfo_height(), 1),
+            width,
+            height,
+        )
+        window.geometry(f"+{x}+{y}")
+    except (tk.TclError, ValueError):
+        return
+
+
 class _QuietNotice:
     def set_text(self, text: str) -> None:
         return
@@ -183,13 +203,20 @@ class _QuietNotice:
 class BusyNotice:
     """Small focused window. Grab so the main window cannot be clicked."""
 
-    def __init__(self, master: tk.Misc, title: str, text: str) -> None:
+    def __init__(
+        self,
+        master: tk.Misc,
+        title: str,
+        text: str,
+        on_stop: Callable[[], None] | None = None,
+    ) -> None:
         self.window = tk.Toplevel(master)
         self.window.withdraw()
         self.window.title(title)
         self.window.transient(master)
         self.window.resizable(False, False)
-        self.window.protocol("WM_DELETE_WINDOW", self._ignore)
+        # With a Stop button, closing the window stops the action too.
+        self.window.protocol("WM_DELETE_WINDOW", on_stop or self._ignore)
         self.message = tk.StringVar(value=text)
         ttk.Label(
             self.window,
@@ -198,6 +225,10 @@ class BusyNotice:
             padding=18,
             justify="center",
         ).grid(row=0, column=0)
+        if on_stop is not None:
+            ttk.Button(self.window, text="Stop", command=on_stop).grid(
+                row=1, column=0, pady=(0, 14)
+            )
         self.window.update_idletasks()
         width = max(self.window.winfo_reqwidth(), 260)
         height = max(self.window.winfo_reqheight(), 90)
@@ -228,11 +259,19 @@ class BusyNotice:
 
     def close(self) -> None:
         try:
-            self.window.grab_release()
+            # Only its own grab: another notice may hold it now.
+            if self.window.grab_status():
+                self.window.grab_release()
         except tk.TclError:
             pass
         try:
             self.window.destroy()
+        except tk.TclError:
+            return
+
+    def regrab(self) -> None:
+        try:
+            self.window.grab_set()
         except tk.TclError:
             return
 
@@ -415,9 +454,19 @@ SETTLE_MIN_S = 3.0
 SETTLE_STILL_S = 0.8
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
-# Corner steps run into a hard stop, so they wait only this long; the
-# last one waits until the camera has stopped.
-HOME_WAIT_S = 2.0
+# Out steps this large together must show in the picture, or the
+# Go reports that the camera did not move (#142).
+MOVED_UNITS = 30
+# The corner: the bottom stop, a raised view, then the left stop.
+CORNER_PLAN = ("seek_down", "raise", "seek_left")
+CALIBRATE_PLAN = (
+    "seek_down",
+    "seek_up",
+    "tilt_middle",
+    "seek_left",
+    "seek_right",
+    "middle",
+)
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
@@ -566,6 +615,11 @@ class Viewer:
         # The last decoded frame, for picture matching (#140).
         self._last_frame: tuple[bytes, int, int] | None = None
         self._view_scale = view_scale(stored)
+        self._speed = motor_speed(stored)
+        self._route_note = ""
+        self._route_busy: object | None = None
+        # Windows kept in the middle of this one, wherever it moves.
+        self._popups: list[tk.Misc] = []
         # Moves are judged on the whole picture: motion zones would hide
         # a pan, so they have their own meter without zones.
         self._route_meter = ShareMeter()
@@ -717,6 +771,23 @@ class Viewer:
             variable=self.patrol,
             command=self._apply_patrol,
         ).grid(row=2, column=1, padx=2, pady=1, sticky="w")
+        for row, (text, command) in enumerate(
+            (
+                ("Find corner", self.find_corner),
+                ("Calibrate", self.calibrate),
+                ("Home", self.go_home),
+                ("Restart", self.restart_camera),
+            )
+        ):
+            # Two by two beside Store: a column of four would be taller
+            # than the rows of Go and Store and take height from the picture.
+            ttk.Button(spots, text=text, width=11, command=command).grid(
+                row=row // 2,
+                column=2 + row % 2,
+                padx=(8 if row % 2 == 0 else 2, 2),
+                pady=2,
+                sticky="ew",
+            )
         self._move(pad, 0, 1, "Up", 0, 1)
         self._move(pad, 1, 0, "Left", -1, 0)
         self._move(pad, 1, 2, "Right", 1, 0)
@@ -780,6 +851,7 @@ class Viewer:
         else:
             self.root.geometry(f"{size[0]}x{size[1]}")
         self.root.bind("<Configure>", self._window_later)
+        self.root.bind("<Configure>", self._recenter_popups, add="+")
         self.root.bind("<Destroy>", self._drop_window_timer, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         for key, move in ARROW_MOVES.items():
@@ -826,6 +898,7 @@ class Viewer:
             end=self._end_card,
             notice=self._open_notice,
         )
+        self._keep_centered(self._footage.window)
 
     def _open_settings(self) -> None:
         if self.session is None:
@@ -845,6 +918,7 @@ class Viewer:
         # Kept before the first read, which keeps the window taking
         # input: a second click then finds this window.
         self._settings = SettingsWindow(self.root, self)
+        self._keep_centered(self._settings.window)
         self._settings.refresh()
 
     def _field(
@@ -1388,6 +1462,7 @@ class Viewer:
             parent=self.root, initialdir=str(initial)
         )
         if not chosen:
+            self.status.set("Folder not changed")
             return
         if "://" in chosen or not Path(chosen).is_absolute():
             self.status.set("Choose a folder on this PC")
@@ -1456,14 +1531,51 @@ class Viewer:
         finally:
             notice.close()
 
-    def _open_notice(self, title: str, text: str) -> object:
+    def _open_notice(
+        self,
+        title: str,
+        text: str,
+        on_stop: Callable[[], None] | None = None,
+    ) -> object:
         try:
             visible = bool(self.root.winfo_viewable())
         except tk.TclError:
             visible = False
         if not visible:
             return _QuietNotice()
-        return BusyNotice(self.root, title, text)
+        notice = BusyNotice(self.root, title, text, on_stop)
+        self._popups.append(notice.window)
+        route_busy = self._route_busy
+        if isinstance(route_busy, BusyNotice) and on_stop is None:
+            # A notice during a move: when it closes, the move's window
+            # blocks the viewer again.
+            close = notice.close
+
+            def close_and_regrab() -> None:
+                close()
+                if self._route_busy is route_busy:
+                    route_busy.regrab()
+
+            notice.close = close_and_regrab
+        return notice
+
+    def _keep_centered(self, window: tk.Misc) -> None:
+        center_window(window, self.root)
+        self._popups.append(window)
+
+    def _recenter_popups(self, event: tk.Event) -> None:
+        if event.widget is not self.root:
+            return
+        alive = []
+        for window in self._popups:
+            try:
+                if window.winfo_exists():
+                    alive.append(window)
+            except tk.TclError:
+                continue
+        self._popups = alive
+        for window in alive:
+            center_window(window, self.root)
 
     def _pump(self, until: float) -> None:
         while time.monotonic() < until:
@@ -1521,6 +1633,7 @@ class Viewer:
                 "SD card", prompts[action], parent=self.root
             )
             if not allowed:
+                self.status.set(f"{action.capitalize()} cancelled")
                 return
         enabled = bool(self.record.get())
         names = {
@@ -1748,6 +1861,7 @@ class Viewer:
             filetypes=[("JPEG", "*.jpg")],
         )
         if not path:
+            self.status.set("Save cancelled")
             return
         from pathlib import Path
 
@@ -1765,6 +1879,7 @@ class Viewer:
             return
         session = self.session
         # A hand move ends a Go or a Patrol on its way.
+        stopped = self._route["going"] if self._route is not None else None
         self._route_cancel()
         if self.patrol.get():
             self.patrol.set(False)
@@ -1780,7 +1895,7 @@ class Viewer:
         finally:
             self._nudging = False
         self._aim.add(tilt_x, tilt_y)
-        self.status.set("Moved")
+        self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
     def _arrow(self, event: tk.Event, move: tuple[int, int]) -> str | None:
         if isinstance(event.widget, TYPING_WIDGETS):
@@ -1818,10 +1933,11 @@ class Viewer:
     def go_position(
         self, slot: int, done: Callable[[], None] | None = None
     ) -> None:
-        """Turn to a stored position: to the corner, then out by its steps.
+        """Turn to a stored position, then match the stored view.
 
-        The corner each time, so a step lost on the way, or a move the
-        camera made by itself, does not carry over (#133).
+        From where the camera points when that is known; otherwise the
+        corner first. No trip to the stops on every Go: the camera runs
+        a move against a stop for its whole length (#142).
         """
         if self.session is None:
             self.status.set("Connect first")
@@ -1876,25 +1992,37 @@ class Viewer:
             parent=self.root,
         )
         if not allowed:
+            self.status.set("Restart cancelled")
             return
-        if self.patrol.get():
-            self.patrol.set(False)
-            self._stop_patrol()
-        self._route_cancel()
-        # Where it points after its own start-up turn is not known.
-        self._aim.lose()
-        self._log_move("restart sent")
+        self.camera_restarting()
         session = self.session
         try:
             self._camera_call(session.restart)
         except HardwareError as exc:
             # The camera answered and refused: it is not restarting.
-            self.status.set(_status_text(exc))
+            self.status.set(f"Restart refused: {_status_text(exc)}")
             return
-        except Exception:
+        except Exception as exc:
             # A camera that restarts at once can drop the answer.
-            pass
-        self.status.set(f"{RESTART_NOTE} Then use Find the corner before Store.")
+            self.camera_restarted()
+            self.status.set(
+                f"{RESTART_NOTE} ({_status_text(exc)}) Then use Find corner."
+            )
+            return
+        self.camera_restarted()
+        self.status.set(f"{RESTART_NOTE} Then use Find corner.")
+
+    def camera_restarting(self) -> None:
+        """Before any restart: end moves and Patrol."""
+        if self.patrol.get():
+            self.patrol.set(False)
+            self._stop_patrol()
+        self._route_cancel()
+
+    def camera_restarted(self) -> None:
+        """After a restart was sent: where it points is no longer known."""
+        self._aim.lose()
+        self._log_move("restart sent")
 
     def find_corner(self) -> None:
         """Turn to the corner, so Store knows where the camera points."""
@@ -1905,9 +2033,10 @@ class Viewer:
             self.patrol.set(False)
             self._stop_patrol()
         self._route_start(
-            (0, 0),
+            None,
             "Finding the corner",
-            "At the corner. Aim the camera, then Store",
+            "At the corner, view raised. Aim the camera, then Store",
+            plan=list(CORNER_PLAN),
         )
 
     def calibrate(self) -> None:
@@ -1921,9 +2050,6 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
-        if not self._live():
-            self.status.set("Calibrate needs the live picture: tick Watch first")
-            return
         if self.patrol.get():
             self.patrol.set(False)
             self._stop_patrol()
@@ -1931,7 +2057,7 @@ class Viewer:
             None,
             "Calibrating",
             "Calibrated",
-            calibrate=True,
+            plan=list(CALIBRATE_PLAN),
         )
 
     def _store_menu(self) -> None:
@@ -1940,23 +2066,6 @@ class Viewer:
             self.status.set("Connect first")
             return
         menu = tk.Menu(self.root, tearoff=0)
-        menu.add_command(
-            label="Find the corner (once after Connect)",
-            command=self.find_corner,
-        )
-        menu.add_command(
-            label="Calibrate: find every stop (a few minutes)",
-            command=self.calibrate,
-        )
-        menu.add_command(
-            label="Go home (the middle of the range)",
-            command=self.go_home,
-        )
-        menu.add_command(
-            label="Restart camera (it turns through its range)",
-            command=self.restart_camera,
-        )
-        menu.add_separator()
         for slot in range(1, POSITION_SLOTS + 1):
             menu.add_command(
                 label=f"Store this view as position {slot}",
@@ -2005,8 +2114,10 @@ class Viewer:
             else:
                 snap.parent.mkdir(parents=True, exist_ok=True)
                 view.save(snap)
+        note = "" if view is not None else ". No view kept for matching: Watch is off"
         self.status.set(
             f"Position {slot} stored on this PC. Stored: {stored_list(self._spots)}"
+            + note
         )
 
     def _snap_path(self, slot: int) -> Path:
@@ -2035,60 +2146,107 @@ class Viewer:
         going: str,
         there: str,
         done: Callable[[], None] | None = None,
-        calibrate: bool = False,
+        plan: list[str] | None = None,
         snap: "Image.Image | None" = None,
     ) -> None:
-        """Start a move: a plan of phases run one after another.
+        """Start a move: a plan of phases run one after another (#142).
 
-        A Go: "home" (the corner, by count) then "target" (steps out).
-        Calibrate: "home", "y" (up to the top stop), "tilt_middle", "x"
-        (right to the far stop, at mid tilt where a pan shows), then
-        "middle". A sweep step that moves nothing in the picture is at
-        its stop (#135).
+        The camera queues relative moves and runs each for a time that
+        grows with its size, against a stop too. So a stop is sought in
+        small steps, each waiting until the picture is still, and the
+        seeking ends at the first step that moves nothing:
+
+        "seek_down", "seek_left", "seek_up", "seek_right": small steps
+        toward one stop. Up and right also measure the range.
+        "raise", "tilt_middle", "middle", "target": counted steps out.
+        "fine": small moves until the view matches the stored one.
         """
-        # A route already on its way ends first, so its range comes back.
+        replaced = self._route["going"] if self._route is not None else None
+        # A route already on its way ends first, so its range comes back;
+        # then the plan is chosen from what is known after it.
         self._route_cancel()
+        if plan is None:
+            plan = ["target"] if self._aim.at is not None else list(CORNER_PLAN) + ["target"]
+        if any(item.startswith("seek") for item in plan) and not self._live():
+            self.status.set(
+                f"{going}: the camera's place is found in the live picture. "
+                "Tick Watch first"
+            )
+            if done is not None or self.patrol.get():
+                # Patrol cannot go on without it: end it, with the reason.
+                self.patrol.set(False)
+                self._stop_patrol()
+            return
         self._route_gen += 1
         old_far = self._aim.far
-        self._aim.lose()
-        if calibrate:
+        if plan[0].startswith("seek"):
+            # Where it points is learned again from the stops.
+            self._aim.lose()
+        if "seek_right" in plan:
             # The old range would clamp the count; it is being relearned.
             self._aim.far = None
         self._route_meter.reset()
         self._route_pct = 0
         self._log_move(
-            f"start {going!r} target={target} calibrate={calibrate} "
-            f"far={old_far} live={self._live()}",
+            f"start {going!r} target={target} plan={plan} far={old_far} "
+            f"aim={self._aim.at} live={self._live()} speed={self._speed}",
             fresh=True,
-        )
-        plan = (
-            ["home", "y", "tilt_middle", "x", "middle"]
-            if calibrate
-            else ["home", "target"]
         )
         if snap is not None:
             plan.append("fine")
         self._route = {
             "plan": plan,
             "phase": None,
+            "item": None,
             "tries": 0,
-            "limit": 0,
             "count": 0,
             "target": target,
             "steps": [],
             "going": going,
             "there": there,
             "done": done,
-            "calibrate": calibrate,
             "old_far": old_far,
             "snap": snap,
+            "pos": [None, None],
+            "out_units": 0,
+            "moved_out": 0,
+            "durations": {"x": [], "y": []},
             "session": self.session,
         }
+        self._route_note = f" (stopped: {replaced})" if replaced else ""
+        self._route_busy = self._open_notice("Camera", going, self.stop_route)
         self._route_advance(self._route_gen)
+
+    def _route_say(self, text: str) -> None:
+        self.status.set(text + self._route_note)
+        if self._route_busy is not None:
+            self._route_busy.set_text(text)
+
+    def _close_route_busy(self) -> None:
+        busy = self._route_busy
+        self._route_busy = None
+        if busy is not None:
+            busy.close()
+
+    def stop_route(self) -> None:
+        """The Stop button: end the move and any Patrol, and say so."""
+        route = self._route
+        if route is None:
+            self._close_route_busy()
+            return
+        self._route_cancel()
+        if route["done"] is not None or self.patrol.get():
+            self.patrol.set(False)
+            self._stop_patrol()
+        self.status.set(
+            f"Stopped: {route['going']}. Where the camera points is not "
+            "known until Find corner"
+        )
 
     def _route_cancel(self) -> None:
         self._route_gen += 1
         route = self._route
+        self._close_route_busy()
         if route is not None:
             self._log_move("cancelled")
             # Stopped half way: where the camera points is not known.
@@ -2099,6 +2257,7 @@ class Viewer:
 
     def _route_end(self, route: dict, exc: Exception | None = None) -> None:
         self._route = None
+        self._close_route_busy()
         # The kind only: a camera error carries the request URL, with the
         # camera's address and serial, and a save error the user's path.
         self._log_move(f"end {type(exc).__name__ if exc else 'stopped'}")
@@ -2107,7 +2266,11 @@ class Viewer:
             self._aim.far = route["old_far"]
         if exc is not None:
             self._aim.lose()
-            self.status.set(_status_text(exc))
+            self.status.set(f"{route['going']} failed: {_status_text(exc)}")
+        else:
+            self.status.set(
+                f"{route['going']} stopped: the camera connection changed"
+            )
         if route["done"] is not None:
             # Patrol cannot go on: say why, do not loop.
             self.patrol.set(False)
@@ -2119,51 +2282,84 @@ class Viewer:
         if gen != self._route_gen or route is None:
             return
         if not route["plan"]:
-            self._route = None
-            there = route["there"]
-            if route.get("matched") and route.get("tries"):
-                there += ", matched to the stored view"
-            self._log_move(f"done {there!r} aim={self._aim.at}")
-            self.status.set(there)
-            if route["done"] is not None:
-                route["done"]()
+            self._route_finish(route)
             return
         item = route["plan"].pop(0)
+        route["item"] = item
         going = route["going"]
         route["count"] = 0
-        if item == "home":
-            route["phase"] = "home"
-            route["tries"] = 0
-            far = None if route["calibrate"] else self._aim.far
-            route["limit"] = home_steps(far)
-            self.status.set(f"{going}: finding the corner")
+        route["shifts"] = []
+        if item.startswith("seek"):
+            route["phase"] = "seek"
+            way = item.removeprefix("seek_")
+            route["axis"] = "x" if way in ("left", "right") else "y"
+            sign = 1 if way in ("right", "up") else -1
+            size = CAL_STEP[0] if route["axis"] == "x" else CAL_STEP[1]
+            route["seek_step"] = (sign * size, 0) if route["axis"] == "x" else (0, sign * size)
+            self._route_say(f"{going}: turning {way} to the stop")
         elif item == "fine":
             route["phase"] = "fine"
             route["tries"] = 0
-        elif item in ("x", "y"):
-            route["phase"] = item
-            route["shifts"] = []
-            way = "right" if item == "x" else "up"
-            self.status.set(f"{going}: turning {way} to the stop")
         else:
             route["phase"] = "out"
-            at = self._aim.at or (0, 0)
-            if item == "tilt_middle":
-                route["steps"] = steps_to(0, route["far_y"] // 2 - at[1])
-                self.status.set(f"{going}: turning down to mid tilt")
+            pos = self._route_pos(route)
+            if item == "raise":
+                far = route["old_far"]
+                lift = far[1] // 2 if far else HOME_RAISE
+                route["steps"] = steps_to(0, lift)
+                self._route_say(f"{going}: raising the view")
+            elif item == "tilt_middle":
+                route["steps"] = steps_to(0, route["far_y"] // 2 - pos[1])
+                self._route_say(f"{going}: turning to mid tilt")
             elif item == "middle":
                 far = self._aim.far or (0, 0)
-                route["steps"] = steps_to(far[0] // 2 - at[0], far[1] // 2 - at[1])
+                route["steps"] = steps_to(far[0] // 2 - pos[0], far[1] // 2 - pos[1])
                 route["there"] = (
                     f"Calibrated: pan 0 to {far[0]}, tilt 0 to {far[1]} "
                     "steps. At the middle"
                 )
-                self.status.set(f"{going}: going to the middle")
+                self._route_say(f"{going}: going to the middle")
             else:
-                route["steps"] = steps_to(*route["target"])
-                self.status.set(going)
+                at = self._aim.at or (0, 0)
+                route["steps"] = steps_to(
+                    route["target"][0] - at[0], route["target"][1] - at[1]
+                )
+                self._route_say(going)
         self._log_move(f"phase {item}")
         self._route_next(gen)
+
+    def _route_pos(self, route: dict) -> list[int]:
+        """Where the camera points in this route, 0 where not yet known."""
+        if self._aim.at is not None:
+            return list(self._aim.at)
+        return [route["pos"][0] or 0, route["pos"][1] or 0]
+
+    def _route_finish(self, route: dict) -> None:
+        self._route = None
+        self._close_route_busy()
+        there = route["there"]
+        if route.get("matched") and route.get("tries"):
+            there += ", matched to the stored view"
+        elif route["snap"] is not None and not route.get("matched"):
+            there += f", view not matched ({route.get('fine_why', 'no live picture')})"
+        if route["out_units"] and not route.get("judged"):
+            there += " (counted, not seen: Watch is off)"
+        if (
+            route["out_units"] >= MOVED_UNITS
+            and not route["moved_out"]
+            and route.get("judged")
+        ):
+            # The steps went out, but the picture never moved: say so
+            # rather than claim the camera is there.
+            there = (
+                f"{route['going']}: steps sent, but the picture did not move. "
+                "The camera may still be busy; try again in a minute"
+            )
+            self._aim.lose()
+        self._log_move(f"done {there!r} aim={self._aim.at}")
+        self.status.set(there + self._route_note)
+        if route["done"] is not None:
+            route["done"]()
 
     def _route_next(self, gen: int) -> None:
         route = self._route
@@ -2174,30 +2370,20 @@ class Viewer:
             self._route_end(route)
             return
         phase = route["phase"]
-        if phase == "home":
-            if route["tries"] >= route["limit"]:
-                self._aim.home()
-                self._route_advance(gen)
-                return
-            route["tries"] += 1
-            step = HOME_STEP
-        elif phase == "fine":
+        if phase == "fine":
             step = self._fine_step(route)
             if step is None:
                 self._route_advance(gen)
                 return
-        elif phase == "x":
-            step = (CAL_STEP[0], 0)
-        elif phase == "y":
-            step = (0, CAL_STEP[1])
+        elif phase == "seek":
+            step = route["seek_step"]
         elif route["steps"]:
             step = route["steps"].pop(0)
         else:
             self._route_advance(gen)
             return
-        if phase in ("x", "y"):
-            # The view before the step, to see how far it moved.
-            route["before"] = self._live_thumb()
+        # The view before the step, to see how far it moved.
+        route["before"] = self._live_thumb()
         session = route["session"]
         try:
             self._camera_call(lambda: session.nudge(*step))
@@ -2207,11 +2393,201 @@ class Viewer:
             return
         if gen != self._route_gen:
             return
-        if phase != "home":
+        route["step"] = step
+        if self._aim.at is not None:
             self._aim.add(*step)
+        else:
+            for axis in (0, 1):
+                if route["pos"][axis] is not None:
+                    route["pos"][axis] = max(0, route["pos"][axis] + step[axis])
+        if phase == "out":
+            route["out_units"] += max(abs(step[0]), abs(step[1]))
         route["seen"] = 0
-        self._log_move(f"{phase} step={step} aim={self._aim.at}")
+        route["motion"] = []
+        self._log_move(f"{route['item']} step={step} aim={self._aim.at} pos={route['pos']}")
         self._settle(gen, self._now(), False, None)
+
+    def _step_wait(self, step: tuple[int, int]) -> float:
+        """The least time a step takes: the motor's speed, once known."""
+        wait = SETTLE_MIN_S
+        if self._speed is not None:
+            wait = max(
+                wait,
+                abs(step[0]) / self._speed[0] + 0.5,
+                abs(step[1]) / self._speed[1] + 0.5,
+            )
+        return wait
+
+    def _settle(
+        self, gen: int, started: float, moved: bool, still_since: float | None
+    ) -> None:
+        """Wait until the camera stops; note whether the picture moved."""
+        route = self._route
+        if gen != self._route_gen or route is None:
+            return
+        now = self._now()
+        waited = now - started
+        least = self._step_wait(route["step"])
+        if not self._live():
+            if route["phase"] == "seek":
+                # A stop is only seen in the picture: without it every
+                # step would look like a move, into the stop.
+                self._route_end(
+                    route,
+                    RuntimeError("the picture is gone. Tick Watch and try again"),
+                )
+                return
+            if waited >= max(BLIND_WAIT_S, least):
+                self._settled(gen, True, judged=False)
+                return
+        else:
+            route["seen"] = max(route.get("seen", 0), self._route_pct)
+            if self._route_pct >= PAN_SHARE:
+                moved = True
+                still_since = None
+                route["motion"].append(waited)
+            elif still_since is None:
+                still_since = now
+            still = still_since is not None and now - still_since >= SETTLE_STILL_S
+            if waited >= least + SETTLE_MAX_S or (waited >= least and still):
+                self._settled(gen, moved)
+                return
+        self.root.after(
+            SETTLE_POLL_MS,
+            lambda: self._settle(gen, started, moved, still_since),
+        )
+
+    def _settled(self, gen: int, moved: bool, judged: bool = True) -> None:
+        route = self._route
+        if gen != self._route_gen or route is None:
+            return
+        phase = route["phase"]
+        axis = route.get("axis")
+        shift = self._shift_from(route.get("before")) if judged else None
+        if shift is not None:
+            dx, dy, cost, still = shift
+            trusted = cost < MATCH_TRUST * still
+            if trusted:
+                # The picture says more than the share: it also says how
+                # far. An untrusted match (a flat or noisy view) says
+                # nothing, so the share's verdict stands (#140).
+                step = route["step"]
+                along = dx if abs(step[0]) >= abs(step[1]) else dy
+                moved = abs(along) >= MIN_SHIFT_PX
+                if phase == "seek" and moved:
+                    route["shifts"].append(dx if axis == "x" else dy)
+        self._log_move(
+            f"  settled moved={moved} peak_share={route.get('seen', 0)}% "
+            f"motion_s={self._motion_span(route):.1f} "
+            + (f"shift=({shift[0]},{shift[1]}) cost={shift[2]:.1f}/{shift[3]:.1f} " if shift else "")
+            + f"live={self._live()}"
+        )
+        if phase == "out" and judged:
+            route["judged"] = True
+            if moved:
+                route["moved_out"] += 1
+        if phase == "seek":
+            if not moved:
+                self._route_stopped(gen)
+                return
+            span = self._motion_span(route)
+            if span > 0:
+                route["durations"][axis].append(span)
+            route["count"] += 1
+            if route["count"] >= CAL_MAX_STEPS:
+                self._route_end(
+                    route,
+                    RuntimeError(
+                        "no stop found. Something in the picture may keep "
+                        "moving: try again when the room is still"
+                    ),
+                )
+                return
+        self._route_next(gen)
+
+    @staticmethod
+    def _motion_span(route: dict) -> float:
+        times = route.get("motion") or []
+        return times[-1] - times[0] if len(times) >= 2 else 0.0
+
+    def _route_stopped(self, gen: int) -> None:
+        """A seek step moved nothing: that axis is at its stop."""
+        route = self._route
+        item = route["item"]
+        axis = route["axis"]
+        index = 0 if axis == "x" else 1
+        size = CAL_STEP[index]
+        self._log_move(f"  stop {item} after {route['count']} moving steps")
+        if item in ("seek_down", "seek_left"):
+            route["pos"][index] = 0
+            if None not in route["pos"]:
+                self._aim.at = (route["pos"][0], route["pos"][1])
+            self._route_advance(gen)
+            return
+        # Up or right: the count is the range; the picture sizes only the
+        # last step, which ran into the stop part way (#140).
+        reach = max(0, route["count"] * size - size // 2)
+        k = self._sweep_scale(route["shifts"], size)
+        if k is not None:
+            route["k_" + axis] = k
+            if route["count"] and route["shifts"]:
+                part = min(size, max(0, round(route["shifts"][-1] / k)))
+                reach = (route["count"] - 1) * size + part
+        if reach <= 0:
+            self._route_end(
+                route,
+                RuntimeError(
+                    f"no movement seen turning {item.removeprefix('seek_')}. "
+                    "Check that Watch shows the room, then try again"
+                ),
+            )
+            return
+        self._log_move(f"  range {axis} {reach}")
+        route["pos"][index] = reach
+        route["far_" + axis] = reach
+        if axis == "y":
+            self._route_advance(gen)
+            return
+        far = (route["far_x"], route["far_y"])
+        self._aim.far = far
+        self._aim.at = (route["pos"][0], route["pos"][1])
+        scale = None
+        if route.get("k_x") and route.get("k_y"):
+            scale = (route["k_x"], route["k_y"])
+            self._view_scale = scale
+        speed = self._measured_speed(route)
+        if speed is not None:
+            self._speed = speed
+        self._log_move(f"  view scale {scale} speed {speed}")
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                far=far,
+                scale=scale,
+                speed=speed,
+            )
+        except (OSError, ValueError) as exc:
+            self._route_end(route, exc)
+            return
+        self._route_advance(gen)
+
+    @staticmethod
+    def _measured_speed(route: dict) -> tuple[float, float] | None:
+        """Steps per second from how long the picture moved per step.
+
+        The meter holds a change for one to two seconds after it ends.
+        Only half a second comes off each span: the speed then errs low
+        and the waits long, never short, which would queue moves.
+        """
+        found = []
+        for axis, size in (("x", CAL_STEP[0]), ("y", CAL_STEP[1])):
+            spans = sorted(s - 0.5 for s in route["durations"][axis] if s > 0.7)
+            if not spans:
+                return None
+            found.append(size / spans[len(spans) // 2])
+        return (found[0], found[1])
 
     def _shift_from(
         self, before: "Image.Image | None"
@@ -2230,9 +2606,11 @@ class Viewer:
         """
         scale = self._view_scale
         if scale is None or route["snap"] is None:
+            route["fine_why"] = "run Calibrate to learn the picture scale"
             return None
         shift = self._shift_from(route["snap"])
         if shift is None:
+            route["fine_why"] = "no live picture"
             return None
         dx, dy, cost, still = shift
         error = max(abs(dx), abs(dy))
@@ -2242,12 +2620,15 @@ class Viewer:
             return None
         if cost >= MATCH_TRUST * still:
             # Not clearly the stored view: leave it where it is.
+            route["fine_why"] = "the view looks different from the stored one"
             return None
         last = route.get("fine_error")
         if last is not None and error >= last:
             self._log_move("  fine: not closer, stopped")
+            route["fine_why"] = "a correction did not bring it closer"
             return None
         if route["tries"] >= FINE_TRIES:
+            route["fine_why"] = f"still {error} px off after {FINE_TRIES} corrections"
             return None
         route["fine_error"] = error
         step = (
@@ -2279,61 +2660,6 @@ class Viewer:
         agree.sort()
         return agree[len(agree) // 2] / size
 
-    def _route_swept(self, gen: int) -> None:
-        """A sweep step moved nothing: that axis is at its far stop."""
-        route = self._route
-        phase = route["phase"]
-        size = CAL_STEP[0 if phase == "x" else 1]
-        # The last step that moved ran into the stop part way: count it
-        # as half a step.
-        reach = max(0, route["count"] * size - size // 2)
-        k = self._sweep_scale(route["shifts"], size)
-        if k is not None:
-            route["k_" + phase] = k
-            if route["count"] and route["shifts"]:
-                # The count sets the range; the picture only sizes the
-                # last step, which ran into the stop part way (#140). One
-                # wrong match then moves the range by less than a step.
-                part = min(size, max(0, round(route["shifts"][-1] / k)))
-                reach = (route["count"] - 1) * size + part
-        if reach <= 0:
-            way = "right" if phase == "x" else "up"
-            self._route_end(
-                route,
-                RuntimeError(
-                    f"Calibrate saw no movement turning {way}. Check that "
-                    "Watch shows the room, then try again"
-                ),
-            )
-            return
-        at = self._aim.at or (0, 0)
-        self._log_move(f"  stop {phase} after {route['count']} steps: {reach}")
-        if phase == "y":
-            route["far_y"] = reach
-            self._aim.at = (at[0], reach)
-            self._route_advance(gen)
-            return
-        far = (reach, route["far_y"])
-        self._aim.at = (reach, at[1])
-        self._aim.far = far
-        scale = None
-        if route.get("k_x") and route.get("k_y"):
-            scale = (route["k_x"], route["k_y"])
-            self._view_scale = scale
-            self._log_move(f"  view scale {scale[0]:.3f}, {scale[1]:.3f} px per step")
-        try:
-            save_config(
-                self.config_file,
-                self.host.get().strip(),
-                self.username.get().strip(),
-                far=far,
-                scale=scale,
-            )
-        except (OSError, ValueError) as exc:
-            self._route_end(route, exc)
-            return
-        self._route_advance(gen)
-
     def _now(self) -> float:
         return time.monotonic()
 
@@ -2351,93 +2677,6 @@ class Viewer:
 
     def _live(self) -> bool:
         return self._now() - self._frame_at < FRAME_FRESH_S
-
-    def _settle(
-        self, gen: int, started: float, moved: bool, still_since: float | None
-    ) -> None:
-        """Wait until the camera stops; note whether the picture moved."""
-        route = self._route
-        if gen != self._route_gen or route is None:
-            return
-        now = self._now()
-        waited = now - started
-        if not self._live() and route["phase"] in ("x", "y"):
-            # A stop is only seen in the picture: without it every step
-            # would look like a move, into the stop (#134 review).
-            self._route_end(
-                route,
-                RuntimeError(
-                    "Calibrate stopped: the picture is gone. Tick Watch "
-                    "and try again"
-                ),
-            )
-            return
-        if route["phase"] == "home" and route["tries"] < route["limit"]:
-            # Not the last corner step: the stop ends it, no need to see.
-            if waited >= HOME_WAIT_S:
-                self._settled(gen, True)
-                return
-        elif not self._live():
-            if waited >= BLIND_WAIT_S:
-                self._settled(gen, True)
-                return
-        else:
-            route["seen"] = max(route.get("seen", 0), self._route_pct)
-            if self._route_pct >= PAN_SHARE:
-                moved = True
-                still_since = None
-            elif still_since is None:
-                still_since = now
-            still = still_since is not None and now - still_since >= SETTLE_STILL_S
-            if waited >= SETTLE_MAX_S or (waited >= SETTLE_MIN_S and still):
-                self._settled(gen, moved)
-                return
-        self.root.after(
-            SETTLE_POLL_MS,
-            lambda: self._settle(gen, started, moved, still_since),
-        )
-
-    def _settled(self, gen: int, moved: bool) -> None:
-        route = self._route
-        if gen != self._route_gen or route is None:
-            return
-        phase = route["phase"]
-        self._log_move(
-            f"  settled moved={moved} peak_share={route.get('seen', 0)}% "
-            f"live={self._live()}"
-        )
-        if phase in ("x", "y"):
-            shift = self._shift_from(route.get("before"))
-            if shift is not None:
-                dx, dy, cost, still = shift
-                along = dx if phase == "x" else dy
-                trusted = cost < MATCH_TRUST * still
-                if trusted:
-                    # The picture says more than the share: it also says
-                    # how far, so a stop shows even where little changes
-                    # (#140). An untrusted match (a flat or noisy view)
-                    # says nothing, so the share's verdict stands.
-                    moved = abs(along) >= MIN_SHIFT_PX
-                self._log_move(
-                    f"  shift dx={dx} dy={dy} cost={cost:.1f} still={still:.1f} "
-                    f"moved={moved}"
-                )
-                if trusted and moved:
-                    route["shifts"].append(along)
-            if not moved:
-                self._route_swept(gen)
-                return
-            route["count"] += 1
-            if route["count"] >= CAL_MAX_STEPS:
-                self._route_end(
-                    route,
-                    RuntimeError(
-                        "Calibrate found no stop. Something in the picture "
-                        "may keep moving: try again when the room is still"
-                    ),
-                )
-                return
-        self._route_next(gen)
 
     def _apply_patrol(self) -> None:
         """Patrol runs on this PC: Go to each stored position in turn.
@@ -2677,6 +2916,7 @@ class Viewer:
         self._motion.ignore = frozenset()
         self._draw_zones()
         self._save_zones()
+        self.status.set("Zones cleared")
         return "break"
 
     def _apply_zone_edit(self) -> None:
@@ -2786,6 +3026,7 @@ class Viewer:
         self._zoom = 1.0
         self._focus = (0.5, 0.5)
         self._draw()
+        self.status.set("Zoom 1x, the whole picture")
         return "break"
 
     def _draw_motion(
@@ -2883,8 +3124,10 @@ class Viewer:
                 self.username.get().strip(),
                 alert=bool(self.motion_alert.get()),
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            self.status.set(f"Motion alert not saved: {_status_text(exc)}")
             return
+        self.status.set("Motion alert on" if self.motion_alert.get() else "Motion alert off")
 
     def _show_panels(self) -> None:
         hide = bool(self.picture_only.get())
@@ -3024,6 +3267,7 @@ class Viewer:
             return
         self._stop_watch()
         self._sync_copy()
+        self.status.set("Watch off")
 
     def _start_watch(self) -> None:
         if self._card:
@@ -3100,7 +3344,7 @@ class Viewer:
         if gen != self._watch_gen:
             return
         self._show(data)
-        self.status.set("Reconnecting stream")
+        self._watch_say("Reconnecting stream")
 
     def _jpeg_loop(self, gen: int, note: str | None = None) -> None:
         while gen == self._watch_gen:
@@ -3326,6 +3570,9 @@ class Viewer:
 
     def _watch_say(self, text: str) -> None:
         """Show the Watch line unless another message is still fresh."""
+        if self._route is not None:
+            # A move's progress keeps the line until the move ends.
+            return
         current = self.status.get()
         # A blank line holds no message.
         if current and current != self._watch_said and (

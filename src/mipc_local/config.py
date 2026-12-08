@@ -242,6 +242,19 @@ def view_scale(data: dict) -> tuple[float, float] | None:
     return (float(value[0]), float(value[1]))
 
 
+def motor_speed(data: dict) -> tuple[float, float] | None:
+    """Steps per second the motors turn, measured by Calibrate (#142)."""
+    value = data.get("motor_speed")
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    if not all(
+        isinstance(n, (int, float)) and not isinstance(n, bool) and 1 <= n <= 1000
+        for n in value
+    ):
+        return None
+    return (float(value[0]), float(value[1]))
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -274,6 +287,9 @@ def load_config(path) -> dict:
     scale = view_scale(data)
     if scale is not None:
         loaded["view_scale"] = list(scale)
+    speed = motor_speed(data)
+    if speed is not None:
+        loaded["motor_speed"] = list(speed)
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -308,6 +324,7 @@ def save_config(
     step: int | None = None,
     far: tuple[int, int] | None = None,
     scale: tuple[float, float] | None = None,
+    speed: tuple[float, float] | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -382,6 +399,12 @@ def save_config(
         scale = view_scale({"view_scale": [round(n, 4) for n in scale]})
     if scale is not None:
         payload["view_scale"] = list(scale)
+    if speed is None:
+        speed = motor_speed(previous)
+    else:
+        speed = motor_speed({"motor_speed": [round(n, 2) for n in speed]})
+    if speed is not None:
+        payload["motor_speed"] = list(speed)
     if sliders is None:
         kept = slider_values(previous)
     else:
