@@ -76,6 +76,85 @@ class ViewerZoomTests(unittest.TestCase):
         self.assertEqual(self.viewer._zoom, 1.0)
         self.assertEqual(self.viewer._placed[4], (0, 0, 1280, 720))
 
+    def drag(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        self.viewer._zone_press(mock.Mock(x=start[0], y=start[1]))
+        self.viewer._zone_drag(mock.Mock(x=end[0], y=end[1]))
+        self.viewer._zone_release()
+
+    def test_drag_moves_the_zoomed_picture(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top, shown_w, shown_h, crop = self.viewer._placed
+        self.assertEqual(crop, (320, 180, 960, 540))
+        # A drag of a quarter of the shown width moves the picture with
+        # the pointer: the view goes left by a quarter of 640 px.
+        self.drag((left + 200, top + 100), (left + 200 + shown_w // 4, top + 100))
+        crop = self.viewer._placed[4]
+        self.assertAlmostEqual(crop[0], 320 - 160, delta=2)
+        self.assertEqual(crop[1], 180)
+        self.assertIsNone(self.viewer._pan_from)
+        self.assertEqual(str(self.viewer.stage.cget("cursor")), "")
+        # Far past the edge stops at it, and a drag back moves at once.
+        self.drag((left, top), (left + 5 * shown_w, top + 5 * shown_h))
+        self.assertEqual(self.viewer._placed[4], (0, 0, 640, 360))
+        self.drag((left + 100, top), (left, top))
+        self.assertGreater(self.viewer._placed[4][0], 0)
+
+    def test_a_vertical_drag_uses_the_height_scale(self) -> None:
+        # A 16:9 picture: the vertical scale differs from the horizontal.
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top, shown_w, shown_h, crop = self.viewer._placed
+        self.drag((left + 100, top + 100), (left + 100, top + 120))
+        moved = crop[1] - self.viewer._placed[4][1]
+        self.assertAlmostEqual(moved, 20 * (crop[3] - crop[1]) / shown_h, delta=1.5)
+
+    def test_a_drag_back_after_a_wheel_zoom_at_a_corner_moves_at_once(self) -> None:
+        left, top, _w, _h, _crop = self.viewer._placed
+        self.wheel(left, top, 120)
+        self.wheel(left, top, 120)
+        self.assertEqual(self.viewer._placed[4][:2], (0, 0))
+        left, top = self.viewer._placed[:2]
+        self.drag((left + 300, top + 200), (left + 200, top + 200))
+        self.assertGreater(self.viewer._placed[4][0], 0)
+
+    def test_the_wheel_or_a_lost_release_ends_a_drag(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top = self.viewer._placed[:2]
+        self.viewer._zone_press(mock.Mock(x=left + 100, y=top + 100))
+        self.wheel(left + 100, top + 100, 120)
+        self.assertIsNone(self.viewer._pan_from)
+        crop = self.viewer._placed[4]
+        self.viewer._zone_drag(mock.Mock(x=left + 101, y=top + 100))
+        self.assertEqual(self.viewer._placed[4], crop)
+        self.viewer._zone_press(mock.Mock(x=left + 100, y=top + 100))
+        self.viewer._end_pan()
+        self.assertIsNone(self.viewer._pan_from)
+        self.assertEqual(str(self.viewer.stage.cget("cursor")), "")
+
+    def test_a_press_at_the_whole_picture_does_nothing(self) -> None:
+        left, top = self.viewer._placed[:2]
+        result = self.viewer._zone_press(mock.Mock(x=left + 10, y=top + 10))
+        self.assertIsNone(result)
+        self.assertIsNone(self.viewer._pan_from)
+        self.assertEqual(str(self.viewer.stage.cget("cursor")), "")
+
+    def test_no_drag_at_the_whole_picture_or_while_editing_zones(self) -> None:
+        left, top, shown_w, _h, _crop = self.viewer._placed
+        self.drag((left + 100, top + 100), (left + 300, top + 100))
+        self.assertEqual(self.viewer._placed[4], (0, 0, 1280, 720))
+        self.assertIsNone(self.viewer._pan_from)
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        self.viewer.edit_zones.set(True)
+        before = self.viewer._placed[4]
+        left, top = self.viewer._placed[:2]
+        self.drag((left + 100, top + 100), (left + 300, top + 100))
+        self.assertEqual(self.viewer._placed[4], before)
+        # The drag painted zones instead.
+        self.assertTrue(self.viewer._motion.ignore)
+
     def test_motion_box_follows_the_zoom(self) -> None:
         self.viewer._zoom = 2.0
         self.viewer._frame_size = (1280, 720)
