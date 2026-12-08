@@ -85,6 +85,20 @@ class BrightenTests(unittest.TestCase):
         self.assertLessEqual(low, 5)
         self.assertGreaterEqual(high, 250)
 
+    def test_the_white_timestamp_does_not_stop_it(self) -> None:
+        from PIL import ImageDraw
+
+        from mipc_local.app import brighten_picture
+
+        # The camera's date in white, a sliver of a dim picture.
+        image = Image.linear_gradient("L").resize((1280, 720)).point(
+            lambda v: 20 + v * 100 // 255
+        ).convert("RGB")
+        ImageDraw.Draw(image).rectangle((8, 8, 300, 24), fill=(255, 255, 255))
+        out = brighten_picture(image)
+        self.assertIsNot(out, image)
+        self.assertGreater(out.getpixel((640, 700))[0], image.getpixel((640, 700))[0] + 50)
+
     def test_the_stretch_is_at_most_three_times(self) -> None:
         from mipc_local.app import BRIGHTEN_MAX, brighten_picture
 
