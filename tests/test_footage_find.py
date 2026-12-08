@@ -1,5 +1,6 @@
 """Finding footage: days, zoom, the motion list and its orange (#172)."""
 
+import contextlib
 import os
 import tempfile
 import tkinter as tk
@@ -94,6 +95,60 @@ class PruneTests(unittest.TestCase):
             self.assertFalse((folder / (MOTION_FILE + ".new")).exists())
 
 
+class PruneOnceTests(unittest.TestCase):
+    def test_a_log_still_large_after_pruning_is_not_pruned_again_that_day(self) -> None:
+        from mipc_local import motionlog
+
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            now = 1_800_000_000.0
+            old = f"{now - 40 * 86400:.1f} {now - 40 * 86400 + 1:.1f} 9\n"
+            recent = f"{now - 86400:.1f} {now - 86400 + 1:.1f} 9\n"
+            (folder / MOTION_FILE).write_text(old * 100 + recent * 12000, encoding="utf-8")
+            log = MotionLog(lambda: folder)
+            with mock.patch.object(motionlog, "_prune", wraps=motionlog._prune) as prune:
+                log.feed(20, now)
+                log.flush()
+                log.feed(20, now + 60)
+                log.flush()
+            self.assertEqual(prune.call_count, 1)
+            spans = read_motion(folder)
+            self.assertEqual(len(spans), 12002)
+            self.assertGreater((folder / MOTION_FILE).stat().st_size, motionlog.PRUNE_BYTES)
+
+
+class ClipCacheTests(unittest.TestCase):
+    def test_a_copy_is_read_once_until_it_changes(self) -> None:
+        from mipc_local import review
+
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            path = folder / "20261208-090000.mp4"
+            path.write_bytes(b"x" * 2048)
+            with mock.patch.object(review, "_clip_end", wraps=review._clip_end) as read:
+                review.local_clips(folder)
+                review.local_clips(folder)
+                self.assertEqual(read.call_count, 1)
+                # Grown while it records: read again.
+                path.write_bytes(b"x" * 4096)
+                review.local_clips(folder)
+                self.assertEqual(read.call_count, 2)
+
+
+class BrokenLogTests(unittest.TestCase):
+    def test_a_log_that_is_not_utf8_does_not_stop_a_flush(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / MOTION_FILE).write_bytes(bytes([255, 254]) + b" not text\n" * 30000)
+            log = MotionLog(lambda: folder)
+            log.feed(20, 1_800_000_000.0)
+            log.flush()  # no exception: the window can still close (#188)
+            self.assertIsNone(log.start)
+            # The bad lines are dropped, the good one is kept and shown.
+            self.assertEqual(read_motion(folder), ((1_800_000_000.0, 1_800_000_000.0, 20),))
+            self.assertLess((folder / MOTION_FILE).stat().st_size, 100)
+
+
 class BarTests(unittest.TestCase):
     def test_days_newest_first_and_a_copy_across_midnight_is_on_both(self) -> None:
         clips = (
@@ -151,6 +206,27 @@ class BarTests(unittest.TestCase):
         )
         marks = local_motion(clips, ((at(8, 9, 9, 50), at(8, 9, 10, 20), 20),))
         self.assertEqual(marks, (Mark(at(8, 9, 9, 50), at(8, 9, 10, 20), True),))
+
+    def test_a_stretch_at_a_copys_first_moment_and_one_begun_before_it(self) -> None:
+        clips = (
+            Clip(Path("a"), at(8, 9), at(8, 9, 15)),
+            Clip(Path("b"), at(8, 10), at(8, 10, 15)),
+        )
+        marks = local_motion(
+            clips,
+            ((at(8, 10), at(8, 10), 9), (at(8, 8, 59, 50), at(8, 9, 0, 10), 9)),
+        )
+        self.assertEqual(
+            marks,
+            (Mark(at(8, 10), at(8, 10), True), Mark(at(8, 9), at(8, 9, 0, 10), True)),
+        )
+
+    def test_zoom_from_no_span_does_not_divide_by_zero(self) -> None:
+        day = day_start(at(8, 0))
+        length = next_day(day) - day
+        origin, span = view_zoom(at(8, 12), 0.0, at(8, 12), 2.0, day, length)
+        self.assertEqual(span, MIN_VIEW_S)
+        self.assertAlmostEqual(origin, at(8, 12) - MIN_VIEW_S / 2)
 
     def test_motion_counts_only_where_a_copy_covers_it(self) -> None:
         clips = (Clip(Path("a"), at(8, 9), at(8, 10)),)
@@ -273,6 +349,60 @@ class FootageFindTests(unittest.TestCase):
         window._jump_motion(1)
         self.assertEqual(self.played[-1], (at(8, 10), 117.0))
 
+    def test_a_zoom_away_while_playing_stays(self) -> None:
+        window = self.window
+        window._alive = True
+        window._run.set()
+        window._frame_at = 0.0
+        window._cursor = at(8, 9, 1)
+        window._clock()
+        window._zoom(1 / 64, at(8, 20))
+        view = (window._origin, window._span)
+        window._clock()
+        self.assertEqual((window._origin, window._span), view)
+        window._alive = False
+        window._run.clear()
+
+    def test_skip_while_playing_plays_from_ten_seconds_on(self) -> None:
+        window = self.window
+        window._alive = True
+        window._run.set()
+        window._frame_at = 0.0
+        window._cursor = at(8, 9, 1)
+        window._skip(10)
+        self.assertEqual(self.played, [(at(8, 9), 70.0)])
+        window._alive = False
+        window._run.clear()
+
+    def test_previous_just_after_a_motion_starts_goes_to_the_one_before(self) -> None:
+        window = self.window
+        window._cursor = at(8, 10, 2) + 2
+        window._jump_motion(-1)
+        self.assertEqual(self.played[-1], (at(8, 9), 57.0))
+
+    def test_a_jump_counts_from_where_playback_is_now(self) -> None:
+        import time as _time
+
+        window = self.window
+        window._alive = True
+        window._run.set()
+        window._cursor = at(8, 8)
+        # Playing since 09:01:00, an hour ago, with pictures arriving.
+        now = _time.monotonic()
+        window._play_base = at(8, 9, 1)
+        window._play_started = now - 3600
+        window._frame_at = now
+        window._jump_motion(1)
+        self.assertEqual(self.played[-1], (at(8, 10), 117.0))
+        window._alive = False
+        window._run.clear()
+
+    def test_a_rescan_keeps_a_chosen_cursor(self) -> None:
+        window = self.window
+        window._step_day(-1)
+        window.refresh()
+        self.assertEqual(window._cursor, at(7, 9))
+
     def test_skip_moves_the_cursor_when_nothing_plays(self) -> None:
         window = self.window
         window._cursor = at(8, 9, 30)
@@ -320,6 +450,33 @@ class AppMotionLogTests(unittest.TestCase):
                     view._show_rgb(frame, 32, 32)
                     self.assertTrue(feed.call_args.kwargs["quiet"])
                     view._night_busy = False
+                    for name, value in (
+                        ("_nudging", True),
+                        ("_night_quiet_until", __import__("time").monotonic() + 100),
+                        ("_calibrating", object()),
+                    ):
+                        old = getattr(view, name)
+                        setattr(view, name, value)
+                        view._show_rgb(frame, 32, 32)
+                        self.assertTrue(feed.call_args.kwargs["quiet"], name)
+                        setattr(view, name, old)
+                    view._show_rgb(frame, 32, 32)
+                    self.assertFalse(feed.call_args.kwargs["quiet"])
+                import time as _time
+
+                # A restart turns the camera through its range; a new
+                # image setting changes the whole picture.
+                view.camera_restarted()
+                self.assertGreater(view._turned_until, _time.monotonic() + 60)
+                view._turned_until = 0.0
+                with mock.patch.object(view, "_run_hardware", return_value=True):
+                    view._apply_image("Image sent")
+                self.assertGreater(view._turned_until, _time.monotonic() + 1)
+                view._turned_until = 0.0
+                # A stretch still open is written when Watch stops.
+                with mock.patch.object(view._motion_log, "flush") as flush:
+                    view._stop_watch()
+                    self.assertEqual(flush.call_count, 1)
                 view._route = None
                 # Stopped part way, the camera still finishes its step.
                 view._route = {"step": (300, 0), "old_far": None, "going": "Going"}
@@ -337,7 +494,32 @@ class AppMotionLogTests(unittest.TestCase):
                 self.assertGreater(view._turned_until, __import__("time").monotonic())
                 view.session = None
         finally:
-            root.destroy()
+            with contextlib.suppress(tk.TclError):
+                root.destroy()
+
+
+    def test_closing_the_window_writes_the_open_stretch(self) -> None:
+        from mipc_local.app import Viewer
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                footage = Path(folder) / "footage"
+                footage.mkdir()
+                view = Viewer(root, config_file=Path(folder) / "config.json")
+                view.footage_dir.set(str(footage))
+                view._motion_log.feed(30, 1_800_000_000.0)
+                view._close()
+                self.assertEqual(
+                    read_motion(footage), ((1_800_000_000.0, 1_800_000_000.0, 30),)
+                )
+        finally:
+            with contextlib.suppress(tk.TclError):
+                root.destroy()
 
 
 if __name__ == "__main__":

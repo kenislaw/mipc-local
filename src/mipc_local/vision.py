@@ -11,9 +11,14 @@ from operator import mul
 from PIL import Image, ImageChops, ImageOps
 
 THUMB = (96, 54)
-# Shifts searched, in thumbnail pixels: up to 40 % of the view.
-MAX_DX = 38
-MAX_DY = 21
+# Shifts searched, in thumbnail pixels: up to 58 % of the width, so a
+# 40-step calibration sweep (about 51 px on the owner's camera) fits
+# inside the search instead of reading as its edge (#171).
+MAX_DX = 56
+# 22 both ways after the coarse step (+2 on refine), so a 15-step tilt
+# sweep (17-18 px on the owner's camera) is well inside it going up too.
+# It reached -24 down but only 22 up before (#175).
+MAX_DY = 22
 _LEVELS = range(256)
 # At least this share of the picture must overlap to compare.
 MIN_OVERLAP = 0.4
@@ -70,8 +75,9 @@ def measure_shift(
     coarse = _best(
         half_a,
         half_b,
-        range(-MAX_DX // 2, MAX_DX // 2 + 1),
-        range(-MAX_DY // 2, MAX_DY // 2 + 1),
+        # The same reach both ways: -21 // 2 was -11, not -10 (#175).
+        range(-(MAX_DX // 2), MAX_DX // 2 + 1),
+        range(-(MAX_DY // 2), MAX_DY // 2 + 1),
     )
     if coarse is None:
         return None
