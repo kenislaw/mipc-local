@@ -97,6 +97,10 @@ def copy_pipe_command(
     it writes a picture, and the camera's sound has gaps (#119). NUT
     marks where each packet ends, so the decoder need not wait for the
     next picture as it must with MPEG-TS.
+
+    One process writes both, so when Watch's pipe fails the file copy
+    stops with it. The viewer stops both when the decoder ends anyway,
+    and Watch's retry starts the copy again (#125).
     """
     return copy_command(ffmpeg, url, pattern, seconds) + [
         "-map",

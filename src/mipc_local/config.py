@@ -259,6 +259,25 @@ def night_by_pc(data: dict) -> bool:
     return data.get("night_pc") is True
 
 
+def night_levels(data: dict) -> tuple[int, int] | None:
+    """The night vision on and off levels from Set dark level, if set."""
+    value = data.get("night_levels")
+    if (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in value)
+        and 0 < value[0] < value[1] <= 255
+    ):
+        return value[0], value[1]
+    return None
+
+
+def frame_rate_first(data: dict) -> bool | None:
+    """True or False once the owner chose; None before (#145)."""
+    value = data.get("frame_rate_first")
+    return value if isinstance(value, bool) else None
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -296,6 +315,10 @@ def load_config(path) -> dict:
         loaded["motor_speed"] = list(speed)
     if night_by_pc(data):
         loaded["night_pc"] = True
+    if frame_rate_first(data) is not None:
+        loaded["frame_rate_first"] = frame_rate_first(data)
+    if night_levels(data) is not None:
+        loaded["night_levels"] = list(night_levels(data))
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -332,6 +355,8 @@ def save_config(
     scale: tuple[float, float] | None = None,
     speed: tuple[float, float] | None = None,
     night_pc: bool | None = None,
+    frame_rate: bool | None = None,
+    levels: tuple[int, int] | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -416,6 +441,14 @@ def save_config(
         night_pc = night_by_pc(previous)
     if night_pc is True:
         payload["night_pc"] = True
+    if frame_rate is None:
+        frame_rate = frame_rate_first(previous)
+    if frame_rate is not None:
+        payload["frame_rate_first"] = frame_rate
+    if levels is None:
+        levels = night_levels(previous)
+    if levels is not None:
+        payload["night_levels"] = list(levels)
     if sliders is None:
         kept = slider_values(previous)
     else:

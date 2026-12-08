@@ -113,6 +113,59 @@ class FeedbackTests(unittest.TestCase):
         show.assert_not_called()
         self.assertEqual(reads, [])
 
+    def test_the_read_back_keeps_out_of_the_way(self) -> None:
+        from types import SimpleNamespace
+
+        import requests
+
+        reads: list[int] = []
+        self.hardware_session(True, reads)
+        # A read that fails changes nothing and raises nothing.
+        self.viewer.session.read_hardware = lambda: (_ for _ in ()).throw(OSError("x"))
+        with mock.patch.object(self.viewer, "_show_hardware") as show:
+            self.viewer._reread_hardware()
+        show.assert_not_called()
+        # A control used during the read: its own send is on the way.
+        viewer = self.viewer
+
+        def read_while_used():
+            viewer._hardware_sent += 1
+            return "state"
+
+        self.viewer.session.read_hardware = read_while_used
+        with mock.patch.object(self.viewer, "_show_hardware") as show:
+            self.viewer._reread_hardware()
+        show.assert_not_called()
+        # A camera that could not be reached is not read back.
+        with mock.patch.object(self.viewer.root, "after") as after:
+            self.viewer._run_hardware(
+                lambda: (_ for _ in ()).throw(requests.ConnectTimeout("t")), "x"
+            )
+            self.viewer._run_hardware(
+                lambda: (_ for _ in ()).throw(OSError("refused")), "x", reread=False
+            )
+        after.assert_not_called()
+        # Night PC sends retry on their own: no read-back.
+        self.viewer.session.set_image = lambda setup: (_ for _ in ()).throw(OSError("no"))
+        with mock.patch.object(self.viewer.root, "after") as after:
+            self.viewer._night_send("x")
+        self.assertNotIn(
+            self.viewer._reread_hardware, [call.args[1] for call in after.call_args_list]
+        )
+        # While Set dark level measures, the camera's colour is not the
+        # owner's choice.
+        self.viewer.night.set("night")
+        self.viewer._calibrating = self.viewer.session
+        image = SimpleNamespace(mode="day", brightness=50, contrast=50, saturation=50, sharpness=50, frame_rate=None)
+        state = mock.MagicMock()
+        state.image = image
+        try:
+            self.viewer._show_hardware(state)
+        except Exception:
+            pass
+        self.assertEqual(self.viewer.night.get(), "night")
+        self.viewer._calibrating = None
+
     def test_card_commands_read_the_card_again(self) -> None:
         reads: list[int] = []
         self.hardware_session(False, reads)
@@ -121,9 +174,27 @@ class FeedbackTests(unittest.TestCase):
             self.viewer._disk_action("mount")
             self.assertEqual(len(after.call_args_list), 1)
             self.viewer._disk_action("format")
+            self.viewer._disk_action("repair")
         delays = [call.args[0] for call in after.call_args_list]
-        self.assertEqual(delays, [3000, 3000, 30000])
-        self.assertEqual(self.viewer.status.get(), "Format sent")
+        self.assertEqual(delays, [3000, 3000, 30000, 3000, 30000])
+        self.assertEqual(self.viewer.status.get(), "Repair sent")
+
+    def test_watch_with_copy_runs_the_piped_copy(self) -> None:
+        commands: list[list[str]] = []
+
+        def open_player(command, stdin=None):
+            commands.append(command)
+            raise OSError("not started")
+
+        self.viewer.footage_dir.set(str(Path(self.folder.name) / "footage"))
+        with mock.patch("mipc_local.play.open_player", open_player):
+            self.assertFalse(
+                self.viewer._decode_stream(self.viewer._watch_gen, "ffmpeg", "rtmp://192.168.1.9/live", True)
+            )
+            self.viewer._decode_stream(self.viewer._watch_gen, "ffmpeg", "rtmp://192.168.1.9/live", False)
+        self.assertEqual(commands[0][-3:], ["-f", "nut", "pipe:1"])
+        self.assertIn("-segment_time", commands[0])
+        self.assertNotIn("-segment_time", commands[1])
 
     def test_connected_but_says_what_followed(self) -> None:
         class Session:
