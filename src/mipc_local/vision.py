@@ -1,0 +1,77 @@
+"""How far the picture moved: small grayscale pictures compared (#140).
+
+The camera tells nothing of where it points, but the picture does. A
+pan or tilt shifts the whole view, so the shift between two pictures
+is the move. Pillow only: the pictures are 96 by 54, and the search
+is coarse, then fine.
+"""
+
+from PIL import Image, ImageChops, ImageOps, ImageStat
+
+THUMB = (96, 54)
+# Shifts searched, in thumbnail pixels: up to 40 % of the view.
+MAX_DX = 38
+MAX_DY = 21
+# At least this share of the picture must overlap to compare.
+MIN_OVERLAP = 0.4
+
+
+def thumb(frame: bytes, width: int, height: int) -> Image.Image:
+    """A small grayscale picture with stretched contrast."""
+    picture = Image.frombytes("RGB", (width, height), frame)
+    small = picture.convert("L").resize(THUMB, Image.BILINEAR)
+    return ImageOps.autocontrast(small, cutoff=1)
+
+
+def _cost(a: Image.Image, b: Image.Image, dx: int, dy: int) -> float | None:
+    """Mean difference where b, shifted back by (dx, dy), overlaps a."""
+    w, h = a.size
+    ow, oh = w - abs(dx), h - abs(dy)
+    if ow * oh < MIN_OVERLAP * w * h:
+        return None
+    ax, ay = max(0, -dx), max(0, -dy)
+    bx, by = max(0, dx), max(0, dy)
+    part_a = a.crop((ax, ay, ax + ow, ay + oh))
+    part_b = b.crop((bx, by, bx + ow, by + oh))
+    return ImageStat.Stat(ImageChops.difference(part_a, part_b)).mean[0]
+
+
+def _best(
+    a: Image.Image, b: Image.Image, xs: range, ys: range
+) -> tuple[int, int, float] | None:
+    best = None
+    for dy in ys:
+        for dx in xs:
+            cost = _cost(a, b, dx, dy)
+            if cost is not None and (best is None or cost < best[2]):
+                best = (dx, dy, cost)
+    return best
+
+
+def measure_shift(
+    a: Image.Image, b: Image.Image
+) -> tuple[int, int, float, float] | None:
+    """The shift (dx, dy) that b shows against a, in thumbnail pixels.
+
+    b looks like a moved dx to the right and dy down. Also returns the
+    match cost and the cost of no shift: a match is only worth trusting
+    when it is clearly better than leaving the picture where it was.
+    """
+    if a.size != THUMB or b.size != THUMB:
+        return None
+    half_a = a.resize((THUMB[0] // 2, THUMB[1] // 2), Image.BILINEAR)
+    half_b = b.resize((THUMB[0] // 2, THUMB[1] // 2), Image.BILINEAR)
+    coarse = _best(
+        half_a,
+        half_b,
+        range(-MAX_DX // 2, MAX_DX // 2 + 1),
+        range(-MAX_DY // 2, MAX_DY // 2 + 1),
+    )
+    if coarse is None:
+        return None
+    cx, cy = coarse[0] * 2, coarse[1] * 2
+    fine = _best(a, b, range(cx - 2, cx + 3), range(cy - 2, cy + 3))
+    still = _cost(a, b, 0, 0)
+    if fine is None or still is None:
+        return None
+    return fine[0], fine[1], fine[2], still

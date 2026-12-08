@@ -227,6 +227,21 @@ def pan_range(data: dict) -> tuple[int, int] | None:
     return (value[0], value[1])
 
 
+def view_scale(data: dict) -> tuple[float, float] | None:
+    """Thumbnail pixels the picture shifts per step, signed (#140)."""
+    value = data.get("view_scale")
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    if not all(
+        isinstance(n, (int, float))
+        and not isinstance(n, bool)
+        and 0.02 <= abs(n) <= 5
+        for n in value
+    ):
+        return None
+    return (float(value[0]), float(value[1]))
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -256,6 +271,9 @@ def load_config(path) -> dict:
     far = pan_range(data)
     if far is not None:
         loaded["pan_range"] = list(far)
+    scale = view_scale(data)
+    if scale is not None:
+        loaded["view_scale"] = list(scale)
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -289,6 +307,7 @@ def save_config(
     spots: dict[int, tuple[int, int]] | None = None,
     step: int | None = None,
     far: tuple[int, int] | None = None,
+    scale: tuple[float, float] | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -357,6 +376,12 @@ def save_config(
         far = pan_range({"pan_range": list(far)})
     if far is not None:
         payload["pan_range"] = list(far)
+    if scale is None:
+        scale = view_scale(previous)
+    else:
+        scale = view_scale({"view_scale": [round(n, 4) for n in scale]})
+    if scale is not None:
+        payload["view_scale"] = list(scale)
     if sliders is None:
         kept = slider_values(previous)
     else:
