@@ -14,9 +14,9 @@ STEP_Y = 45
 # Toward the corner: left and down, the way the Left and Down buttons
 # move. A large step, as the motors stop at the corner anyway.
 HOME_STEP = (-2 * STEP_X, -2 * STEP_Y)
-# Corner steps with the picture to watch: stop when a step moves nothing.
-HOME_TRIES = 12
-# Without the picture nothing shows the corner, so send this many.
+# The corner is found by count, not by the picture: turned down, the
+# camera looks at the floor or a desk, where a pan barely changes the
+# view (#135). Enough steps reach the stop from anywhere.
 BLIND_HOME_STEPS = 8
 # A stored position farther than this is not a real one.
 LIMIT = 100_000
@@ -32,6 +32,18 @@ DEFAULT_MOVE_STEP = 20
 def _part(total: int, index: int, count: int) -> int:
     # Toward zero, so the last part ends exactly on the total.
     return int(total * index / count)
+
+
+def home_steps(far: tuple[int, int] | None) -> int:
+    """Corner steps that reach the stop from anywhere in the range."""
+    if far is None:
+        return BLIND_HOME_STEPS
+    count = max(
+        -(-far[0] // -HOME_STEP[0]),
+        -(-far[1] // -HOME_STEP[1]),
+    )
+    # One more, as the range is known to within a step.
+    return min(BLIND_HOME_STEPS, count + 1)
 
 
 def steps_to(dx: int, dy: int) -> list[tuple[int, int]]:

@@ -376,6 +376,63 @@ def motion_peak(
     return peak, (left, top, right, bottom)
 
 
+def changed_share(
+    previous: bytes | None, current: bytes, width: int, height: int
+) -> int:
+    """Percent of 16-pixel cells that changed by the motion mark.
+
+    A pan moves the whole picture. The camera's clock, or a person,
+    changes only a few cells, however much each one changes (#135).
+    """
+    if (
+        previous is None
+        or len(previous) != len(current)
+        or width < 16
+        or height < 16
+        or len(current) != width * height * 3
+    ):
+        return 0
+    changed = 0
+    cells = 0
+    y0 = 0
+    while y0 < height:
+        y1 = min(height, y0 + 16)
+        x0 = 0
+        while x0 < width:
+            x1 = min(width, x0 + 16)
+            cells += 1
+            if _cell_percent(previous, current, width, x0, y0, x1, y1) >= MOTION_MARK:
+                changed += 1
+            x0 = x1
+        y0 = y1
+    return (changed * 100) // max(cells, 1)
+
+
+class ShareMeter:
+    """Peak changed share against a frame held for half a second."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.reference: bytes | None = None
+        self.ref_at = 0.0
+        self.peak = 0
+        self.peak_at = 0.0
+
+    def read(self, frame: bytes, now: float, width: int, height: int) -> int:
+        if self.reference is not None and now - self.ref_at > STALE_S:
+            self.reset()
+        share = changed_share(self.reference, frame, width, height)
+        if self.reference is None or now - self.ref_at >= REFERENCE_S:
+            self.reference = frame
+            self.ref_at = now
+        if share > self.peak or now - self.peak_at >= PEAK_S:
+            self.peak = share
+            self.peak_at = now
+        return self.peak
+
+
 def motion_percent(previous: bytes | None, current: bytes) -> int:
     """Share of sampled color that changed, from 0 to 100."""
     if (
