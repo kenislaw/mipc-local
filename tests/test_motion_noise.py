@@ -166,6 +166,16 @@ class MotionNoiseTests(unittest.TestCase):
                 percent, box = motion_peak(after, before, WIDTH, HEIGHT)
                 self.assertLess(percent, MOTION_MARK, (level, area))
 
+    def test_a_very_dark_room_stepping_one_level_is_still(self) -> None:
+        # Under the floor no gain is taken out: a bright area that stays
+        # put does not turn the step into motion.
+        for level in (8, 12, 15):
+            percent, box = motion_peak(
+                self.flat(level, 220), self.flat(level + 1, 220), WIDTH, HEIGHT
+            )
+            self.assertLess(percent, MOTION_MARK, level)
+            self.assertIsNone(box, level)
+
     def test_an_exposure_step_of_a_dim_room_is_still(self) -> None:
         # The whole picture, bright area too, 12% brighter: an exposure
         # step. Dim rooms over the floor still take it out.

@@ -46,6 +46,47 @@ class FootageFeedbackTests(unittest.TestCase):
         self.assertEqual(window.status.get(), "Playing the copy on this PC.")
         window._alive = False
 
+    def test_a_click_on_a_drawn_short_clip_plays_it(self) -> None:
+        # Two clips a day apart: the short one is under a pixel wide by
+        # time, drawn wider.
+        (self.base / "20261206-100000.mp4").write_bytes(b"x" * 4096)
+        (self.base / "20261207-100000.mp4").write_bytes(b"x" * 4096)
+        window = FootageWindow(self.root, session=None, folder=self.base)
+        first = window._clips[0]
+        x = int(window._x_of(first.start)) + 1
+        with mock.patch.object(window, "_play") as play:
+            window._on_bar(mock.Mock(x=x))
+        play.assert_called_once()
+        self.assertIs(play.call_args.args[0], first)
+
+    def test_a_gap_click_while_playing_keeps_playing(self) -> None:
+        (self.base / "20261206-100000.mp4").write_bytes(b"x" * 4096)
+        (self.base / "20261207-100000.mp4").write_bytes(b"x" * 4096)
+        window = FootageWindow(self.root, session=None, folder=self.base)
+        gap = int(window._bar_width() / 2)
+        window._alive = True
+        cursor = window._cursor
+        window._on_bar(mock.Mock(x=gap))
+        self.assertEqual(window.status.get(), "No recording in that gap. Still playing.")
+        self.assertEqual(window._cursor, cursor)
+        window._alive = False
+
+    def test_start_in_a_gap_says_which_recording(self) -> None:
+        (self.base / "20261206-100000.mp4").write_bytes(b"x" * 4096)
+        (self.base / "20261207-100000.mp4").write_bytes(b"x" * 4096)
+        window = FootageWindow(self.root, session=None, folder=self.base)
+        second = window._clips[1]
+        window._cursor = second.start - 3600
+
+        def play(clip, offset):
+            window._alive = True
+            window.status.set("Playing the copy on this PC.")
+
+        with mock.patch.object(window, "_play", play):
+            window._start_at_cursor()
+        self.assertIn("the next recording", window.status.get())
+        window._alive = False
+
     def test_an_unreadable_copy_says_which(self) -> None:
         clip_path = self.base / "20261206-100000.mp4"
         clip_path.write_bytes(b"x" * 4096)
