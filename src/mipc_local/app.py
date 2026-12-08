@@ -67,6 +67,7 @@ from mipc_local.play import (
     MotionMeter,
     zone_at,
 )
+from mipc_local.motionlog import MotionLog
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, levels_from_dark
 from mipc_local.session import Session
 from mipc_local.tips import HoverTip
@@ -121,8 +122,9 @@ TIPS = {
     "Record": (
         "Records to the camera's SD card all the time. When the card is "
         "full, the oldest video is replaced. The card holds one "
-        "continuous record, so the Footage line shows no orange motion "
-        "marks for it. Available once Connect has read the card."
+        "continuous record, so the camera marks no motion in it. Footage "
+        "shows in orange the motion this app saw while Watch ran. "
+        "Available once Connect has read the card."
     ),
     "Format": (
         "Erases everything on the SD card and prepares it for recording. "
@@ -787,6 +789,10 @@ class Viewer:
         self.picture_only = tk.BooleanVar(value=picture_only(stored))
         self.motion_alert = tk.BooleanVar(value=motion_alert(stored))
         self._alert = MotionAlert()
+        # Motion seen while Watch runs, kept for Footage's orange (#172).
+        self._motion_log = MotionLog(self._footage_path)
+        # A hand move keeps turning after its call returns.
+        self._turned_until = 0.0
         self._motion.ignore = motion_zones(stored)
         self.edit_zones = tk.BooleanVar(value=False)
         # True marks zones, False clears them, None: no drag under way.
@@ -2378,6 +2384,7 @@ class Viewer:
             return
         finally:
             self._nudging = False
+        self._turned_until = time.monotonic() + self._step_wait((tilt_x, tilt_y))
         self._aim.add(tilt_x, tilt_y)
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
@@ -3765,6 +3772,7 @@ class Viewer:
             return
 
     def _close(self) -> None:
+        self._motion_log.flush()
         self._stop_patrol()
         self._route_cancel()
         self._ping_gen += 1
@@ -4162,6 +4170,19 @@ class Viewer:
                 data, time.monotonic(), width, height
             )
         self._motion_box = self._motion.box
+        now = time.monotonic()
+        self._motion_log.feed(
+            self._motion_pct,
+            time.time(),
+            # The camera's own turn, or a night switch, is not motion
+            # in the room.
+            quiet=(
+                self._route is not None
+                or self._nudging
+                or now < self._turned_until
+                or now < self._night_quiet_until
+            ),
+        )
         if (
             self.motion_alert.get()
             and time.monotonic() >= self._night_quiet_until
@@ -4204,6 +4225,7 @@ class Viewer:
     def _stop_watch(self) -> None:
         from mipc_local.play import terminate_player
 
+        self._motion_log.flush()
         self._watch_gen += 1
         self._watch_stop.set()
         player = self._player

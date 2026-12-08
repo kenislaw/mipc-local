@@ -2,12 +2,15 @@
 
 Orange marks a segment whose flag has bit 8. Ordinary recording
 is 0. The high bits are a counter, so a truthy flag is not motion.
+For the copies on this PC, orange is the motion the app itself saw
+while Watch ran (motionlog, #172). The bar shows one day at a time.
 A click plays the saved copy in this window. The card stream
 stays closed, and Watch keeps the live picture.
 """
 
 import array
 import ctypes
+import math
 import os
 import queue
 import shutil
@@ -18,7 +21,7 @@ import tkinter as tk
 from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tkinter import ttk
 from typing import BinaryIO
@@ -26,6 +29,7 @@ from urllib.parse import urlparse
 
 from mipc_local.archive import FOOTAGE, saved_copies
 from mipc_local.guard import assert_lan_host
+from mipc_local.motionlog import read_motion
 from mipc_local.play import (
     READ_TIMEOUT_US,
     MotionMeter,
@@ -38,6 +42,7 @@ from mipc_local.play import (
     parse_video_size,
     stop_player,
 )
+from mipc_local.tips import HoverTip
 
 PLAY_VOLUME = 70
 EVENT_BIT = 8
@@ -45,6 +50,26 @@ FILE_COLOR = "#3d7ea6"
 GAP_COLOR = "#6e6e6e"
 MOTION_COLOR = "#e07a1f"
 NOW_COLOR = "#ffe08a"
+TICK_COLOR = "#9a9a9a"
+# The bar: the recordings on top, the hour marks under them (#172).
+BAR_H = 44
+TRACK_TOP = 4
+TRACK_BOTTOM = 24
+# Zooming stops at this much time across the bar.
+MIN_VIEW_S = 5 * 60
+# Marks under the bar: the first of these steps that leaves this many
+# pixels between two labels.
+TICK_STEPS = (60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600)
+TICK_PX = 64
+# A motion plays from this long before it, so its start is seen.
+MOTION_LEAD_S = 3.0
+SKIP_S = 10.0
+EVENTS_TIP = (
+    "Orange is motion this app saw in the live picture while Watch ran, "
+    "kept in motion.txt beside the copies. The camera records all the "
+    "time, so it marks no motion of its own. Click a line to play from "
+    "just before that motion."
+)
 # The mark stops if no new picture arrives inside this gap.
 PLAY_GAP_S = 0.75
 MIN_BAR_PX = 3
@@ -558,6 +583,11 @@ def _clip_end(path: Path, start: float, size: int, modified: float) -> float:
     return start + min(MAX_CLIP_S, max(1.0, guess))
 
 
+# A clip's end, by path, size and time written: reading each file's head
+# again on every scan made opening Footage slow with many copies (#172).
+_ENDS: dict[tuple[str, int, int], float] = {}
+
+
 def local_clips(folder: Path) -> tuple[Clip, ...]:
     """Saved copies. The name is the start. Empty files are skipped."""
     if not folder.is_dir():
@@ -573,7 +603,11 @@ def local_clips(folder: Path) -> tuple[Clip, ...]:
             continue
         if stat.st_size < 1024:
             continue
-        end = _clip_end(path, start, stat.st_size, stat.st_mtime)
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        end = _ENDS.get(key)
+        if end is None:
+            end = _clip_end(path, start, stat.st_size, stat.st_mtime)
+            _ENDS[key] = end
         found.append(Clip(path, start, end))
     found.sort(key=lambda clip: clip.start)
     limited: list[Clip] = []
@@ -683,6 +717,12 @@ def _span_piece(
     return BarPiece(left, max(MIN_BAR_PX, right - left), kind, color)
 
 
+def _in_view(start: float, end: float, origin: float, span: float) -> bool:
+    """Whether any of start to end is on the bar: a piece off the bar
+    would otherwise be drawn squeezed against its edge (#172)."""
+    return max(start, end) >= origin and min(start, end) <= origin + span
+
+
 def bar_pieces(
     files: tuple[Clip, ...],
     motions: tuple[Mark, ...],
@@ -693,12 +733,14 @@ def bar_pieces(
     pieces = [
         _span_piece(start, end, origin, span, width, "gap", GAP_COLOR)
         for start, end in gap_intervals(files)
+        if _in_view(start, end, origin, span)
     ]
     pieces.extend(
         _span_piece(
             clip.start, clip.end, origin, span, width, "file", FILE_COLOR
         )
         for clip in files
+        if _in_view(clip.start, clip.end, origin, span)
     )
     pieces.extend(
         _span_piece(
@@ -711,8 +753,114 @@ def bar_pieces(
             MOTION_COLOR,
         )
         for mark in motions
+        if _in_view(mark.start, mark.end, origin, span)
     )
     return tuple(pieces)
+
+
+def day_start(moment: float) -> float:
+    """Local midnight at or before moment."""
+    day = datetime.fromtimestamp(moment).date()
+    return datetime(day.year, day.month, day.day).timestamp()
+
+
+def next_day(start: float) -> float:
+    """The local midnight after the day that starts at start: 23 or 25
+    hours on, on a clock change."""
+    day = datetime.fromtimestamp(start).date() + timedelta(days=1)
+    return datetime(day.year, day.month, day.day).timestamp()
+
+
+def footage_days(clips: tuple[Clip, ...]) -> tuple[float, ...]:
+    """The days that hold a recording, newest first. A copy across
+    midnight is on both days."""
+    days: set[float] = set()
+    for clip in clips:
+        day = day_start(clip.start)
+        last = day_start(max(clip.start, clip.end - 0.001))
+        days.add(day)
+        while day < last:
+            day = next_day(day)
+            days.add(day)
+    return tuple(sorted(days, reverse=True))
+
+
+def _length(seconds: float) -> str:
+    seconds = int(round(seconds))
+    if seconds < 1:
+        return "<1 s"
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, rest = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+
+
+def day_label(
+    day: float, clips: tuple[Clip, ...], motions: tuple[Mark, ...]
+) -> str:
+    """The day, how much of it is recorded, and how many motions."""
+    end = next_day(day)
+    recorded = sum(
+        max(0.0, min(clip.end, end) - max(clip.start, day)) for clip in clips
+    )
+    count = sum(1 for mark in motions if day <= mark.start < end)
+    name = datetime.fromtimestamp(day).strftime("%a %d %b %Y")
+    word = "motion" if count == 1 else "motions"
+    return f"{name}: {_length(recorded)} recorded, {count} {word}"
+
+
+def view_zoom(
+    origin: float,
+    span: float,
+    anchor: float,
+    factor: float,
+    day: float,
+    length: float,
+) -> tuple[float, float]:
+    """The bar's new time range: factor times as long, the anchor kept
+    under the pointer, and inside the day."""
+    new = min(max(span * factor, MIN_VIEW_S), length)
+    ratio = (anchor - origin) / span if span > 0 else 0.5
+    ratio = min(max(ratio, 0.0), 1.0)
+    start = anchor - ratio * new
+    start = min(max(start, day), day + length - new)
+    return start, new
+
+
+def bar_ticks(
+    origin: float, span: float, width: int
+) -> tuple[tuple[int, str], ...]:
+    """Marks and clock labels under the bar, evenly apart."""
+    if span <= 0 or width <= 0:
+        return ()
+    step = TICK_STEPS[-1]
+    for size in TICK_STEPS:
+        if size / span * width >= TICK_PX:
+            step = size
+            break
+    base = day_start(origin)
+    moment = base + math.ceil((origin - base) / step) * step
+    found: list[tuple[int, str]] = []
+    while moment <= origin + span:
+        x = int((moment - origin) / span * width)
+        label = datetime.fromtimestamp(moment).strftime("%H:%M")
+        if label == "00:00" and moment > origin:
+            # The day's end, not the next day's start.
+            label = "24:00"
+        found.append((x, label))
+        moment += step
+    return tuple(found)
+
+
+def local_motion(
+    clips: tuple[Clip, ...], spans: tuple[tuple[float, float, int], ...]
+) -> tuple[Mark, ...]:
+    """The app's own motion log, kept where a copy covers it."""
+    marks = tuple(Mark(start, end, True) for start, end, _peak in spans)
+    return motion_intervals(clips, SegmentList(marks, True))
 
 
 def _footage_file(path: Path, folder: Path) -> Path:
@@ -1349,7 +1497,7 @@ class FootageWindow:
         self.window = tk.Toplevel(master)
         self.window.withdraw()
         self.window.title("Footage")
-        self.window.geometry("800x600")
+        self.window.geometry("980x660")
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(0, weight=1)
         self.status = tk.StringVar(value="")
@@ -1367,37 +1515,122 @@ class FootageWindow:
         self.stage = tk.Canvas(
             self.window, background="#101010", highlightthickness=0
         )
-        self.stage.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
+        self.stage.grid(row=0, column=0, sticky="nsew", padx=(8, 4), pady=(8, 4))
         self._shown: tuple[bytes, int, int] | None = None
+        self._tips: list[HoverTip] = []
+        # The day's motions, beside the picture: a click plays one (#172).
+        side = ttk.Frame(self.window)
+        side.grid(row=0, column=1, sticky="ns", padx=(4, 8), pady=(8, 4))
+        side.rowconfigure(1, weight=1)
+        self.events_title = tk.StringVar(value="Motion")
+        title = ttk.Label(side, textvariable=self.events_title)
+        title.grid(row=0, column=0, columnspan=2, sticky="w")
+        self._tips.append(HoverTip(title, EVENTS_TIP))
+        self.events = tk.Listbox(
+            side, width=22, activestyle="dotbox", exportselection=False
+        )
+        self.events.grid(row=1, column=0, sticky="ns")
+        self._tips.append(HoverTip(self.events, EVENTS_TIP))
+        roll = ttk.Scrollbar(side, orient="vertical", command=self.events.yview)
+        roll.grid(row=1, column=1, sticky="ns")
+        self.events.configure(yscrollcommand=roll.set)
+        self.events.bind("<<ListboxSelect>>", self._on_event)
+        jumps = ttk.Frame(side)
+        jumps.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        jumps.columnconfigure((0, 1), weight=1)
+        earlier = ttk.Button(
+            jumps, text="< Motion", command=lambda: self._jump_motion(-1)
+        )
+        earlier.grid(row=0, column=0, sticky="ew")
+        later = ttk.Button(
+            jumps, text="Motion >", command=lambda: self._jump_motion(1)
+        )
+        later.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self._tips.append(HoverTip(earlier, "Plays the motion before the one shown, on any day."))
+        self._tips.append(HoverTip(later, "Plays the next motion after the one shown, on any day."))
+        # Which day, and how much of it the bar shows (#172).
+        find = ttk.Frame(self.window)
+        find.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 0))
+        older = ttk.Button(find, text="<", width=3, command=lambda: self._step_day(-1))
+        older.grid(row=0, column=0)
+        self.day = tk.StringVar(value="")
+        self.day_box = ttk.Combobox(
+            find, textvariable=self.day, state="readonly", width=44
+        )
+        self.day_box.grid(row=0, column=1, padx=4)
+        self.day_box.bind("<<ComboboxSelected>>", self._on_day)
+        newer = ttk.Button(find, text=">", width=3, command=lambda: self._step_day(1))
+        newer.grid(row=0, column=2)
+        self._tips.append(HoverTip(older, "The day before, with footage."))
+        self._tips.append(HoverTip(newer, "The day after, with footage."))
+        self._tips.append(HoverTip(
+            self.day_box,
+            "Days with footage on this PC, newest first: how much of each "
+            "is recorded, and how many motions.",
+        ))
+        for column, (text, command, tip) in enumerate(
+            (
+                ("Zoom in", lambda: self._zoom(0.5), "Half as much time across the bar. The mouse wheel on the bar zooms too."),
+                ("Zoom out", lambda: self._zoom(2.0), "Twice as much time across the bar."),
+                ("Whole day", self._whole_day, "The whole day across the bar."),
+            ),
+            start=3,
+        ):
+            button = ttk.Button(find, text=text, command=command)
+            button.grid(row=0, column=column, padx=(12 if column == 3 else 4, 0))
+            self._tips.append(HoverTip(button, tip))
+        self.showing = tk.StringVar(value="")
+        ttk.Label(find, textvariable=self.showing).grid(
+            row=0, column=6, sticky="w", padx=(12, 0)
+        )
         self.bar = tk.Canvas(
             self.window,
             width=640,
-            height=28,
+            height=BAR_H,
             background="#1c1c1c",
             highlightthickness=0,
         )
-        self.bar.grid(row=1, column=0, sticky="ew", padx=8)
+        self.bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 0))
         self.bar.bind("<Button-1>", self._on_bar)
         self.bar.bind("<Motion>", self._on_hover)
         self.bar.bind("<Leave>", self._on_leave)
+        self.bar.bind("<MouseWheel>", self._on_wheel)
         self.bar.bind("<Configure>", lambda _event: self._redraw())
         self.stage.bind("<Configure>", self._on_stage)
         controls = ttk.Frame(self.window)
-        controls.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 0))
+        controls.grid(row=3, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 0))
+        controls.columnconfigure(5, weight=1)
+        back = ttk.Button(
+            controls, text="-10 s", width=6, command=lambda: self._skip(-SKIP_S)
+        )
+        back.grid(row=0, column=0, sticky="w")
         ttk.Button(
             controls,
             textvariable=self.transport,
             command=self._toggle,
             width=8,
-        ).grid(row=0, column=0, sticky="w")
+        ).grid(row=0, column=1, sticky="w", padx=(4, 0))
+        ahead = ttk.Button(
+            controls, text="+10 s", width=6, command=lambda: self._skip(SKIP_S)
+        )
+        ahead.grid(row=0, column=2, sticky="w", padx=(4, 0))
         ttk.Label(controls, textvariable=self.when).grid(
-            row=0, column=1, sticky="w", padx=(8, 0)
+            row=0, column=3, sticky="w", padx=(8, 0)
         )
         ttk.Label(controls, textvariable=self.motion).grid(
-            row=0, column=2, sticky="w", padx=(8, 0)
+            row=0, column=4, sticky="w", padx=(8, 0)
         )
+        legend = ttk.Frame(controls)
+        legend.grid(row=0, column=5, sticky="e")
+        for color, text in (
+            (FILE_COLOR, "recorded"),
+            (MOTION_COLOR, "motion"),
+            (GAP_COLOR, "no recording"),
+        ):
+            tk.Label(legend, text="\u25a0", foreground=color).pack(side="left")
+            ttk.Label(legend, text=text).pack(side="left", padx=(0, 8))
         sound = ttk.Frame(self.window)
-        sound.grid(row=3, column=0, sticky="ew", padx=8, pady=(4, 0))
+        sound.grid(row=4, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 0))
         sound.columnconfigure(1, weight=1)
         ttk.Label(sound, textvariable=self.sound, width=12).grid(
             row=0, column=0, sticky="w"
@@ -1411,12 +1644,18 @@ class FootageWindow:
         )
         scale.grid(row=0, column=1, sticky="ew", padx=(8, 0))
         ttk.Label(self.window, textvariable=self.status).grid(
-            row=4, column=0, sticky="w", padx=8, pady=(4, 8)
+            row=5, column=0, columnspan=2, sticky="w", padx=8, pady=(4, 8)
         )
         self._clips: tuple[Clip, ...] = ()
         self._segments = SegmentList((), False)
         self._origin = 0.0
         self._span = 1.0
+        # The days with footage, newest first, and the one on the bar.
+        self._days: tuple[float, ...] = ()
+        self._day_at: float | None = None
+        self._local_spans: tuple[tuple[float, float, int], ...] = ()
+        self._marks: tuple[Mark, ...] = ()
+        self._listed: list[Mark] = []
         self._play_gen = 0
         self._player = None
         self._ffmpeg_lookup = find_ffmpeg
@@ -1449,10 +1688,12 @@ class FootageWindow:
         self._pending = None
         self._cancel_card()
         self._clips = local_clips(self.folder)
+        self._local_spans = read_motion(self.folder)
         self._scanned_at = time.monotonic()
         self._segments = SegmentList((), False)
-        if self._clips and not self._alive:
+        if self._clips and not self._alive and self._day_at is None:
             self._cursor = self._clips[-1].start
+        self._sort_days()
         self._redraw()
         if not self._hovering:
             self.when.set(self._now_text() if self._clips else "")
@@ -1483,6 +1724,7 @@ class FootageWindow:
         self._clips = card_clips(segments)
         if self._clips and not self._alive:
             self._cursor = self._clips[0].start
+        self._sort_days()
         self._redraw()
         if not self._hovering:
             self.when.set(self._now_text())
@@ -1593,33 +1835,228 @@ class FootageWindow:
             parsed = SegmentList((), False)
         self._pending = (generation, parsed)
 
+    def _sort_days(self) -> None:
+        """Find the days and motions again; keep the day and zoom shown
+        when that day still has footage."""
+        self._marks = tuple(
+            sorted(
+                motion_intervals(self._clips, self._segments)
+                + local_motion(self._clips, self._local_spans),
+                key=lambda mark: mark.start,
+            )
+        )
+        self._days = footage_days(self._clips)
+        self.day_box.configure(
+            values=[day_label(day, self._clips, self._marks) for day in self._days]
+        )
+        if not self._days:
+            self._day_at = None
+            self.day.set("")
+            self._list_motion()
+            return
+        if self._day_at in self._days:
+            self.day_box.current(self._days.index(self._day_at))
+            self._list_motion()
+            return
+        day = day_start(self._cursor)
+        self._show_day(day if day in self._days else self._days[0], redraw=False)
+
+    def _show_day(
+        self, day: float, view: tuple[float, float] | None = None, redraw: bool = True
+    ) -> None:
+        self._day_at = day
+        self._origin, self._span = view or (day, next_day(day) - day)
+        self.day_box.current(self._days.index(day))
+        self._list_motion()
+        if redraw:
+            self._redraw()
+
+    def _list_motion(self) -> None:
+        self.events.delete(0, "end")
+        day = self._day_at
+        if day is None:
+            self._listed = []
+            self.events_title.set("Motion")
+            return
+        end = next_day(day)
+        self._listed = [mark for mark in self._marks if day <= mark.start < end]
+        for mark in self._listed:
+            self.events.insert(
+                "end",
+                f"{datetime.fromtimestamp(mark.start):%H:%M:%S}   "
+                f"{_length(mark.end - mark.start)}",
+            )
+        count = len(self._listed)
+        self.events_title.set(
+            f"Motion: {count} this day" if count else "No motion seen this day"
+        )
+
+    def _on_day(self, _event: object = None) -> None:
+        index = self.day_box.current()
+        if not 0 <= index < len(self._days):
+            return
+        self._show_day(self._days[index])
+        self._to_day_start()
+
+    def _step_day(self, way: int) -> None:
+        """way -1: the day before; 1: the day after (the list is newest
+        first)."""
+        if self._day_at is None:
+            return
+        index = self._days.index(self._day_at) - way
+        if not 0 <= index < len(self._days):
+            self.status.set(
+                "No earlier day with footage" if way < 0 else "No later day with footage"
+            )
+            return
+        self._show_day(self._days[index])
+        self._to_day_start()
+
+    def _to_day_start(self) -> None:
+        """When nothing plays, the cursor goes to the day's first copy."""
+        if self._alive or self._day_at is None:
+            return
+        end = next_day(self._day_at)
+        for clip in self._clips:
+            if clip.end > self._day_at and clip.start < end:
+                self._cursor = max(clip.start, self._day_at)
+                break
+        self._draw_now()
+        if not self._hovering:
+            self.when.set(self._now_text())
+
+    def _zoom(self, factor: float, anchor: float | None = None) -> None:
+        day = self._day_at
+        if day is None:
+            return
+        if anchor is None:
+            inside = self._origin <= self._cursor <= self._origin + self._span
+            anchor = self._cursor if inside else self._origin + self._span / 2
+        self._origin, self._span = view_zoom(
+            self._origin, self._span, anchor, factor, day, next_day(day) - day
+        )
+        self._redraw()
+
+    def _on_wheel(self, event: tk.Event) -> None:
+        if self._day_at is None or not event.delta:
+            return
+        self._zoom(0.5 if event.delta > 0 else 2.0, self._moment_at(int(event.x)))
+
+    def _whole_day(self) -> None:
+        if self._day_at is not None:
+            self._show_day(self._day_at)
+
+    def _follow(self) -> None:
+        """Keep the playing moment on the bar: the next day, or the
+        zoomed range moved on."""
+        day = self._day_at
+        if day is None or self._origin <= self._cursor <= self._origin + self._span:
+            return
+        now_day = day_start(self._cursor)
+        if now_day != day:
+            if now_day not in self._days:
+                return
+            day = now_day
+        length = next_day(day) - day
+        span = min(self._span, length)
+        start = min(max(self._cursor - span * 0.1, day), day + length - span)
+        self._show_day(day, (start, span))
+
+    def _play_at(self, moment: float) -> None:
+        target = self._seek_target(moment)
+        if target is None:
+            self.status.set(self._status_line())
+            return
+        self._play(*target)
+
+    def _skip(self, seconds: float) -> None:
+        if not self._clips:
+            return
+        if self._alive:
+            if self._run.is_set():
+                self._advance(time.monotonic())
+            self._play_at(max(0.0, self._cursor + seconds))
+            return
+        self._cursor += seconds
+        self._follow()
+        self._draw_now()
+        if not self._hovering:
+            self.when.set(self._now_text())
+
+    def _play_motion(self, mark: Mark) -> None:
+        day = day_start(mark.start)
+        if day != self._day_at and day in self._days:
+            self._show_day(day)
+        if not self._origin <= mark.start <= self._origin + self._span:
+            self._show_day(self._day_at)
+        if mark in self._listed:
+            index = self._listed.index(mark)
+            self.events.selection_clear(0, "end")
+            self.events.selection_set(index)
+            self.events.see(index)
+        self._play_at(mark.start - MOTION_LEAD_S)
+        if self._alive:
+            self.status.set(f"Motion at {_stamp(mark.start)}")
+
+    def _on_event(self, _event: object = None) -> None:
+        chosen = self.events.curselection()
+        if chosen and chosen[0] < len(self._listed):
+            self._play_motion(self._listed[chosen[0]])
+
+    def _jump_motion(self, way: int) -> None:
+        """The motion before or after the cursor, on any day."""
+        if self._run.is_set():
+            self._advance(time.monotonic())
+        cursor = self._cursor
+        if way > 0:
+            found = [m for m in self._marks if m.start > cursor + MOTION_LEAD_S + 1]
+            mark = found[0] if found else None
+        else:
+            found = [m for m in self._marks if m.start < cursor - MOTION_LEAD_S - 1]
+            mark = found[-1] if found else None
+        if mark is None:
+            if not self._marks:
+                self.status.set("No motion seen in this footage")
+            else:
+                self.status.set("No later motion" if way > 0 else "No earlier motion")
+            return
+        self._play_motion(mark)
+
     def _redraw(self) -> None:
         self.bar.delete("all")
         if not self._clips:
+            self.showing.set("")
             return
-        origin = min(clip.start for clip in self._clips)
-        end = max(clip.end for clip in self._clips)
-        span = end - origin
-        if span <= 0:
-            span = 1.0
-        self._origin = origin
-        self._span = span
-        width = self.bar.winfo_width()
-        if width < 10:
-            width = 640
-        motions = motion_intervals(self._clips, self._segments)
-        for piece in bar_pieces(
-            self._clips, motions, width, origin, span
-        ):
+        origin = self._origin
+        span = self._span if self._span > 0 else 1.0
+        width = self._bar_width()
+        for piece in bar_pieces(self._clips, self._marks, width, origin, span):
             self.bar.create_rectangle(
                 piece.x,
-                4,
+                TRACK_TOP,
                 piece.x + piece.width,
-                24,
+                TRACK_BOTTOM,
                 fill=piece.color,
                 outline="",
                 tags=(piece.kind,),
             )
+        for x, label in bar_ticks(origin, span, width):
+            self.bar.create_line(
+                x, TRACK_BOTTOM, x, TRACK_BOTTOM + 5, fill=TICK_COLOR, tags=("tick",)
+            )
+            self.bar.create_text(
+                min(max(x, 16), width - 16),
+                TRACK_BOTTOM + 12,
+                text=label,
+                fill=TICK_COLOR,
+                font=("Segoe UI", 8),
+                tags=("tick",),
+            )
+        start = datetime.fromtimestamp(origin).strftime("%H:%M")
+        end = datetime.fromtimestamp(origin + span).strftime("%H:%M")
+        if self._day_at is not None and origin + span >= next_day(self._day_at):
+            end = "24:00"
+        self.showing.set(f"Bar shows {start} to {end}")
         self._draw_now()
         if self._hovering:
             self._draw_hover()
@@ -1659,7 +2096,7 @@ class FootageWindow:
             x - 1,
             0,
             x + 2,
-            28,
+            TRACK_BOTTOM + 4,
             fill=NOW_COLOR,
             outline="",
             tags=("now",),
@@ -1671,7 +2108,7 @@ class FootageWindow:
             return
         x = self._x_of(self._moment_at(self._hover_x))
         self.bar.create_rectangle(
-            x, 0, x + 1, 28, fill="#d0d0d0", outline="", tags=("hover",)
+            x, 0, x + 1, TRACK_BOTTOM + 4, fill="#d0d0d0", outline="", tags=("hover",)
         )
 
     def _on_hover(self, event: tk.Event) -> None:
@@ -1701,6 +2138,7 @@ class FootageWindow:
             return
         if self._alive and self._run.is_set():
             self._advance(time.monotonic())
+            self._follow()
         self._sound_check()
         self._draw_now()
         if not self._hovering:
