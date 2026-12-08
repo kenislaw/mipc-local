@@ -136,6 +136,12 @@ class KeeperTests(unittest.TestCase):
         self.assertIsNone(readings(keeper, 6.0, 8.0, 120))
         self.assertIsNone(readings(keeper, 10.0, 10.0 + DARK_FAST_S - 2, 8))
         self.assertEqual(keeper.update(10.0 + DARK_FAST_S, 8), "night")
+        # Fast, so maybe a hand at the lens: it looks again in a minute.
+        from mipc_local.night import PROBE_FAST_S
+
+        fast = 10.0 + DARK_FAST_S
+        self.assertIsNone(keeper.update(fast + PROBE_FAST_S - 1, 120))
+        self.assertEqual(keeper.update(fast + PROBE_FAST_S, 120), "day")
         # Dim, not dark: the half minute still holds.
         keeper.start(100.0)
         self.assertIsNone(readings(keeper, 100.0 + PROBE_LOOK_S, 108.0, 120))
@@ -166,6 +172,25 @@ class KeeperTests(unittest.TestCase):
                 break
         self.assertEqual(answer, "night")
         self.assertLess(n / 4, PROBE_LOOK_S)
+
+    def test_the_ten_minute_look_ignores_the_view_before_a_go(self) -> None:
+        keeper = NightKeeper(on=12, off=27)
+        keeper.start(0.0, 31.0)
+        self.assertEqual(readings(keeper, PROBE_LOOK_S, PROBE_LOOK_S, 6), "night")
+        night = PROBE_LOOK_S
+        # A Go turned to a brighter view; the check comes at the new one.
+        self.assertIsNone(keeper.update(night + PROBE_S - 2, 60.0))
+        self.assertEqual(keeper.update(night + PROBE_S, 31.0), "day")
+        look = night + PROBE_S
+        # The picture lags 2 s: still the night picture of the new view.
+        for n in range(1, 9):
+            self.assertIsNone(keeper.update(look + n / 4, 31.0))
+        answer = None
+        for n in range(9, 17):
+            answer = keeper.update(look + n / 4, 6.0)
+            if answer:
+                break
+        self.assertEqual(answer, "night")
 
     def test_dark_timers_restart_after_checks_were_skipped(self) -> None:
         from mipc_local.night import DARK_FAST_S, GAP_S

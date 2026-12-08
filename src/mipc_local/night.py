@@ -32,6 +32,9 @@ STEADY_SPREAD = 2.0
 # almost black picture is half a minute nobody can see (#195). Long
 # enough that a hand or a person close to the lens does not do it.
 DARK_FAST_S = 8.0
+# Something dark at the lens can do that too, so the first look after a
+# fast switch comes after PROBE_FAST_S, not PROBE_S (#196 review).
+PROBE_FAST_S = 60.0
 # Readings further apart than this (checks skipped during a move) start
 # the dark timers again: the room was not watched meanwhile.
 GAP_S = 5.0
@@ -105,11 +108,11 @@ class NightKeeper:
         self.mode: str | None = None
         self.dark_since: float | None = None
         self.night_since = 0.0
+        self.probe_after = PROBE_S
         self.look_since: float | None = None
         self.look: SwitchSettle | None = None
         self.very_dark_since: float | None = None
         self.seen_at: float | None = None
-        self.last: float | None = None
         self.reason = ""
 
     def start(self, now: float, brightness: float | None = None) -> str:
@@ -147,11 +150,13 @@ class NightKeeper:
             self.dark_since = None
             self.very_dark_since = None
         self.seen_at = now
-        before, self.last = self.last, brightness
         if self.mode == "night":
-            if now - self.night_since >= PROBE_S:
+            if now - self.night_since >= self.probe_after:
                 self.mode = "day"
-                self._look(now, before)
+                # From this reading: an older one may be of another view,
+                # before a Go, and the lagging new view would then read
+                # as the switch (#196 review).
+                self._look(now, brightness)
                 return "day"
             return None
         if self.mode != "day":
@@ -171,7 +176,9 @@ class NightKeeper:
             if self.very_dark_since is None:
                 self.very_dark_since = now
             if now - self.very_dark_since >= DARK_FAST_S:
-                return self._night(now, "the room went dark")
+                answer = self._night(now, "the room went dark")
+                self.probe_after = PROBE_FAST_S
+                return answer
         else:
             self.very_dark_since = None
         if brightness < self.on:
@@ -186,6 +193,7 @@ class NightKeeper:
     def _night(self, now: float, reason: str) -> str:
         self.mode = "night"
         self.night_since = now
+        self.probe_after = PROBE_S
         self.dark_since = None
         self.very_dark_since = None
         self.reason = reason
