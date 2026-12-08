@@ -2927,7 +2927,13 @@ class Viewer:
             self._aim.lose()
         if self._aim.at is not None and route.get("matched") and route.get("tries"):
             there += self._keep_matched(route)
-        confirmed = route.get("matched") or route.get("from_stops")
+        # A match that needed no correction confirms the count; one that
+        # did may mean the count is off, so it confirms nothing (#173
+        # review): only a stored position off by the same amount from
+        # confirmed places, twice, is kept.
+        confirmed = (
+            route.get("matched") and not route.get("tries")
+        ) or route.get("from_stops")
         self._verified_at = self._aim.at if confirmed else None
         self._log_move(f"done {there!r} aim={self._aim.at}")
         self.status.set(there + self._route_note)

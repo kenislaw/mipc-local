@@ -712,8 +712,9 @@ class ViewerPositionTests(unittest.TestCase):
         # A calibration step of the owner's camera fits the search now.
         self.assertGreater(MAX_DX, 52)
 
-    def _misstored(self) -> None:
-        """Position 1 at (200, 60), stored 40 steps short, Calibrated."""
+    def _stored_at_200(self, stored_x: int) -> None:
+        """Position 1's view at (200, 60), stored at stored_x, then Find
+        corner: the stops confirm where the camera points."""
         from mipc_local.config import save_config
 
         self.viewer._view_scale = (-0.2, 0.2)
@@ -724,66 +725,68 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._frame_at = self.clock
         self.viewer.store_position(1)
         self.assertEqual(self.camera.at, (200, 60))
-        self.viewer._spots[1] = (160, 60)
+        self.viewer._spots[1] = (stored_x, 60)
         save_config(self.file, "", "", spots=self.viewer._spots)
-        # A matched Go elsewhere confirms where the camera points.
-        self.viewer._verified_at = None
-        self.viewer.find_corner()
-        self.drain()
+        self.corner()
 
-    def _go_from(self, x: int) -> None:
-        self.viewer.nudge(x, 0)
-        self.viewer._verified_at = self.viewer._aim.at
+    def _go(self) -> str:
         self.viewer.go_position(1)
         self.drain()
+        return self.viewer.status.get()
 
     def test_a_correction_seen_twice_is_kept_for_the_next_go(self) -> None:
-        self._misstored()
-        self._go_from(60)
+        self._stored_at_200(160)
         # Once is not enough: a dropped step also needs one correction.
-        self.assertIn("matched to the stored view", self.viewer.status.get())
-        self.assertNotIn("kept", self.viewer.status.get())
+        status = self._go()
+        self.assertIn("matched to the stored view", status)
+        self.assertNotIn("kept", status)
         self.assertEqual(self.viewer._spots[1], (160, 60))
-        self.viewer.find_corner()
-        self.drain()
-        self._go_from(40)
-        status = self.viewer.status.get()
-        self.assertIn("next Go lands there in one move", status)
+        # A corrected match confirms nothing: the stops confirm again.
+        self.assertIsNone(self.viewer._verified_at)
+        self.corner()
+        self.assertIn("next Go lands there in one move", self._go())
         kept = self.viewer._spots[1]
         self.assertLessEqual(abs(kept[0] - 200), 5)
         saved = json.loads(self.file.read_text(encoding="utf-8"))["positions"]
         self.assertEqual(tuple(saved["1"]), kept)
         self.assertNotEqual(kept, (160, 60))
-        # The next Go is the one move, with nothing left to correct.
-        self.viewer.find_corner()
-        self.drain()
+        self.assertEqual(self.viewer._pending_keep, {})
+        # The next Go is the counted way out, with nothing to correct, and
+        # a match without correction confirms the count.
+        self.corner()
         before = self.nudges()
-        self._go_from(20)
-        # The hand move, then only the counted way out: no correction.
-        self.assertEqual(sum(call[1] for call in self.camera.calls[before + 1:]), 180)
+        self.assertEqual(self._go(), "At position 1")
         self.assertEqual(self.camera.at, (200, 60))
-        self.assertEqual(self.viewer.status.get(), "At position 1")
+        self.assertEqual(sum(call[1] for call in self.camera.calls[before:]), 200)
+        self.assertEqual(self.viewer._verified_at, self.viewer._aim.at)
+
+    def test_a_count_that_is_off_is_never_kept(self) -> None:
+        self._stored_at_200(200)
+        # The camera turns 30 steps the app did not send: every Go now
+        # needs the same correction, but the position is right.
+        self.camera.at = (self.camera.at[0] + 30, self.camera.at[1])
+        for _ in range(3):
+            self.assertIn("matched to the stored view", self._go())
+            self.viewer.nudge(-100, 0)
+        self.assertEqual(self.viewer._spots[1], (200, 60))
 
     def test_no_keep_from_an_unconfirmed_place_or_with_track_on(self) -> None:
-        self._misstored()
-        for unconfirmed in (True, False):
-            self.viewer.find_corner()
-            self.drain()
-            self.viewer.nudge(60, 0)
-            self.viewer._verified_at = None if unconfirmed else self.viewer._aim.at
-            self.viewer.motion_track.set(not unconfirmed)
-            self.viewer.go_position(1)
-            self.drain()
-            self.assertNotIn("kept", self.viewer.status.get())
+        self._stored_at_200(160)
+        self.viewer.nudge(20, 0)
+        self._go()
+        self.assertEqual(self.viewer._pending_keep, {})
+        self.corner()
+        self.viewer.motion_track.set(True)
+        self._go()
         self.assertEqual(self.viewer._spots[1], (160, 60))
         self.assertEqual(self.viewer._pending_keep, {})
 
     def test_a_keep_that_cannot_be_saved_keeps_the_old_position(self) -> None:
-        self._misstored()
-        self.viewer._pending_keep[1] = (40, 0)
+        self._stored_at_200(160)
+        self._go()
+        self.corner()
         with mock.patch("mipc_local.app.save_config", side_effect=OSError("disk full")):
-            self._go_from(60)
-        self.assertIn("Not kept", self.viewer.status.get())
+            self.assertIn("Not kept", self._go())
         self.assertEqual(self.viewer._spots[1], (160, 60))
 
     def test_a_calibration_sweep_step_is_measured_not_capped(self) -> None:
