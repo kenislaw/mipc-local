@@ -4,6 +4,7 @@ CUDA device 0 is the first NVIDIA GPU. Audio stays out.
 One decoded picture becomes one output frame.
 """
 
+import functools
 import heapq
 import os
 import re
@@ -438,19 +439,11 @@ def motion_peak(
     scores = cells.translate(_PERCENT)
     if ignore:
         kept = bytearray(scores)
-        for row in range(rows):
-            for column in range(columns):
-                if zone_at(column * 16 + 8, row * 16 + 8, width, height) in ignore:
-                    kept[row * columns + column] = 0
+        for index in _ignored_cells(ignore, columns, rows, width, height):
+            kept[index] = 0
+        # An ignored cell scores 0: it can never be among the highest, so
+        # the ranking is the same with or without it (#198 review).
         scores = bytes(kept)
-        counted = [
-            scores[index]
-            for index in range(len(scores))
-            if zone_at(index % columns * 16 + 8, index // columns * 16 + 8, width, height)
-            not in ignore
-        ]
-    else:
-        counted = scores
     marked = {
         (index % columns, index // columns): score
         for index, score in enumerate(scores)
@@ -458,7 +451,7 @@ def motion_peak(
     }
     moving = _moving_cells(marked)
     if len(moving) < MOTION_CELLS:
-        top = heapq.nlargest(MOTION_CELLS, counted)
+        top = heapq.nlargest(MOTION_CELLS, scores)
         below = top[MOTION_CELLS - 1] if len(top) >= MOTION_CELLS else 0
         return min(below, MOTION_MARK - 1), None
     ranked = sorted((marked[cell] for cell in moving), reverse=True)
@@ -469,6 +462,20 @@ def motion_peak(
         min(rows_hit) * 16,
         (max(columns_hit) + 1) * 16,
         (max(rows_hit) + 1) * 16,
+    )
+
+
+@functools.lru_cache(maxsize=4)
+def _ignored_cells(
+    ignore: frozenset[tuple[int, int]], columns: int, rows: int, width: int, height: int
+) -> tuple[int, ...]:
+    """The cells whose centres are in ignored zones, worked out once per
+    zone set and picture size, not for every cell of every frame."""
+    return tuple(
+        row * columns + column
+        for row in range(rows)
+        for column in range(columns)
+        if zone_at(column * 16 + 8, row * 16 + 8, width, height) in ignore
     )
 
 

@@ -88,6 +88,31 @@ class MeterPictureTests(unittest.TestCase):
         self.assertEqual(percent, 99)
         self.assertEqual(box, (16, 16, 64, 64))
 
+    def test_a_change_in_ignored_zones_reads_as_no_change(self) -> None:
+        from mipc_local.play import ZONE_COLUMNS, ZONE_ROWS, motion_peak, zone_at
+
+        rng = random.Random(9)
+        width, height = 320, 192
+        before = bytes(rng.randrange(40, 60) for _ in range(width * height * 3))
+        after = bytearray(before)
+        for y in range(48, 112):
+            start = (y * width + 64) * 3
+            after[start : start + 96 * 3] = bytes([250]) * (96 * 3)
+        # Some noise everywhere, so the ranking has values to pick from.
+        noisy = bytearray(after)
+        for _ in range(4000):
+            noisy[rng.randrange(len(noisy))] = rng.randrange(256)
+        covered = frozenset(
+            zone_at(x, y, width, height)
+            for y in range(48, 112)
+            for x in range(64, 160)
+        )
+        self.assertTrue(covered < {(c, r) for c in range(ZONE_COLUMNS) for r in range(ZONE_ROWS)})
+        seen = motion_peak(before, bytes(noisy), width, height, covered)
+        self.assertIsNone(seen[1])
+        # Not ignored, the same block is motion.
+        self.assertGreater(motion_peak(before, bytes(noisy), width, height)[0], seen[0])
+
     def test_a_passed_picture_gives_the_same_readings(self) -> None:
         rng = random.Random(4)
         width, height = 320, 192

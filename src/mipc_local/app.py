@@ -5197,8 +5197,6 @@ class Viewer:
                 return None
             if self._web_sent == seq and self._web_jpeg:
                 return self._web_jpeg
-        from PIL import Image
-
         width, height = raw.size
         image = raw.copy()
         image.thumbnail((1280, 720))
