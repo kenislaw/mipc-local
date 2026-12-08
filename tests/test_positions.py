@@ -718,6 +718,48 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertLessEqual(abs(self.camera.at[1] - 80), 10)
         self.assertIn("matched to the stored view", self.viewer.status.get())
 
+    def test_a_flat_picture_keeps_the_share_verdict(self) -> None:
+        import random
+
+        rng = random.Random(3)
+
+        def noise() -> tuple[bytes, int, int]:
+            # IR at night on a plain wall: nothing to match.
+            return bytes(rng.randrange(120, 136) for _ in range(320 * 180 * 3)), 320, 180
+
+        self.camera.frame = noise
+        self.viewer._last_frame = noise()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain()
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        far = self.viewer._aim.far
+        self.assertLessEqual(abs(far[0] - 700), 20)
+        self.assertLessEqual(abs(far[1] - 200), 8)
+
+    def test_one_wrong_match_moves_the_range_less_than_a_step(self) -> None:
+        from mipc_local.app import Viewer
+
+        self.assertAlmostEqual(Viewer._sweep_scale([-8, -8, 40, -8, -8, -3], 40), -0.2)
+        self.assertIsNone(Viewer._sweep_scale([], 40))
+
+    def test_fine_stops_when_it_does_not_get_closer(self) -> None:
+        # A scale with the wrong sign: each move makes the view worse.
+        self.viewer._view_scale = (0.2, -0.2)
+        self.viewer.find_corner()
+        self.drain()
+        for _ in range(10):
+            self.viewer.nudge(20, 0)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.camera.gain = 0.85
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertNotIn("matched", self.viewer.status.get())
+        # At most one wrong move of half a step, then it stopped.
+        self.assertLessEqual(abs(self.camera.at[0] - 170), 75 + 5)
+
     def test_no_stored_view_means_no_fine_tune(self) -> None:
         self.viewer._view_scale = (-0.2, 0.2)
         self.viewer._spots = {2: (100, 40)}

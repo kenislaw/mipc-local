@@ -427,8 +427,10 @@ PAN_SHARE = 30
 # shift at all, and is at least MIN_SHIFT_PX thumbnail pixels (#140).
 MATCH_TRUST = 0.7
 MIN_SHIFT_PX = 2
-# After Go, small moves until the view matches the one stored.
+# After Go, small moves until the view matches the one stored: each at
+# most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
+FINE_STEP = (STEP_X // 2, STEP_Y // 2)
 # Every move is written here, beside the settings, for tuning.
 MOVE_LOG = "moves.log"
 MOVE_LOG_BYTES = 512 * 1024
@@ -2010,7 +2012,7 @@ class Viewer:
     def _snap_path(self, slot: int) -> Path:
         return Path(self.config_file).parent / "positions" / f"{slot}.png"
 
-    def _live_thumb(self):
+    def _live_thumb(self) -> "Image.Image | None":
         if self._last_frame is None or not self._live():
             return None
         try:
@@ -2018,7 +2020,7 @@ class Viewer:
         except ValueError:
             return None
 
-    def _stored_view(self, slot: int):
+    def _stored_view(self, slot: int) -> "Image.Image | None":
         from PIL import Image
 
         try:
@@ -2034,7 +2036,7 @@ class Viewer:
         there: str,
         done: Callable[[], None] | None = None,
         calibrate: bool = False,
-        snap=None,
+        snap: "Image.Image | None" = None,
     ) -> None:
         """Start a move: a plan of phases run one after another.
 
@@ -2119,7 +2121,7 @@ class Viewer:
         if not route["plan"]:
             self._route = None
             there = route["there"]
-            if route.get("fined"):
+            if route.get("matched") and route.get("tries"):
                 there += ", matched to the stored view"
             self._log_move(f"done {there!r} aim={self._aim.at}")
             self.status.set(there)
@@ -2211,35 +2213,50 @@ class Viewer:
         self._log_move(f"{phase} step={step} aim={self._aim.at}")
         self._settle(gen, self._now(), False, None)
 
-    def _shift_from(self, before):
+    def _shift_from(
+        self, before: "Image.Image | None"
+    ) -> tuple[int, int, float, float] | None:
         now = self._live_thumb()
         if before is None or now is None:
             return None
         return measure_shift(before, now)
 
     def _fine_step(self, route: dict) -> tuple[int, int] | None:
-        """A small move toward the stored view, or None when done."""
+        """A small move toward the stored view, or None when done.
+
+        Each move must bring the view closer; one that does not (a scale
+        learned before Flip changed, a wrong match) ends the fine-tune.
+        "Matched" is said only after a measured match.
+        """
         scale = self._view_scale
-        if route["tries"] >= FINE_TRIES or scale is None or route["snap"] is None:
+        if scale is None or route["snap"] is None:
             return None
         shift = self._shift_from(route["snap"])
         if shift is None:
             return None
         dx, dy, cost, still = shift
+        error = max(abs(dx), abs(dy))
         self._log_move(f"  fine dx={dx} dy={dy} cost={cost:.1f} still={still:.1f}")
-        if abs(dx) <= 1 and abs(dy) <= 1:
+        if error <= 1:
+            route["matched"] = True
             return None
         if cost >= MATCH_TRUST * still:
             # Not clearly the stored view: leave it where it is.
             return None
+        last = route.get("fine_error")
+        if last is not None and error >= last:
+            self._log_move("  fine: not closer, stopped")
+            return None
+        if route["tries"] >= FINE_TRIES:
+            return None
+        route["fine_error"] = error
         step = (
-            max(-STEP_X, min(STEP_X, round(-dx / scale[0]))),
-            max(-STEP_Y, min(STEP_Y, round(-dy / scale[1]))),
+            max(-FINE_STEP[0], min(FINE_STEP[0], round(-dx / scale[0]))),
+            max(-FINE_STEP[1], min(FINE_STEP[1], round(-dy / scale[1]))),
         )
         if step == (0, 0):
             return None
         route["tries"] += 1
-        route["fined"] = True
         return step
 
     @staticmethod
@@ -2247,12 +2264,20 @@ class Viewer:
         """Picture shift per step, from the full steps of a sweep."""
         # The last two can be the part-step and the stop: leave them out
         # when there are enough others.
-        full = shifts[:-2] if len(shifts) >= 4 else shifts[:1]
-        full = [n for n in full if abs(n) >= MIN_SHIFT_PX]
-        if not full:
+        full = shifts[:-1] if len(shifts) >= 3 else shifts[:1]
+        if len(full) < 1:
             return None
         ordered = sorted(full)
-        return ordered[len(ordered) // 2] / size
+        middle = ordered[len(ordered) // 2]
+        # Steps of the other sign, or far from the middle, are wrong
+        # matches: leave them out.
+        agree = [
+            n for n in full if n * middle > 0 and abs(n - middle) <= abs(middle) / 2
+        ]
+        if not agree:
+            return None
+        agree.sort()
+        return agree[len(agree) // 2] / size
 
     def _route_swept(self, gen: int) -> None:
         """A sweep step moved nothing: that axis is at its far stop."""
@@ -2264,10 +2289,13 @@ class Viewer:
         reach = max(0, route["count"] * size - size // 2)
         k = self._sweep_scale(route["shifts"], size)
         if k is not None:
-            # The picture measured the part-step too: the range is the
-            # whole shift over the shift of one full step (#140).
             route["k_" + phase] = k
-            reach = max(0, round(sum(route["shifts"]) / k))
+            if route["count"] and route["shifts"]:
+                # The count sets the range; the picture only sizes the
+                # last step, which ran into the stop part way (#140). One
+                # wrong match then moves the range by less than a step.
+                part = min(size, max(0, round(route["shifts"][-1] / k)))
+                reach = (route["count"] - 1) * size + part
         if reach <= 0:
             way = "right" if phase == "x" else "up"
             self._route_end(
@@ -2384,15 +2412,17 @@ class Viewer:
                 dx, dy, cost, still = shift
                 along = dx if phase == "x" else dy
                 trusted = cost < MATCH_TRUST * still
-                # The picture says more than the share: it also says how
-                # far, so a stop shows even where little changes (#140).
-                moved = trusted and abs(along) >= MIN_SHIFT_PX
+                if trusted:
+                    # The picture says more than the share: it also says
+                    # how far, so a stop shows even where little changes
+                    # (#140). An untrusted match (a flat or noisy view)
+                    # says nothing, so the share's verdict stands.
+                    moved = abs(along) >= MIN_SHIFT_PX
                 self._log_move(
                     f"  shift dx={dx} dy={dy} cost={cost:.1f} still={still:.1f} "
                     f"moved={moved}"
                 )
-                if trusted:
-                    # Every step's shift, the last part-step at the stop too.
+                if trusted and moved:
                     route["shifts"].append(along)
             if not moved:
                 self._route_swept(gen)
