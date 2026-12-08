@@ -57,7 +57,18 @@ class KeeperTests(unittest.TestCase):
 
     def test_brightness_of_a_frame(self) -> None:
         self.assertAlmostEqual(picture_brightness(bytes([200]) * (64 * 36 * 3), 64, 36), 200, delta=1)
-        self.assertEqual(picture_brightness(b"short", 64, 36), 0.0)
+        self.assertIsNone(picture_brightness(b"short", 64, 36))
+
+    def test_the_look_is_timed_from_when_the_camera_took_it(self) -> None:
+        keeper = NightKeeper()
+        keeper.start(0.0)
+        # The send took 8 s: a frame 4 s after the decision is too soon.
+        keeper.sent(8.0)
+        self.assertIsNone(keeper.update(PROBE_LOOK_S, 10))
+        self.assertEqual(keeper.update(8.0 + PROBE_LOOK_S, 10), "night")
+        keeper.sent(20.0)
+        self.assertIsNone(keeper.update(8.0 + PROBE_S, 10))
+        self.assertEqual(keeper.update(20.0 + PROBE_S, 10), "day")
 
 
 class ViewerNightTests(unittest.TestCase):
@@ -97,11 +108,74 @@ class ViewerNightTests(unittest.TestCase):
             self.assertTrue(night_by_pc(load_config(self.file)))
             for _ in range(20):
                 self.viewer._night_tick(dark, 32, 18)
+                self.root.update()
         self.assertEqual(self.sent[-1], "night")
         self.assertIn("Night vision on (PC:", self.viewer.status.get())
         self.viewer.night.set("auto")
         self.viewer._apply_night()
         self.assertFalse(night_by_pc(load_config(self.file)))
+
+    def test_a_send_that_fails_or_waits_for_connect_is_tried_again(self) -> None:
+        clock = [1000.0]
+
+        def now() -> float:
+            clock[0] += 3.0
+            return clock[0]
+
+        light = bytes([200]) * (32 * 18 * 3)
+        session = self.viewer.session
+        self.viewer.session = None
+        self.viewer.night.set("pc")
+        self.viewer._apply_night()
+        self.assertIn("after Connect", self.viewer.status.get())
+        self.assertIsNone(self.viewer._night_keeper.mode)
+        self.viewer.session = session
+        with mock.patch("mipc_local.app.time.monotonic", now):
+            # The first frame after Connect turns the camera to colour.
+            self.viewer._night_tick(light, 32, 18)
+            self.root.update()
+        self.assertEqual(self.sent, ["day"])
+
+        class Refusing:
+            def set_image(inner, setup) -> None:
+                raise OSError("refused")
+
+        self.viewer.session = Refusing()
+        with mock.patch("mipc_local.app.time.monotonic", now):
+            self.viewer._night_tick(light, 32, 18)
+            self.root.update()
+        # A new session starts over; its send failed, so it is tried again.
+        self.assertIsNone(self.viewer._night_keeper.mode)
+        self.assertFalse(self.viewer._night_busy)
+
+    def test_no_decision_during_a_move_or_inside_a_frame(self) -> None:
+        dark = bytes([10]) * (32 * 18 * 3)
+        self.viewer.night.set("pc")
+        self.viewer._route = {"going": 1}
+        self.viewer._night_tick(dark, 32, 18)
+        self.root.update()
+        self.assertEqual(self.sent, [])
+        self.viewer._route = None
+        self.viewer._night_tick(dark, 32, 18)
+        # The send waits for the event loop, not the frame.
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.viewer._night_busy)
+        self.root.update()
+        self.assertEqual(self.sent, ["day"])
+        self.assertGreater(self.viewer._night_quiet_until, 0.0)
+
+    def test_the_motion_alert_is_quiet_after_a_switch(self) -> None:
+        frame = bytes([10]) * (32 * 18 * 3)
+        self.viewer.motion_alert.set(True)
+        self.viewer._present = lambda image: None
+        self.viewer._night_quiet_until = float("inf")
+        with mock.patch.object(self.viewer._alert, "check", return_value=True) as check, \
+                mock.patch.object(self.viewer, "_on_motion") as alert:
+            self.viewer._show_rgb(frame, 32, 18)
+            check.assert_not_called()
+            self.viewer._night_quiet_until = 0.0
+            self.viewer._show_rgb(frame, 32, 18)
+        alert.assert_called_once()
 
     def test_the_choice_loads(self) -> None:
         save_config(self.file, "", "", night_pc=True)

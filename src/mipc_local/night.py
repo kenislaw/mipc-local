@@ -41,6 +41,17 @@ class NightKeeper:
         self.reason = "checking the light"
         return "day"
 
+    def sent(self, now: float) -> None:
+        """The camera took the mode: time the look or the night from now."""
+        if self.mode == "night":
+            self.night_since = now
+        elif self.look_since is not None:
+            self.look_since = now
+
+    def lost(self) -> None:
+        """The mode was not sent: the next frame starts over."""
+        self.mode = None
+
     def update(self, now: float, brightness: float) -> str | None:
         """The mode to send now, or None to keep the current one."""
         if self.mode == "night":
