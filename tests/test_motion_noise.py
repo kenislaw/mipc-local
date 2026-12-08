@@ -132,6 +132,33 @@ class MotionNoiseTests(unittest.TestCase):
         self.assertLess(percent, 20)
         self.assertGreaterEqual(percent, MOTION_MARK)
 
+    def test_a_lit_area_in_a_dark_picture_is_still(self) -> None:
+        # Mostly black, one lit window: the same picture twice.
+        dark = paint(bytearray(WIDTH * HEIGHT * 3), 200, 40, 64, 64, 200)
+        percent, box = motion_peak(dark, bytes(dark), WIDTH, HEIGHT)
+        self.assertEqual((percent, box), (0, None))
+        # A one-level step of a near-black median changes nothing either.
+        lifted = paint(bytearray(bytes([1]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, 200)
+        self.assertLess(motion_peak(dark, lifted, WIDTH, HEIGHT)[0], MOTION_MARK)
+
+    def test_a_large_thing_does_not_move_the_whole_picture(self) -> None:
+        # A bright thing over 45% of the picture: with the mean as the
+        # gain the rest of the room would read as changed too.
+        before = paint(bytearray(bytes([100]) * (WIDTH * HEIGHT * 3)), 0, 0, 144, HEIGHT, 100)
+        after = paint(bytearray(before), 0, 0, 144, HEIGHT, 140)
+        percent, box = motion_peak(before, after, WIDTH, HEIGHT)
+        self.assertGreaterEqual(percent, MOTION_MARK)
+        self.assertEqual(box, (0, 0, 144, HEIGHT))
+
+    def test_cells_touching_at_corners_are_one_thing(self) -> None:
+        base = room(1)
+        after = bytearray(base)
+        for step in range(3):
+            after = bytearray(paint(after, 96 + 16 * step, 48 + 16 * step, 16, 16, 250))
+        percent, box = motion_peak(bytes(base), bytes(after), WIDTH, HEIGHT)
+        self.assertGreaterEqual(percent, MOTION_MARK)
+        self.assertEqual(box, (96, 48, 144, 96))
+
     def test_blocks_are_eight_pixels(self) -> None:
         self.assertEqual(_blocks(bytes(room(1)), WIDTH, HEIGHT).size, (40, 24))
 
@@ -144,15 +171,30 @@ class MotionNoiseTests(unittest.TestCase):
         self.assertEqual(changed_share(before, after, WIDTH, HEIGHT), 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class FootageMeterTests(unittest.TestCase):
     def test_footage_review_measures_with_the_size(self) -> None:
-        import inspect
+        import tempfile
+        import tkinter as tk
+        from pathlib import Path
 
-        from mipc_local import review
+        from mipc_local.review import FootageWindow
 
-        source = inspect.getsource(review.FootageWindow._draw_frame)
-        self.assertIn("self._motion.read(payload, time.monotonic(), width, height)", source)
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk unavailable: {exc}")
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                window = FootageWindow(root, session=None, folder=Path(folder))
+                payload = bytes(32 * 18 * 3)
+                with mock.patch.object(window._motion, "read", return_value=0) as read:
+                    window._draw_frame(payload, 32, 18)
+                read.assert_called_once_with(payload, mock.ANY, 32, 18)
+        finally:
+            root.destroy()
+
+
+if __name__ == "__main__":
+    unittest.main()

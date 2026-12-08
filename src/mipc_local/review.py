@@ -1261,6 +1261,10 @@ class CardAudio:
             kernel.CloseHandle(handle)
 
 
+# Focus reads the folder again at most this often, in seconds.
+RESCAN_S = 10.0
+
+
 class FootageWindow:
     def __init__(
         self,
@@ -1288,7 +1292,10 @@ class FootageWindow:
         self.window.geometry("800x600")
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(0, weight=1)
-        self.status = tk.StringVar(value="Connect first")
+        self.status = tk.StringVar(value="")
+        # When the folder was last read: focus reads it again, at most
+        # this often, so footage recorded meanwhile appears (#157).
+        self._scanned_at = 0.0
         self.transport = tk.StringVar(value="Start")
         self.when = tk.StringVar(value="")
         self.volume = tk.IntVar(value=70)
@@ -1370,6 +1377,7 @@ class FootageWindow:
         self._photo = None
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.bind("<Destroy>", self._stop_clock, add="+")
+        self.window.bind("<FocusIn>", self._focus_scan, add="+")
         self.refresh()
         self._arm_clock()
         if master.winfo_viewable():
@@ -1380,13 +1388,23 @@ class FootageWindow:
         self._pending = None
         self._cancel_card()
         self._clips = local_clips(self.folder)
+        self._scanned_at = time.monotonic()
         self._segments = SegmentList((), False)
         if self._clips and not self._alive:
             self._cursor = self._clips[-1].start
         self._redraw()
         if not self._hovering:
             self.when.set(self._now_text() if self._clips else "")
-        self.status.set(self._status_line())
+        # A clip playing keeps its line; so does a failure (#157).
+        if not self._alive:
+            self.status.set(self._status_line())
+
+    def _focus_scan(self, event: tk.Event) -> None:
+        if event.widget is not self.window:
+            return
+        if time.monotonic() - self._scanned_at < RESCAN_S:
+            return
+        self.refresh()
 
     def _can_list(self) -> bool:
         if self.session is None or not hasattr(self.session, "record_spans"):
@@ -1446,9 +1464,10 @@ class FootageWindow:
     def _status_line(self) -> str:
         if self._clips:
             return "Grey has no recording."
-        if not self._can_list():
-            return "Connect first"
-        return "No saved footage"
+        # This window plays the copies on this PC only (#157).
+        if not self.folder.is_dir():
+            return f"Folder not found: {self.folder}"
+        return f"No saved footage in {self.folder}"
 
     def _schedule_card(self) -> None:
         self._cancel_card()
@@ -1748,19 +1767,25 @@ class FootageWindow:
             self._from_copy = False
             self._run.clear()
             self.transport.set("Start")
-            self.status.set("No video player is installed")
+            self.status.set("ffmpeg not found: install it or add it to PATH")
             return
         pipe = f"\\\\.\\pipe\\mipc-replay-{os.getpid()}-{generation}"
+        # The last clip's motion and picture do not belong to this one.
+        self.motion.set("Sampled still")
         try:
             command = file_command(
                 ffmpeg, saved.path, self.folder, seek, pipe
             )
-        except (ValueError, tk.TclError):
+        except (OSError, ValueError, tk.TclError) as exc:
             self._alive = False
             self._from_copy = False
             self._run.clear()
             self.transport.set("Start")
-            self.status.set("Playback stopped")
+            self.status.set(
+                f"Cannot read {saved.path.name}"
+                if isinstance(exc, OSError)
+                else "Playback stopped"
+            )
             return
         self._start_file(generation, command, moment, pipe)
 

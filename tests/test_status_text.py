@@ -49,6 +49,39 @@ class StatusTextTests(unittest.TestCase):
     def test_plain_camera_reasons_stay(self) -> None:
         self.assertEqual(_status_text(RuntimeError("err.busy")), "err.busy")
 
+    def test_wrapped_request_errors_and_host_names(self) -> None:
+        import requests
+
+        try:
+            try:
+                raise requests.ConnectionError(
+                    "HTTPConnectionPool(host='camera-name', port=80): refused"
+                )
+            except requests.ConnectionError as inner:
+                raise RuntimeError(str(inner)) from inner
+        except RuntimeError as exc:
+            self.assertEqual(_status_text(exc), "The camera could not be reached")
+        text = _status_text(RuntimeError("HTTPConnectionPool(host='camera-name', port=80)"))
+        self.assertNotIn("camera-name", text)
+        self.assertIn("host=[camera]", text)
+
+    def test_an_address_never_passes(self) -> None:
+        for text in ("no answer from 10.1.2.3", "version 192.168.1.9", "10.1.2.3:80 refused"):
+            self.assertNotIn("10.1.2.3", _status_text(RuntimeError(text)))
+            self.assertNotIn("192.168.1.9", _status_text(RuntimeError(text)))
+
+    def test_an_implicitly_chained_request_error_shows_its_kind(self) -> None:
+        import requests
+
+        try:
+            try:
+                raise requests.ConnectionError("HTTPConnectionPool(host='x', port=80)")
+            except requests.ConnectionError:
+                raise RuntimeError("wrapped without from")
+        except RuntimeError as exc:
+            self.assertIsNone(exc.__cause__)
+            self.assertEqual(_status_text(exc), "The camera could not be reached")
+
 
 if __name__ == "__main__":
     unittest.main()
