@@ -67,6 +67,7 @@ from mipc_local.play import (
     MotionMeter,
     zone_at,
 )
+from mipc_local.motionlog import MotionLog
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, levels_from_dark
 from mipc_local.session import Session
 from mipc_local.tips import HoverTip
@@ -121,8 +122,9 @@ TIPS = {
     "Record": (
         "Records to the camera's SD card all the time. When the card is "
         "full, the oldest video is replaced. The card holds one "
-        "continuous record, so the Footage line shows no orange motion "
-        "marks for it. Available once Connect has read the card."
+        "continuous record, so the camera marks no motion in it. Footage "
+        "shows in orange the motion this app saw while Watch ran. "
+        "Available once Connect has read the card."
     ),
     "Format": (
         "Erases everything on the SD card and prepares it for recording. "
@@ -622,6 +624,11 @@ MATCH_NEAR_PX = 3
 # Two corrections this close, in steps, are the same one: the stored
 # position is off, not the count.
 KEEP_AGREE = 6
+# Picture changes the camera makes itself are not motion in the room
+# (#172): after a restart it turns through its range, and a new image
+# setting changes the whole picture.
+RESTART_QUIET_S = 90.0
+IMAGE_QUIET_S = 3.0
 # Every move is written here, beside the settings, for tuning.
 MOVE_LOG = "moves.log"
 MOVE_LOG_BYTES = 512 * 1024
@@ -800,6 +807,10 @@ class Viewer:
         self.picture_only = tk.BooleanVar(value=picture_only(stored))
         self.motion_alert = tk.BooleanVar(value=motion_alert(stored))
         self._alert = MotionAlert()
+        # Motion seen while Watch runs, kept for Footage's orange (#172).
+        self._motion_log = MotionLog(self._footage_path)
+        # A hand move keeps turning after its call returns.
+        self._turned_until = 0.0
         self._motion.ignore = motion_zones(stored)
         self.edit_zones = tk.BooleanVar(value=False)
         # True marks zones, False clears them, None: no drag under way.
@@ -1535,7 +1546,13 @@ class Viewer:
 
     def _apply_image(self, status: str) -> bool:
         setup = self._image_setup()
-        return self._run_hardware(lambda: self.session.set_image(setup), status)
+        # A new brightness or contrast changes the whole picture: quiet
+        # from the send, and again from its answer.
+        self._quiet_for(IMAGE_QUIET_S)
+        try:
+            return self._run_hardware(lambda: self.session.set_image(setup), status)
+        finally:
+            self._quiet_for(IMAGE_QUIET_S)
 
     def _apply_night(self) -> None:
         if self._hold:
@@ -2391,6 +2408,8 @@ class Viewer:
             return
         finally:
             self._nudging = False
+            # Sent or not, the camera may be turning for a while yet.
+            self._quiet_for(self._step_wait((tilt_x, tilt_y)))
         self._aim.add(tilt_x, tilt_y)
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
@@ -2520,6 +2539,8 @@ class Viewer:
     def camera_restarted(self) -> None:
         """After a restart was sent: where it points is no longer known."""
         self._aim.lose()
+        # On start it turns through its whole range.
+        self._quiet_for(RESTART_QUIET_S)
         self._log_move("restart sent")
 
     def find_corner(self) -> None:
@@ -2749,12 +2770,18 @@ class Viewer:
             "known until Find corner"
         )
 
+    def _quiet_for(self, seconds: float) -> None:
+        """Picture changes for this long are the camera's own (#172)."""
+        self._turned_until = max(self._turned_until, time.monotonic() + seconds)
+
     def _route_cancel(self) -> None:
         self._route_gen += 1
         route = self._route
         self._close_route_busy()
         if route is not None:
             self._log_move("cancelled")
+            # The camera finishes the step it was sent.
+            self._quiet_for(self._step_wait(route.get("step") or (0, 0)))
             # Stopped half way: where the camera points is not known.
             self._aim.lose()
             if self._aim.far is None:
@@ -2763,6 +2790,8 @@ class Viewer:
 
     def _route_end(self, route: dict, exc: Exception | None = None) -> None:
         self._route = None
+        # A step whose call failed may still be turning.
+        self._quiet_for(self._step_wait(route.get("step") or (0, 0)))
         self._close_route_busy()
         # The kind only: a camera error carries the request URL, with the
         # camera's address and serial, and a save error the user's path.
@@ -3853,6 +3882,7 @@ class Viewer:
             return
 
     def _close(self) -> None:
+        self._motion_log.flush()
         self._stop_patrol()
         self._route_cancel()
         self._ping_gen += 1
@@ -4250,6 +4280,21 @@ class Viewer:
                 data, time.monotonic(), width, height
             )
         self._motion_box = self._motion.box
+        now = time.monotonic()
+        self._motion_log.feed(
+            self._motion_pct,
+            time.time(),
+            # The camera's own turn, or a night switch, is not motion
+            # in the room.
+            quiet=(
+                self._route is not None
+                or self._nudging
+                or now < self._turned_until
+                or now < self._night_quiet_until
+                or self._night_busy
+                or self._calibrating is not None
+            ),
+        )
         if (
             self.motion_alert.get()
             and time.monotonic() >= self._night_quiet_until
@@ -4292,6 +4337,7 @@ class Viewer:
     def _stop_watch(self) -> None:
         from mipc_local.play import terminate_player
 
+        self._motion_log.flush()
         self._watch_gen += 1
         self._watch_stop.set()
         player = self._player

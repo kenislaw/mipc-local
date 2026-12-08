@@ -2024,7 +2024,7 @@ class WindowTests(unittest.TestCase):
                 self.assertIn("turns to follow it", tips["Track"])
                 self.assertIn("does not name a person", tips["Face"])
                 self.assertIn("no PIR", tips["Alarm"])
-                self.assertIn("no orange motion", tips["Record"])
+                self.assertIn("the camera marks no motion", tips["Record"])
                 self.assertIn("cannot be undone", tips["Format"])
                 self.assertIn("day sensitivity 90", tips["Defaults"])
                 self.assertIn("The card stays continuous.", joined)
@@ -2092,7 +2092,8 @@ class WindowTests(unittest.TestCase):
                 old_thread = review_mod.threading.Thread
                 review_mod.threading.Thread = Hold
                 try:
-                    window._on_bar(Pointer(9))
+                    # The bar shows the day (#172): click by time.
+                    window._on_bar(Pointer(int(window._x_of(first + 60))))
                     self.assertEqual(len(started), 1)
                     text = " ".join(started[0]).lower()
                     names = [Path(part).name.lower() for part in started[0]]
@@ -2107,7 +2108,7 @@ class WindowTests(unittest.TestCase):
                     )
                     self.assertTrue(view.watch.get())
                     self.assertIsNone(view._player)
-                    window._on_bar(Pointer(320))
+                    window._on_bar(Pointer(int(window._x_of(first + 1800))))
                     # Playing: the gap note says it goes on (#157).
                     self.assertEqual(
                         window.status.get(),

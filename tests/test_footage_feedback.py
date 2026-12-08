@@ -53,6 +53,10 @@ class FootageFeedbackTests(unittest.TestCase):
         (self.base / "20261207-100000.mp4").write_bytes(b"x" * 4096)
         window = FootageWindow(self.root, session=None, folder=self.base)
         first = window._clips[0]
+        # The bar shows one day (#172): the day of that clip.
+        from mipc_local.review import day_start
+
+        window._show_day(day_start(first.start))
         x = int(window._x_of(first.start)) + 1
         with mock.patch.object(window, "_play") as play:
             window._on_bar(mock.Mock(x=x))
