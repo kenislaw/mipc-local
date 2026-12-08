@@ -53,7 +53,7 @@ def copy_env() -> dict[str, str]:
     return dict(os.environ, TZ="UTC0")
 
 
-def recorded_at(name: str) -> float | None:
+def recorded_at(name: str, now: float | None = None) -> float | None:
     """A copy's start, from its name: UTC with a Z, else local time."""
     if _SEGMENT_NAME.match(name) is None:
         return None
@@ -67,7 +67,7 @@ def recorded_at(name: str) -> float | None:
         return None
     # A name more than a day ahead came from a clock that ran ahead: as
     # good as no date, so the file time ages it (#187 review).
-    if start > time.time() + 24 * 60 * 60:
+    if start > (time.time() if now is None else now) + 24 * 60 * 60:
         return None
     return start
 
@@ -376,13 +376,13 @@ def _own_copies(folder: Path) -> list[tuple[float, Path]]:
     return found
 
 
-def _recorded_at(path: Path) -> float | None:
+def _recorded_at(path: Path, now: float | None = None) -> float | None:
     """Start time from the dated name.
 
     The modified time is not the recording time: finalize_closed
     rewrites each copy after it closes.
     """
-    return recorded_at(path.name)
+    return recorded_at(path.name, now)
 
 
 def prune(
@@ -399,7 +399,7 @@ def prune(
     for modified, path in _own_copies(folder):
         # Aged by when it was recorded: a copy finalized late has a new
         # modified time and was kept 30 days from then (audit, #186).
-        started = _recorded_at(path)
+        started = _recorded_at(path, moment)
         if (started if started is not None else modified) < cutoff:
             try:
                 path.unlink()
@@ -414,7 +414,7 @@ def prune(
     newest_kept = moment - RESERVE_KEEPS_S
     kept.sort(key=_in_time_order)
     while kept and free_bytes(folder) < reserve:
-        started = _recorded_at(kept[0])
+        started = _recorded_at(kept[0], moment)
         if started is None:
             # A dated-looking name with an impossible date was not made
             # by this viewer. Keep it, and go on with the others.
