@@ -259,6 +259,12 @@ def night_by_pc(data: dict) -> bool:
     return data.get("night_pc") is True
 
 
+def frame_rate_first(data: dict) -> bool | None:
+    """True or False once the owner chose; None before (#145)."""
+    value = data.get("frame_rate_first")
+    return value if isinstance(value, bool) else None
+
+
 def load_config(path) -> dict:
     data = _read(Path(path))
     loaded = {
@@ -296,6 +302,8 @@ def load_config(path) -> dict:
         loaded["motor_speed"] = list(speed)
     if night_by_pc(data):
         loaded["night_pc"] = True
+    if frame_rate_first(data) is not None:
+        loaded["frame_rate_first"] = frame_rate_first(data)
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -332,6 +340,7 @@ def save_config(
     scale: tuple[float, float] | None = None,
     speed: tuple[float, float] | None = None,
     night_pc: bool | None = None,
+    frame_rate: bool | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -416,6 +425,10 @@ def save_config(
         night_pc = night_by_pc(previous)
     if night_pc is True:
         payload["night_pc"] = True
+    if frame_rate is None:
+        frame_rate = frame_rate_first(previous)
+    if frame_rate is not None:
+        payload["frame_rate_first"] = frame_rate
     if sliders is None:
         kept = slider_values(previous)
     else:

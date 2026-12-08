@@ -28,6 +28,7 @@ from mipc_local.config import (
     segment_choice,
     motor_speed,
     move_step,
+    frame_rate_first,
     night_by_pc,
     pan_range,
     stored_spots,
@@ -633,6 +634,9 @@ class Viewer:
         self.confirm_password = tk.StringVar()
         self.watch = tk.BooleanVar(value=True)
         self.night = tk.StringVar(value="pc" if night_by_pc(stored) else "auto")
+        # Exposure priority (#145): sent only once the owner chose.
+        self._frame_rate_chosen = frame_rate_first(stored)
+        self.frame_rate = tk.BooleanVar(value=self._frame_rate_chosen is True)
         # Night vision decided on this PC (#145): the mode last sent, the
         # keeper that decides, and when brightness was last measured.
         self._night_keeper = NightKeeper()
@@ -1046,6 +1050,12 @@ class Viewer:
                 command=self._apply_night,
             ).grid(row=0, column=column, sticky="w", padx=(0, 6))
         ttk.Checkbutton(
+            night,
+            text="Frame rate first",
+            variable=self.frame_rate,
+            command=self._apply_frame_rate,
+        ).grid(row=1, column=1, sticky="w", padx=(8, 0))
+        ttk.Checkbutton(
             left,
             text="Flip picture",
             variable=self.flip,
@@ -1252,7 +1262,53 @@ class Viewer:
             contrast=level(self.contrast.get()),
             saturation=level(self.saturation.get()),
             sharpness=level(self.sharpness.get()),
+            frame_rate=self._frame_rate_chosen,
         )
+
+    def _apply_frame_rate(self) -> None:
+        if self._hold:
+            return
+        wanted = bool(self.frame_rate.get())
+        previous = self._frame_rate_chosen
+        word = "on" if wanted else "off"
+        if self.session is None:
+            # The choice is kept only once a camera took it: a camera
+            # that refuses it would then refuse every picture change.
+            self._show_frame_rate(previous)
+            self.status.set("Connect first: the camera has to take Frame rate first")
+            return
+        self._frame_rate_chosen = wanted
+        setup = self._image_setup()
+        session = self.session
+
+        def send_and_read() -> object:
+            session.set_image(setup)
+            return session.read_image().frame_rate
+
+        def said(kept: object) -> str:
+            self._log_move(f"frame rate first {word}: camera reports {kept}")
+            if kept is None:
+                return (
+                    f"Frame rate first {word} sent. The camera does not report "
+                    "it: compare the fps in the status line"
+                )
+            if kept == wanted:
+                return f"Frame rate first {word}: the camera kept it"
+            return f"Frame rate first {word}: the camera did not keep it"
+
+        if not self._run_hardware(send_and_read, said):
+            # Refused: back to what was sent before, and nothing saved.
+            self._frame_rate_chosen = previous
+            self._show_frame_rate(previous)
+            return
+        self._save_setting(frame_rate=wanted)
+
+    def _show_frame_rate(self, chosen: bool | None) -> None:
+        self._hold = True
+        try:
+            self.frame_rate.set(chosen is True)
+        finally:
+            self._hold = False
 
     def _apply_image(self, status: str) -> None:
         setup = self._image_setup()
@@ -1575,7 +1631,11 @@ class Viewer:
                 self._scale_job = None
         if self._pending_sliders is None:
             self._save_sliders()
-        if self._sliders_match(state, chosen):
+        reported = getattr(getattr(state, "image", None), "frame_rate", None)
+        exposure_differs = (
+            self._frame_rate_chosen is not None and reported != self._frame_rate_chosen
+        )
+        if self._sliders_match(state, chosen) and not exposure_differs:
             return ""
         return self._push_sliders()
 
