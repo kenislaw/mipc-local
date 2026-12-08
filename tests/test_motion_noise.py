@@ -141,6 +141,41 @@ class MotionNoiseTests(unittest.TestCase):
         lifted = paint(bytearray(bytes([1]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, 200)
         self.assertLess(motion_peak(dark, lifted, WIDTH, HEIGHT)[0], MOTION_MARK)
 
+    def flat(self, level: int, area: int) -> bytes:
+        """A plain room at ``level`` with one 64 px area at ``area``."""
+        return paint(bytearray(bytes([level]) * (WIDTH * HEIGHT * 3)), 200, 40, 64, 64, area)
+
+    def test_a_dim_room_with_a_clipped_light_is_still(self) -> None:
+        # The room steps one grey level; a lamp clipped white does not.
+        for level in (16, 17, 20):
+            percent, box = motion_peak(
+                self.flat(level, 255), self.flat(level + 1, 255), WIDTH, HEIGHT
+            )
+            self.assertLess(percent, MOTION_MARK, level)
+            self.assertIsNone(box, level)
+
+    def test_an_exposure_step_lifting_a_bright_area_to_white_is_still(self) -> None:
+        for level in (24, 60, 100):
+            for area in (225, 235, 245):
+                before = self.flat(level, area)
+                after = self.flat(round(level * 1.12), min(255, round(area * 1.12)))
+                percent, box = motion_peak(before, after, WIDTH, HEIGHT)
+                self.assertLess(percent, MOTION_MARK, (level, area))
+                self.assertIsNone(box, (level, area))
+                # Exposure down: the same, the other way.
+                percent, box = motion_peak(after, before, WIDTH, HEIGHT)
+                self.assertLess(percent, MOTION_MARK, (level, area))
+
+    def test_an_exposure_step_of_a_dim_room_is_still(self) -> None:
+        # The whole picture, bright area too, 12% brighter: an exposure
+        # step. Dim rooms over the floor still take it out.
+        for level in (18, 24, 30):
+            before = self.flat(level, 180)
+            after = self.flat(round(level * 1.12), round(180 * 1.12))
+            percent, box = motion_peak(before, after, WIDTH, HEIGHT)
+            self.assertLess(percent, MOTION_MARK, level)
+            self.assertIsNone(box, level)
+
     def test_a_large_thing_does_not_move_the_whole_picture(self) -> None:
         # A bright thing over 45% of the picture: with the mean as the
         # gain the rest of the room would read as changed too.

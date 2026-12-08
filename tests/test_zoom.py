@@ -133,6 +133,53 @@ class ViewerZoomTests(unittest.TestCase):
         self.assertIsNone(self.viewer._pan_from)
         self.assertEqual(str(self.viewer.stage.cget("cursor")), "")
 
+    def test_within_one_drag_a_drag_back_after_an_edge_moves_at_once(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top = self.viewer._placed[:2]
+        self.viewer._zone_press(mock.Mock(x=left + 300, y=top + 200))
+        # 800 px right: far past the left edge of the picture.
+        self.viewer._zone_drag(mock.Mock(x=left + 1100, y=top + 200))
+        self.assertEqual(self.viewer._placed[4][0], 0)
+        # 20 px back, in the same drag: the view moves by 20 px now,
+        # on that axis only.
+        _l, _t, shown_w, _h, crop = self.viewer._placed
+        self.viewer._zone_drag(mock.Mock(x=left + 1080, y=top + 200))
+        moved = self.viewer._placed[4]
+        self.assertAlmostEqual(moved[0], 20 * (crop[2] - crop[0]) / shown_w, delta=1)
+        self.assertEqual(moved[1], crop[1])
+        self.viewer._zone_release()
+
+    def test_with_one_axis_at_its_edge_the_other_follows_the_pointer(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top, _w, shown_h, crop = self.viewer._placed
+        scale = (crop[3] - crop[1]) / shown_h
+        self.viewer._zone_press(mock.Mock(x=left + 300, y=top + 200))
+        # x far past its edge, y 40 px down: y moves 40 px up the picture.
+        self.viewer._zone_drag(mock.Mock(x=left + 1100, y=top + 240))
+        self.assertEqual(self.viewer._placed[4][0], 0)
+        self.assertAlmostEqual(self.viewer._placed[4][1], crop[1] - 40 * scale, delta=1)
+        # y back 40 px, x still past its edge: y returns, x stays.
+        self.viewer._zone_drag(mock.Mock(x=left + 1100, y=top + 200))
+        self.assertEqual(self.viewer._placed[4][0], 0)
+        self.assertAlmostEqual(self.viewer._placed[4][1], crop[1], delta=1)
+        self.viewer._zone_release()
+
+    def test_a_reset_or_lost_focus_ends_a_drag(self) -> None:
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        left, top = self.viewer._placed[:2]
+        self.viewer._zone_press(mock.Mock(x=left + 100, y=top + 100))
+        self.viewer._zoom_reset()
+        self.assertIsNone(self.viewer._pan_from)
+        self.viewer._zoom = 2.0
+        self.viewer._draw()
+        self.viewer._zone_press(mock.Mock(x=left + 100, y=top + 100))
+        self.assertIn("_end_pan", self.viewer.stage.bind("<FocusOut>"))
+        self.viewer._end_pan()
+        self.assertEqual(str(self.viewer.stage.cget("cursor")), "")
+
     def test_a_press_at_the_whole_picture_does_nothing(self) -> None:
         left, top = self.viewer._placed[:2]
         result = self.viewer._zone_press(mock.Mock(x=left + 10, y=top + 10))

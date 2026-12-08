@@ -1627,8 +1627,9 @@ class Viewer:
             result = self._camera_call(same_session)
         except Exception as exc:
             self.status.set(_status_text(exc))
-            # Only a camera that answered can be read back; one that
-            # could not be reached would cost another wait (#155 review).
+            # A transport failure (no answer, or an HTTP error status) is
+            # not read back: the read would most likely fail the same
+            # way, after another wait (#155 review).
             if reread and _transport_text(exc) is None:
                 self.root.after(0, self._reread_hardware)
             return False
@@ -3322,14 +3323,24 @@ class Viewer:
         # pointer, so the view's center moves the other way.
         fx -= (x - start_x) * (crop[2] - crop[0]) / max(shown_w, 1) / source_w
         fy -= (y - start_y) * (crop[3] - crop[1]) / max(shown_h, 1) / source_h
-        # Keep the center where the view still fits, so a drag back
-        # moves at once instead of first undoing a drag past the edge.
+        # Keep the center where the view still fits. At an edge the drag
+        # starts again from here, so a drag back moves at once instead of
+        # first undoing the drag past the edge (#152 review).
         half_w = (crop[2] - crop[0]) / source_w / 2
         half_h = (crop[3] - crop[1]) / source_h / 2
-        self._focus = (
+        kept = (
             min(max(fx, half_w), 1 - half_w),
             min(max(fy, half_h), 1 - half_h),
         )
+        if kept != (fx, fy):
+            start_x, start_y, *_ = self._pan_from
+            self._pan_from = (
+                x if kept[0] != fx else start_x,
+                y if kept[1] != fy else start_y,
+                kept[0] if kept[0] != fx else self._pan_from[2],
+                kept[1] if kept[1] != fy else self._pan_from[3],
+            )
+        self._focus = kept
         self._draw()
 
     def _zone_release(self, _event: object = None) -> str | None:

@@ -157,12 +157,16 @@ class FeedbackTests(unittest.TestCase):
         self.viewer.night.set("night")
         self.viewer._calibrating = self.viewer.session
         image = SimpleNamespace(mode="day", brightness=50, contrast=50, saturation=50, sharpness=50, frame_rate=None)
-        state = mock.MagicMock()
-        state.image = image
-        try:
-            self.viewer._show_hardware(state)
-        except Exception:
-            pass
+        state = SimpleNamespace(
+            image=image,
+            misc=SimpleNamespace(flip=0, power_freq=0),
+            mic=SimpleNamespace(level=50, silent=0),
+            speaker=SimpleNamespace(level=50),
+            disk=SimpleNamespace(present=False, enabled=False, free_mb=0, size_mb=0),
+            motion=SimpleNamespace(day=50, night=50, track=0, face=0),
+            alarm=SimpleNamespace(enabled=False),
+        )
+        self.viewer._show_hardware(state)
         self.assertEqual(self.viewer.night.get(), "night")
         self.viewer._calibrating = None
 

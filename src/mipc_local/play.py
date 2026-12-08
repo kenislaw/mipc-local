@@ -406,7 +406,13 @@ def motion_peak(
     else:
         gain = median_before / median_after
         gain = min(max(gain, 1 / MOTION_GAIN), MOTION_GAIN)
-    after = after.point(lambda value: min(255, round(value * gain)))
+    # The darker frame is raised to the brighter one, capped at white:
+    # a light clipped white in both stays equal, and an area an
+    # exposure step lifts to white is raised to white too (#160 review).
+    if gain >= 1:
+        after = after.point(lambda value: min(255, round(value * gain)))
+    else:
+        before = before.point(lambda value: min(255, round(value / gain)))
     diff = ImageChops.difference(before, after)
     # Each cell is CELL / MOTION_BLOCK blocks square.
     per = 16 // MOTION_BLOCK
