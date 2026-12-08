@@ -1,11 +1,12 @@
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from mipc_local.app import Viewer, picture_brightness
-from mipc_local.config import load_config, night_by_pc, save_config
+from mipc_local.config import load_config, night_by_pc, night_levels, save_config
 from mipc_local.night import (
     DARK_S,
     NIGHT_OFF,
@@ -54,6 +55,16 @@ class KeeperTests(unittest.TestCase):
         )
         self.assertEqual(keeper.mode, "day")
         self.assertIn("light", keeper.reason)
+
+    def test_levels_from_a_dark_room_and_a_keeper_that_uses_them(self) -> None:
+        from mipc_local.night import LEVEL_GAP, levels_from_dark
+
+        self.assertEqual(levels_from_dark(80.4), (85, 85 + LEVEL_GAP))
+        self.assertEqual(levels_from_dark(0), (5, 5 + LEVEL_GAP))
+        keeper = NightKeeper(85, 100)
+        keeper.start(0.0)
+        # 80 is dark for this room, though over the default level.
+        self.assertEqual(keeper.update(PROBE_LOOK_S, 80), "night")
 
     def test_brightness_of_a_frame(self) -> None:
         self.assertAlmostEqual(picture_brightness(bytes([200]) * (64 * 36 * 3), 64, 36), 200, delta=1)
@@ -176,6 +187,109 @@ class ViewerNightTests(unittest.TestCase):
             self.viewer._night_quiet_until = 0.0
             self.viewer._show_rgb(frame, 32, 18)
         alert.assert_called_once()
+
+    def calibrate(self, value: int = 70) -> dict:
+        self.viewer.watch.set(True)
+        self.viewer._last_frame = (bytes([value]) * (32 * 18 * 3), 32, 18)
+        self.viewer._frame_at = time.monotonic()
+        scheduled: list = []
+        with mock.patch.object(self.viewer.root, "after", lambda ms, fn: scheduled.append(fn)):
+            self.viewer._calibrate_night()
+        self.scheduled = scheduled
+        return scheduled
+
+    def step(self, fresh: bool = True) -> None:
+        """Run the next scheduled sample, with a new frame or not."""
+        if fresh:
+            time.sleep(0.001)
+            self.viewer._frame_at = time.monotonic()
+        fn = self.scheduled.pop()
+        with mock.patch.object(self.viewer.root, "after", lambda ms, f: self.scheduled.append(f)):
+            fn()
+
+    def test_set_dark_level_measures_in_colour_and_keeps_the_levels(self) -> None:
+        self.calibrate()
+        self.assertEqual(self.sent, ["day"])
+        # Any picture change while measuring keeps colour.
+        self.viewer.night.set("night")
+        self.viewer._apply_image("Picture saved")
+        self.assertEqual(self.sent[-1], "day")
+        self.viewer.night.set("auto")
+        for _ in range(3):
+            self.step()
+        self.assertIsNone(self.viewer._calibrating)
+        self.assertEqual(night_levels(load_config(self.file)), (75, 90))
+        self.assertEqual((self.viewer._night_keeper.on, self.viewer._night_keeper.off), (75, 90))
+        self.assertIn("goes on under brightness 75", self.viewer.status.get())
+        self.assertIn("Choose PC", self.viewer.status.get())
+        # Not PC: the owner's mode went back to the camera.
+        self.assertEqual(self.sent[-1], "auto")
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            again = Viewer(root, config_file=self.file)
+            self.assertEqual(again._night_keeper.on, 75)
+        finally:
+            root.destroy()
+
+    def test_a_stale_picture_is_not_measured(self) -> None:
+        self.calibrate()
+        for _ in range(7):
+            if not self.scheduled:
+                break
+            self.step(fresh=False)
+        self.assertIsNone(self.viewer._calibrating)
+        self.assertIn("no picture from the camera", self.viewer.status.get())
+        self.assertIsNone(night_levels(load_config(self.file)))
+        self.assertEqual(self.sent[-1], "auto")
+
+    def test_a_light_room_is_refused(self) -> None:
+        self.calibrate(value=120)
+        for _ in range(3):
+            self.step()
+        self.assertIn("the room is light", self.viewer.status.get())
+        self.assertIsNone(night_levels(load_config(self.file)))
+
+    def test_pc_starts_over_and_ticks_wait_while_measuring(self) -> None:
+        self.viewer.night.set("pc")
+        self.calibrate()
+        self.viewer._night_keeper.mode = "night"
+        self.viewer._night_tick(bytes([10]) * (32 * 18 * 3), 32, 18)
+        self.assertEqual(self.viewer._night_keeper.mode, "night")
+        for _ in range(3):
+            self.step()
+        self.assertIsNone(self.viewer._night_keeper.mode)
+
+    def test_a_reconnect_ends_the_measurement_and_restores_the_mode(self) -> None:
+        self.calibrate()
+        sent: list[str] = []
+
+        class Other:
+            def set_image(inner, setup) -> None:
+                sent.append(setup.mode)
+
+        self.viewer.session = Other()
+        self.step()
+        self.assertIsNone(self.viewer._calibrating)
+        self.assertIn("disconnected", self.viewer.status.get())
+        self.assertEqual(sent, ["auto"])
+
+    def test_a_refused_colour_send_measures_nothing(self) -> None:
+        class Refusing:
+            def set_image(inner, setup) -> None:
+                raise OSError("refused")
+
+        self.viewer.session = Refusing()
+        self.calibrate()
+        self.assertIsNone(self.viewer._calibrating)
+        self.assertEqual(self.scheduled, [])
+        self.assertEqual(self.viewer.status.get(), "refused")
+
+    def test_set_dark_level_needs_a_picture(self) -> None:
+        self.viewer.watch.set(False)
+        self.viewer._calibrate_night()
+        self.assertIn("Turn on Watch first", self.viewer.status.get())
+        self.assertEqual(self.sent, [])
 
     def test_the_choice_loads(self) -> None:
         save_config(self.file, "", "", night_pc=True)
