@@ -1976,6 +1976,7 @@ class FootageWindow:
         # ffmpeg's last error line, and how many pictures came (#157).
         last: list[str] = []
         shown = 0
+        errors: threading.Thread | None = None
         found: dict[str, tuple[int, int]] = {}
         local = command is not None
         reader: threading.Thread | None = None
@@ -2010,11 +2011,12 @@ class FootageWindow:
             if player.stderr is None or player.stdout is None:
                 incomplete = True
                 return
-            threading.Thread(
+            errors = threading.Thread(
                 target=_watch_errors,
                 args=(player.stderr, found, last),
                 daemon=True,
-            ).start()
+            )
+            errors.start()
             packets: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
 
             def offer(item: bytes | None) -> None:
@@ -2115,6 +2117,9 @@ class FootageWindow:
                     code = player.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     code = None
+                # Every stderr line read before deciding (#164 review).
+                if errors is not None:
+                    errors.join(timeout=1)
             self._release_own(audio, player)
             if reader is not None:
                 reader.join(timeout=1)
@@ -2129,8 +2134,10 @@ class FootageWindow:
                 note = stopped(last) if local else "The card sent no picture"
                 self._fail_later(note, generation)
             elif natural and generation == self._play_gen:
-                if local and (code not in (None, 0) or shown == 0):
-                    # No picture at all, or an error exit: not an end.
+                if local and (code not in (None, 0) or (shown == 0 and last)):
+                    # An error exit, or no picture with an error: not an
+                    # end. No picture and no error is a start at the very
+                    # end of the copy: nothing was left (#164 review).
                     self._fail_later(stopped(last), generation)
                 elif local and "partial" in found:
                     self._fail_later(
@@ -2201,6 +2208,12 @@ class FootageWindow:
         self._run.clear()
         self.transport.set("Start")
         self.status.set("Playback finished")
+        # Start plays the clip again rather than its last frame (#157).
+        for clip in self._clips:
+            if clip.start <= self._cursor <= clip.end + PLAY_GAP_S:
+                self._cursor = clip.start
+                self._draw_now()
+                break
 
     def _paint(self, _generation: int) -> None:
         with self._lock:
