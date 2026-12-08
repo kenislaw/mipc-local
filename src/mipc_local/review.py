@@ -2533,6 +2533,11 @@ class FootageWindow:
                 if generation != self._play_gen or player.poll() is not None:
                     break
                 time.sleep(0.05)
+            if "size" not in found and player.poll() is not None:
+                # ffmpeg can exit before its stderr is read: a short copy,
+                # or a busy PC. Its size line may still be in the pipe
+                # (#190).
+                errors.join(timeout=1)
             size = found.get("size")
             if size is None or generation != self._play_gen:
                 if generation == self._play_gen and size is None:
