@@ -1279,14 +1279,19 @@ class Viewer:
                 self.status.set("Saved on this PC; sent to the camera on Connect")
             return
         def send() -> None:
-            if "image" in pending:
-                self._apply_image("Picture saved")
-            if "mic" in pending:
-                self._apply_mic()
-            if "speaker" in pending:
-                self._apply_speaker()
-            if "motion" in pending:
-                self._apply_motion()
+            steps = (
+                ("image", lambda: self._apply_image("Picture saved")),
+                ("mic", self._apply_mic),
+                ("speaker", self._apply_speaker),
+                ("motion", self._apply_motion),
+            )
+            failures: list[str] = []
+            for name, step in steps:
+                if name in pending and step() is False:
+                    failures.append(self.status.get())
+            # A later success must not hide an earlier failure (#143).
+            if failures:
+                self.status.set("; ".join(failures))
 
         self._keep_save_failure(saved, send)
 
@@ -1551,22 +1556,22 @@ class Viewer:
             lambda: self.session.set_misc(setup), "Picture saved"
         )
 
-    def _apply_mic(self) -> None:
+    def _apply_mic(self) -> bool | None:
         if self._hold:
             return
         level_now = self.mic_level.get()
         silent = self.mic_mute.get()
-        self._run_hardware(
+        return self._run_hardware(
             lambda: self.session.set_mic(level_now, silent),
             "Microphone saved",
         )
 
-    def _apply_speaker(self) -> None:
+    def _apply_speaker(self) -> bool | None:
         if self._hold:
             return
         heard = self.speaker_level.get()
         setup = SpeakerSetup(level=level(heard))
-        self._run_hardware(
+        return self._run_hardware(
             lambda: self.session.set_speaker(setup), "Speaker saved"
         )
 
@@ -1577,14 +1582,14 @@ class Viewer:
         text = "Recording on" if enabled else "Recording off"
         self._run_hardware(lambda: self.session.set_record(enabled), text)
 
-    def _apply_motion(self) -> None:
+    def _apply_motion(self) -> bool | None:
         if self._hold:
             return
         day = self.motion_day.get()
         night = self.motion_night.get()
         track = bool(self.motion_track.get())
         face = bool(self.motion_face.get())
-        self._run_hardware(
+        return self._run_hardware(
             lambda: self.session.set_motion(day, night, track, face),
             "Motion saved",
         )
@@ -2089,6 +2094,7 @@ class Viewer:
 
     def connect(self) -> None:
         if self._connecting:
+            self.status.set("Connect is already running")
             return
         self._connecting = True
         notice = self._open_notice("Connect", "Signing in")
@@ -2235,6 +2241,17 @@ class Viewer:
             data = self._camera_call(session.snapshot)
         except Exception as exc:
             self.status.set(_status_text(exc))
+            return
+        from PIL import Image
+
+        try:
+            # Only the decoding: PIL raises UnidentifiedImageError (an
+            # OSError) for bytes that are not a picture (#143).
+            with Image.open(io.BytesIO(data)) as probe:
+                probe.load()
+        except (OSError, ValueError) as exc:
+            self.status.set(f"Snapshot not readable: {len(data)} bytes that are not a picture")
+            self._log_move(f"snapshot not readable: {type(exc).__name__}")
             return
         self._show(data)
         self.status.set(f"Snapshot {len(data)} bytes")
@@ -4377,15 +4394,24 @@ class Viewer:
         browser.server_close()
 
     def _apply_browser_lan(self) -> None:
+        lan = bool(self.browser_lan.get())
         try:
             save_config(
                 self.config_file,
                 self.host.get().strip(),
                 self.username.get().strip(),
-                lan=bool(self.browser_lan.get()),
+                lan=lan,
             )
         except (OSError, ValueError) as exc:
             self.status.set(_status_text(exc))
+        else:
+            # The page restarts and every browser signs in again (#143);
+            # a start failure below says its own reason.
+            self.status.set(
+                "Browser page open to other devices: browsers sign in again"
+                if lan
+                else "Browser page on this PC only: browsers sign in again"
+            )
         if getattr(self, "_browser", None) is not None:
             self._end_browser_sessions()
             self._stop_browser()
@@ -4404,6 +4430,7 @@ class Viewer:
         from mipc_local.play import find_ffmpeg
 
         closing = self._closing
+        said = ""
         while not closing.is_set():
             ffmpeg = find_ffmpeg()
             if ffmpeg is not None:
@@ -4418,8 +4445,17 @@ class Viewer:
                         skip=skip,
                         hold=self._finalize_hold,
                     )
-                except OSError:
-                    pass
+                except OSError as exc:
+                    # A copy left unfinished is found again on the next
+                    # pass; the log says why (#143), once per kind, so a
+                    # lasting failure does not grow the log every 20 s.
+                    # Only the kind: the text may hold a path.
+                    kind = type(exc).__name__
+                    if kind != said:
+                        self._log_move(f"finalize failed: {kind}")
+                        said = kind
+                else:
+                    said = ""
             if closing.wait(20):
                 return
 

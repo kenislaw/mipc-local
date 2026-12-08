@@ -240,6 +240,69 @@ class FeedbackTests(unittest.TestCase):
         self.assertIn("-segment_time", commands[0])
         self.assertNotIn("-segment_time", commands[1])
 
+    def test_small_gaps_say_something(self) -> None:
+        # A second Connect while one runs.
+        self.viewer._connecting = True
+        self.viewer.connect()
+        self.assertEqual(self.viewer.status.get(), "Connect is already running")
+        self.viewer._connecting = False
+
+        # A snapshot that is not a picture.
+        class Session:
+            def snapshot(inner) -> bytes:
+                return b"not a jpeg"
+
+        self.viewer.session = Session()
+        self.viewer.snapshot()
+        self.assertEqual(
+            self.viewer.status.get(), "Snapshot not readable: 10 bytes that are not a picture"
+        )
+
+    def test_the_browser_page_choice_says_what_it_did(self) -> None:
+        with mock.patch.object(self.viewer, "_start_browser"), \
+                mock.patch.object(self.viewer, "_stop_browser"):
+            self.viewer.browser_lan.set(True)
+            self.viewer._apply_browser_lan()
+            self.assertEqual(
+                self.viewer.status.get(),
+                "Browser page open to other devices: browsers sign in again",
+            )
+            self.viewer.browser_lan.set(False)
+            self.viewer._apply_browser_lan()
+            self.assertIn("this PC only", self.viewer.status.get())
+
+    def test_a_draw_error_is_not_called_an_unreadable_snapshot(self) -> None:
+        import io as _io
+
+        from PIL import Image
+
+        buffer = _io.BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, "JPEG")
+
+        class Session:
+            def snapshot(inner) -> bytes:
+                return buffer.getvalue()
+
+        self.viewer.session = Session()
+        with mock.patch.object(self.viewer, "_draw", side_effect=ValueError("draw")):
+            with self.assertRaises(ValueError):
+                self.viewer.snapshot()
+        self.assertNotIn("not readable", self.viewer.status.get())
+
+    def test_one_failed_slider_is_not_hidden_by_the_next(self) -> None:
+        class Session:
+            def set_image(inner, setup) -> None:
+                raise OSError("image refused")
+
+            def set_mic(inner, level, silent) -> None:
+                pass
+
+        self.viewer.session = Session()
+        self.viewer._scale_pending = {"image", "mic"}
+        with mock.patch.object(self.viewer.root, "after"):
+            self.viewer._apply_scales()
+        self.assertEqual(self.viewer.status.get(), "image refused")
+
     def test_connected_but_says_what_followed(self) -> None:
         class Session:
             def __init__(self, *_args: object) -> None:
