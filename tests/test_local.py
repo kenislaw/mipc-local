@@ -2045,8 +2045,8 @@ class WindowTests(unittest.TestCase):
                 view.footage_dir.set(str(base))
                 view._open_footage()
                 root.update()
-                self.assertEqual(
-                    view._footage.status.get(), "Connect first"
+                self.assertTrue(
+                    view._footage.status.get().startswith("No saved footage in ")
                 )
                 self.assertTrue(view.watch.get())
                 older = base / "20261206-100000.mp4"
@@ -2533,7 +2533,7 @@ class ReviewTests(unittest.TestCase):
                 empty = FootageWindow(root, session=None, folder=base)
                 root.update()
                 self.assertFalse(empty.bar.find_withtag("file"))
-                self.assertEqual(empty.status.get(), "Connect first")
+                self.assertTrue(empty.status.get().startswith("No saved footage in "))
                 self.assertEqual(empty.sound.get(), "Sound 70%")
                 first = base / "20261206-100000.mp4"
                 second = base / "20261206-110000.mp4"
@@ -2888,7 +2888,7 @@ class ReviewTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         window.status.get(),
-                        "No video player is installed",
+                        "ffmpeg not found: install it or add it to PATH",
                     )
                     window._ffmpeg_lookup = lambda: "ffmpeg"
                     window._play(
