@@ -90,6 +90,10 @@ class FrameRateViewerTests(unittest.TestCase):
         )
         # The box shows the choice, whatever the camera reports.
         self.assertTrue(self.viewer.frame_rate.get())
+        self.session(False)
+        self.viewer.frame_rate.set(False)
+        self.viewer._apply_frame_rate()
+        self.assertEqual(self.viewer.status.get(), "Frame rate first off: the camera kept it")
 
     def test_choice_loads_and_needs_a_camera(self) -> None:
         save_config(self.file, "", "", frame_rate=False)

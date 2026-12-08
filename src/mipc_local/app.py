@@ -1,6 +1,7 @@
 """Local window for one MIPC camera. No vendor account and no cloud address."""
 
 import contextlib
+import dataclasses
 import hmac
 import io
 import re
@@ -30,6 +31,7 @@ from mipc_local.config import (
     move_step,
     frame_rate_first,
     night_by_pc,
+    night_levels,
     pan_range,
     stored_spots,
     view_scale,
@@ -65,7 +67,7 @@ from mipc_local.play import (
     MotionMeter,
     zone_at,
 )
-from mipc_local.night import NightKeeper
+from mipc_local.night import PROBE_LOOK_S, NightKeeper, levels_from_dark
 from mipc_local.session import Session
 from mipc_local.vision import measure_shift, thumb
 
@@ -467,6 +469,9 @@ def stored_list(spots: dict[int, tuple[int, int]]) -> str:
     return ", ".join(str(n) for n in sorted(spots)) or "none"
 
 
+# Frames measured, one a second, for Set dark level.
+DARK_SAMPLES = 3
+
 # How often the picture's brightness is measured for night vision.
 NIGHT_CHECK_S = 2.0
 # After a switch this PC made, the picture changes on its own: no motion
@@ -639,7 +644,7 @@ class Viewer:
         self.frame_rate = tk.BooleanVar(value=self._frame_rate_chosen is True)
         # Night vision decided on this PC (#145): the mode last sent, the
         # keeper that decides, and when brightness was last measured.
-        self._night_keeper = NightKeeper()
+        self._night_keeper = NightKeeper(*(night_levels(stored) or ()))
         self._night_sent = "day"
         self._night_checked = 0.0
         # A send waits for the camera; frames meanwhile do not decide.
@@ -1049,12 +1054,19 @@ class Viewer:
                 variable=self.night,
                 command=self._apply_night,
             ).grid(row=0, column=column, sticky="w", padx=(0, 6))
+        extra = ttk.Frame(night)
+        extra.grid(row=1, column=1, sticky="w", padx=(8, 0))
         ttk.Checkbutton(
-            night,
+            extra,
             text="Frame rate first",
             variable=self.frame_rate,
             command=self._apply_frame_rate,
-        ).grid(row=1, column=1, sticky="w", padx=(8, 0))
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            extra,
+            text="Set dark level",
+            command=self._calibrate_night,
+        ).grid(row=0, column=1, sticky="w", padx=(6, 0))
         ttk.Checkbutton(
             left,
             text="Flip picture",
@@ -1304,11 +1316,72 @@ class Viewer:
         self._save_setting(frame_rate=wanted)
 
     def _show_frame_rate(self, chosen: bool | None) -> None:
+        held = self._hold
         self._hold = True
         try:
             self.frame_rate.set(chosen is True)
         finally:
-            self._hold = False
+            self._hold = held
+
+    def _calibrate_night(self) -> None:
+        """Set dark level (#145): measure this room in colour now and
+        make it the light at which PC turns night vision on."""
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        if self._route is not None or self._night_busy:
+            self.status.set("Wait until the camera is still, then Set dark level")
+            return
+        if not self.watch.get() or time.monotonic() - self._frame_at > 3:
+            self.status.set("Turn on Watch first: the level is measured from the picture")
+            return
+        session = self.session
+        setup = dataclasses.replace(self._image_setup(), mode="day")
+        self._night_busy = True
+        sent = self._run_hardware(
+            lambda: session.set_image(setup),
+            "Measuring the dark level: night vision off for a few seconds",
+        )
+        if not sent:
+            self._night_busy = False
+            return
+        self._log_move("dark level: measuring in colour")
+        samples: list[float] = []
+        wait_ms = int((PROBE_LOOK_S + 1) * 1000)
+        self.root.after(wait_ms, lambda: self._dark_sample(session, samples))
+
+    def _dark_sample(self, session: object, samples: list[float]) -> None:
+        if self.session is not session:
+            self._night_busy = False
+            self.status.set("Dark level not set: the camera was disconnected")
+            return
+        frame = self._last_frame
+        if frame is not None:
+            value = picture_brightness(*frame)
+            if value is not None:
+                samples.append(value)
+        if len(samples) < DARK_SAMPLES:
+            self.root.after(1000, lambda: self._dark_sample(session, samples))
+            return
+        self._night_busy = False
+        room = sum(samples) / len(samples)
+        on, off = levels_from_dark(room)
+        self._night_keeper.on = on
+        self._night_keeper.off = off
+        self._log_move(f"dark level: room {room:.0f}, on under {on}, off from {off}")
+        saved = self._save_setting(levels=(on, off))
+        if self.night.get() == "pc":
+            # The keeper starts over with the new levels from the next frame.
+            self._night_keeper.lost()
+        else:
+            # Put back the mode the owner chose.
+            self._apply_image("Picture saved")
+        if saved:
+            hint = "" if self.night.get() == "pc" else " Choose PC to use it."
+            self.status.set(
+                f"Dark level set: night vision goes on under brightness {on} "
+                f"(this room now {room:.0f}), off from {off}.{hint}"
+            )
 
     def _apply_image(self, status: str) -> None:
         setup = self._image_setup()

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from mipc_local.app import Viewer, picture_brightness
-from mipc_local.config import load_config, night_by_pc, save_config
+from mipc_local.config import load_config, night_by_pc, night_levels, save_config
 from mipc_local.night import (
     DARK_S,
     NIGHT_OFF,
@@ -54,6 +54,16 @@ class KeeperTests(unittest.TestCase):
         )
         self.assertEqual(keeper.mode, "day")
         self.assertIn("light", keeper.reason)
+
+    def test_levels_from_a_dark_room_and_a_keeper_that_uses_them(self) -> None:
+        from mipc_local.night import LEVEL_GAP, levels_from_dark
+
+        self.assertEqual(levels_from_dark(80.4), (85, 85 + LEVEL_GAP))
+        self.assertEqual(levels_from_dark(0), (5, 5 + LEVEL_GAP))
+        keeper = NightKeeper(85, 100)
+        keeper.start(0.0)
+        # 80 is dark for this room, though over the default level.
+        self.assertEqual(keeper.update(PROBE_LOOK_S, 80), "night")
 
     def test_brightness_of_a_frame(self) -> None:
         self.assertAlmostEqual(picture_brightness(bytes([200]) * (64 * 36 * 3), 64, 36), 200, delta=1)
@@ -176,6 +186,41 @@ class ViewerNightTests(unittest.TestCase):
             self.viewer._night_quiet_until = 0.0
             self.viewer._show_rgb(frame, 32, 18)
         alert.assert_called_once()
+
+    def test_set_dark_level_measures_in_colour_and_keeps_the_levels(self) -> None:
+        grey = bytes([70]) * (32 * 18 * 3)
+        self.viewer.watch.set(True)
+        self.viewer._last_frame = (grey, 32, 18)
+        self.viewer._frame_at = 10**9
+        with mock.patch("mipc_local.app.time.monotonic", return_value=10**9):
+            self.viewer._calibrate_night()
+        self.assertEqual(self.sent, ["day"])
+        self.assertTrue(self.viewer._night_busy)
+        session = self.viewer.session
+        samples: list[float] = []
+        for _ in range(3):
+            with mock.patch.object(self.viewer.root, "after"):
+                self.viewer._dark_sample(session, samples)
+        self.assertFalse(self.viewer._night_busy)
+        self.assertEqual(night_levels(load_config(self.file)), (75, 90))
+        self.assertEqual((self.viewer._night_keeper.on, self.viewer._night_keeper.off), (75, 90))
+        self.assertIn("goes on under brightness 75", self.viewer.status.get())
+        self.assertIn("Choose PC", self.viewer.status.get())
+        # Not PC: the owner's mode went back to the camera.
+        self.assertEqual(self.sent[-1], "auto")
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            again = Viewer(root, config_file=self.file)
+            self.assertEqual(again._night_keeper.on, 75)
+        finally:
+            root.destroy()
+
+    def test_set_dark_level_needs_a_picture(self) -> None:
+        self.viewer.watch.set(False)
+        self.viewer._calibrate_night()
+        self.assertIn("Turn on Watch first", self.viewer.status.get())
+        self.assertEqual(self.sent, [])
 
     def test_the_choice_loads(self) -> None:
         save_config(self.file, "", "", night_pc=True)
