@@ -1627,8 +1627,9 @@ class Viewer:
             result = self._camera_call(same_session)
         except Exception as exc:
             self.status.set(_status_text(exc))
-            # Only a camera that answered can be read back; one that
-            # could not be reached would cost another wait (#155 review).
+            # A transport failure (no answer, or an HTTP error status) is
+            # not read back: the read would most likely fail the same
+            # way, after another wait (#155 review).
             if reread and _transport_text(exc) is None:
                 self.root.after(0, self._reread_hardware)
             return False
