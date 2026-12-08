@@ -75,6 +75,11 @@ def lan_urls(port: int) -> tuple[str, ...]:
     return tuple(found)
 
 
+# Five wrong passwords, then ten seconds with none tried.
+_TRIES = 5
+_WAIT_S = 10.0
+
+
 class Gate:
     """Short browser sessions. The token is not the camera password."""
 
@@ -83,22 +88,34 @@ class Gate:
         self._until: dict[str, float] = {}
         self._csrf: dict[str, str] = {}
         self._fails = 0
+        self._trying = 0
         self._wait_until = 0.0
 
-    def too_many(self, now: float) -> bool:
-        with self._lock:
-            return now < self._wait_until
+    def begin(self, now: float) -> bool:
+        """Reserve one password try, or refuse it.
 
-    def reject(self, now: float) -> None:
+        The check and the count are one step under the lock: a burst of
+        parallel tries all passed a separate check before any failure was
+        counted, so 200 at once got about 16 to 127 guesses through, not
+        5 (audit, #181). Tries still running count against the five.
+        """
         with self._lock:
-            self._fails += 1
-            if self._fails >= 5:
-                self._wait_until = now + 10
+            if now < self._wait_until or self._fails + self._trying >= _TRIES:
+                return False
+            self._trying += 1
+            return True
+
+    def finish(self, now: float, ok: bool) -> None:
+        """End a try begun with begin(): a wrong one counts."""
+        with self._lock:
+            self._trying = max(0, self._trying - 1)
+            if ok:
                 self._fails = 0
-
-    def clear_fails(self) -> None:
-        with self._lock:
-            self._fails = 0
+                return
+            self._fails += 1
+            if self._fails >= _TRIES:
+                self._wait_until = now + _WAIT_S
+                self._fails = 0
 
     def open(self, now: float) -> tuple[str, str]:
         token = secrets.token_urlsafe(32)
@@ -394,7 +411,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
         return _cookie_token(self.headers.get("Cookie"))
 
     def _authed(self) -> str | None:
-        return self.gate.csrf_for(self._token(), time.time())
+        return self.gate.csrf_for(self._token(), time.monotonic())
 
     def _read_form(self) -> dict[str, str] | None:
         length = self.headers.get("Content-Length", "0")
@@ -451,7 +468,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
         if form is None:
             return
         path = self.path.split("?", 1)[0]
-        now = time.time()
+        now = time.monotonic()
         if path == "/login":
             self._login(form, now)
             return
@@ -506,14 +523,6 @@ class BrowserHandler(BaseHTTPRequestHandler):
 
     def _login(self, form: dict[str, str], now: float) -> None:
         token, cookie = self._login_cookie()
-        if self.gate.too_many(now):
-            self._send(
-                429,
-                login_page("Wait a moment, then try again.", token),
-                "text/html; charset=utf-8",
-                cookie,
-            )
-            return
         if not self._login_matches(form):
             self._send(
                 403,
@@ -524,7 +533,16 @@ class BrowserHandler(BaseHTTPRequestHandler):
                 cookie,
             )
             return
+        if not self.gate.begin(now):
+            self._send(
+                429,
+                login_page("Wait a moment, then try again.", token),
+                "text/html; charset=utf-8",
+                cookie,
+            )
+            return
         password = form.get("password", "")
+        ok = False
         try:
             ok = _login(
                 self.viewer,
@@ -534,8 +552,9 @@ class BrowserHandler(BaseHTTPRequestHandler):
             )
         except Exception:
             ok = False
+        finally:
+            self.gate.finish(time.monotonic(), bool(ok))
         if not ok:
-            self.gate.reject(now)
             token, cookie = self._login_cookie()
             self._send(
                 401,
@@ -548,7 +567,6 @@ class BrowserHandler(BaseHTTPRequestHandler):
                 cookie,
             )
             return
-        self.gate.clear_fails()
         token, _csrf = self.gate.open(now)
         cookie = f"mipc={token}; HttpOnly; SameSite=Strict; Path=/"
         csrf = self.gate.csrf_for(token, now) or ""
@@ -584,7 +602,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
         previous = b""
         token = self._token()
         try:
-            while self.gate.csrf_for(token, time.time()) is not None:
+            while self.gate.csrf_for(token, time.monotonic()) is not None:
                 frame = _jpeg(self.viewer)
                 if frame and frame != previous:
                     previous = frame
