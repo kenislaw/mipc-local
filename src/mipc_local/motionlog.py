@@ -7,6 +7,7 @@ motion.txt in the footage folder, "start end peak", start and end in
 seconds since 1970. Footage reads it back and draws it in orange.
 """
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +19,7 @@ JOIN_S = 5.0
 # Lines older than the oldest copy kept are dropped once the file grows.
 KEEP_S = 31 * 24 * 60 * 60
 PRUNE_BYTES = 256 * 1024
+PRUNE_EVERY_S = 24 * 60 * 60
 
 
 class MotionLog:
@@ -28,6 +30,8 @@ class MotionLog:
         self.start: float | None = None
         self.last = 0.0
         self.peak = 0
+        # Old lines go at most once a day, not on every stretch (#174).
+        self._pruned_at = 0.0
 
     def feed(self, percent: int, now: float, quiet: bool = False) -> None:
         """One reading at wall time now. Quiet: the camera is turning,
@@ -55,7 +59,11 @@ class MotionLog:
             path = folder / MOTION_FILE
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(f"{start:.1f} {self.last:.1f} {self.peak}\n")
-            if path.stat().st_size > PRUNE_BYTES:
+            if (
+                path.stat().st_size > PRUNE_BYTES
+                and self.last - self._pruned_at > PRUNE_EVERY_S
+            ):
+                self._pruned_at = self.last
                 _prune(path, self.last - KEEP_S)
         except OSError:
             return
@@ -67,7 +75,11 @@ def _prune(path: Path, oldest: float) -> None:
         for line in path.read_text(encoding="utf-8").splitlines()
         if (span := _parse(line)) is not None and span[1] >= oldest
     ]
-    path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+    # Written beside it, then swapped in: a crash part way through
+    # leaves the old log, not an empty one.
+    fresh = path.with_name(path.name + ".new")
+    fresh.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+    os.replace(fresh, path)
 
 
 def _parse(line: str) -> tuple[float, float, int] | None:

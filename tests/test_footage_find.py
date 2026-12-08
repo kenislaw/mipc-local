@@ -72,6 +72,28 @@ class MotionLogTests(unittest.TestCase):
         self.assertEqual(read_motion(self.path), ((1800000000.0, 1800000004.0, 22),))
 
 
+class PruneTests(unittest.TestCase):
+    def test_old_lines_go_once_a_day_and_the_log_is_swapped_whole(self) -> None:
+        from mipc_local import motionlog
+
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            now = 1_800_000_000.0
+            old = f"{now - 40 * 86400:.1f} {now - 40 * 86400 + 1:.1f} 9\n"
+            (folder / MOTION_FILE).write_text(old * 12000, encoding="utf-8")
+            log = MotionLog(lambda: folder)
+            with mock.patch.object(motionlog, "_prune", wraps=motionlog._prune) as prune:
+                log.feed(20, now)
+                log.flush()
+                log.feed(20, now + 60)
+                log.flush()
+            self.assertEqual(prune.call_count, 1)
+            self.assertEqual(
+                read_motion(folder), ((now, now, 20), (now + 60, now + 60, 20))
+            )
+            self.assertFalse((folder / (MOTION_FILE + ".new")).exists())
+
+
 class BarTests(unittest.TestCase):
     def test_days_newest_first_and_a_copy_across_midnight_is_on_both(self) -> None:
         clips = (
@@ -121,6 +143,14 @@ class BarTests(unittest.TestCase):
         files = [p for p in pieces if p.kind == "file"]
         self.assertEqual(len(files), 1)
         self.assertGreater(files[0].x, 300)
+
+    def test_a_motion_across_two_copies_is_one_mark(self) -> None:
+        clips = (
+            Clip(Path("a"), at(8, 9), at(8, 9, 10)),
+            Clip(Path("b"), at(8, 9, 10), at(8, 9, 20)),
+        )
+        marks = local_motion(clips, ((at(8, 9, 9, 50), at(8, 9, 10, 20), 20),))
+        self.assertEqual(marks, (Mark(at(8, 9, 9, 50), at(8, 9, 10, 20), True),))
 
     def test_motion_counts_only_where_a_copy_covers_it(self) -> None:
         clips = (Clip(Path("a"), at(8, 9), at(8, 10)),)
@@ -211,6 +241,47 @@ class FootageFindTests(unittest.TestCase):
         self.assertEqual(window._span, whole)
         self.assertEqual(window.showing.get(), "Bar shows 00:00 to 24:00")
 
+    def test_a_day_chosen_while_playing_stays_until_playback_runs_off(self) -> None:
+        window = self.window
+        window._alive = True
+        window._run.set()
+        window._frame_at = 0.0
+        window._cursor = at(8, 9, 1)
+        window._clock()
+        window._step_day(-1)
+        window._clock()
+        self.assertEqual(window._day_at, day_start(at(7, 0)))
+        # Back on the playing day, zoomed: playing past the bar moves it on.
+        window._step_day(1)
+        window._zoom(1 / 64, at(8, 9, 1))
+        window._clock()
+        window._cursor = window._origin + window._span + 30
+        window._clock()
+        self.assertTrue(window._origin <= window._cursor <= window._origin + window._span)
+        window._alive = False
+        window._run.clear()
+
+    def test_a_click_at_the_bar_edge_plays_no_other_day(self) -> None:
+        window = self.window
+        window._on_bar(mock.Mock(x=1))
+        self.assertEqual(self.played, [])
+        self.assertEqual(window.status.get(), "No recording in that gap.")
+
+    def test_next_motion_after_a_jump_is_the_following_one(self) -> None:
+        window = self.window
+        window._cursor = at(8, 9, 1) - 3
+        window._jump_motion(1)
+        self.assertEqual(self.played[-1], (at(8, 10), 117.0))
+
+    def test_skip_moves_the_cursor_when_nothing_plays(self) -> None:
+        window = self.window
+        window._cursor = at(8, 9, 30)
+        window._skip(10)
+        self.assertEqual(window._cursor, at(8, 9, 30, 10))
+        window._skip(-20)
+        self.assertEqual(window._cursor, at(8, 9, 29, 50))
+        self.assertEqual(self.played, [])
+
     def test_a_rescan_keeps_the_day_and_zoom(self) -> None:
         window = self.window
         window._step_day(-1)
@@ -245,7 +316,26 @@ class AppMotionLogTests(unittest.TestCase):
                     view._show_rgb(frame, 32, 32)
                     self.assertTrue(feed.call_args.kwargs["quiet"])
                     view._turned_until = 0.0
+                    view._night_busy = True
+                    view._show_rgb(frame, 32, 32)
+                    self.assertTrue(feed.call_args.kwargs["quiet"])
+                    view._night_busy = False
                 view._route = None
+                # Stopped part way, the camera still finishes its step.
+                view._route = {"step": (300, 0), "old_far": None, "going": "Going"}
+                view._route_cancel()
+                self.assertGreater(view._turned_until, __import__("time").monotonic() + 2)
+                # A move whose call failed may still be turning too.
+                view._turned_until = 0.0
+
+                class Broken:
+                    def nudge(self, x, y):
+                        raise RuntimeError("timed out")
+
+                view.session = Broken()
+                view.nudge(40, 0)
+                self.assertGreater(view._turned_until, __import__("time").monotonic())
+                view.session = None
         finally:
             root.destroy()
 

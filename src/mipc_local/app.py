@@ -617,6 +617,11 @@ MIN_SHIFT_PX = 2
 # most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
 FINE_STEP = (STEP_X // 2, STEP_Y // 2)
+# Picture changes the camera makes itself are not motion in the room
+# (#172): after a restart it turns through its range, and a new image
+# setting changes the whole picture.
+RESTART_QUIET_S = 90.0
+IMAGE_QUIET_S = 3.0
 # Every move is written here, beside the settings, for tuning.
 MOVE_LOG = "moves.log"
 MOVE_LOG_BYTES = 512 * 1024
@@ -1528,6 +1533,8 @@ class Viewer:
 
     def _apply_image(self, status: str) -> bool:
         setup = self._image_setup()
+        # A new brightness or contrast changes the whole picture.
+        self._quiet_for(IMAGE_QUIET_S)
         return self._run_hardware(lambda: self.session.set_image(setup), status)
 
     def _apply_night(self) -> None:
@@ -2384,7 +2391,8 @@ class Viewer:
             return
         finally:
             self._nudging = False
-        self._turned_until = time.monotonic() + self._step_wait((tilt_x, tilt_y))
+            # Sent or not, the camera may be turning for a while yet.
+            self._quiet_for(self._step_wait((tilt_x, tilt_y)))
         self._aim.add(tilt_x, tilt_y)
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
@@ -2513,6 +2521,8 @@ class Viewer:
     def camera_restarted(self) -> None:
         """After a restart was sent: where it points is no longer known."""
         self._aim.lose()
+        # On start it turns through its whole range.
+        self._quiet_for(RESTART_QUIET_S)
         self._log_move("restart sent")
 
     def find_corner(self) -> None:
@@ -2734,12 +2744,18 @@ class Viewer:
             "known until Find corner"
         )
 
+    def _quiet_for(self, seconds: float) -> None:
+        """Picture changes for this long are the camera's own (#172)."""
+        self._turned_until = max(self._turned_until, time.monotonic() + seconds)
+
     def _route_cancel(self) -> None:
         self._route_gen += 1
         route = self._route
         self._close_route_busy()
         if route is not None:
             self._log_move("cancelled")
+            # The camera finishes the step it was sent.
+            self._quiet_for(self._step_wait(route.get("step") or (0, 0)))
             # Stopped half way: where the camera points is not known.
             self._aim.lose()
             if self._aim.far is None:
@@ -4181,6 +4197,8 @@ class Viewer:
                 or self._nudging
                 or now < self._turned_until
                 or now < self._night_quiet_until
+                or self._night_busy
+                or self._calibrating is not None
             ),
         )
         if (

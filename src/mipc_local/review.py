@@ -9,6 +9,7 @@ stays closed, and Watch keeps the live picture.
 """
 
 import array
+import bisect
 import ctypes
 import math
 import os
@@ -841,26 +842,47 @@ def bar_ticks(
         if size / span * width >= TICK_PX:
             step = size
             break
-    base = day_start(origin)
-    moment = base + math.ceil((origin - base) / step) * step
+    # Counted on the wall clock, so on a clock-change day the marks
+    # still fall on the hour.
+    base = datetime.fromtimestamp(day_start(origin))
+    count = max(0, math.floor((origin - base.timestamp()) / step) - 2)
     found: list[tuple[int, str]] = []
-    while moment <= origin + span:
-        x = int((moment - origin) / span * width)
-        label = datetime.fromtimestamp(moment).strftime("%H:%M")
-        if label == "00:00" and moment > origin:
-            # The day's end, not the next day's start.
-            label = "24:00"
-        found.append((x, label))
-        moment += step
+    while True:
+        wall = base + timedelta(seconds=count * step)
+        count += 1
+        moment = wall.timestamp()
+        if moment > origin + span:
+            break
+        if moment < origin or (found and int((moment - origin) / span * width) <= found[-1][0]):
+            continue
+        label = "24:00" if wall.date() > base.date() else wall.strftime("%H:%M")
+        found.append((int((moment - origin) / span * width), label))
     return tuple(found)
 
 
 def local_motion(
     clips: tuple[Clip, ...], spans: tuple[tuple[float, float, int], ...]
 ) -> tuple[Mark, ...]:
-    """The app's own motion log, kept where a copy covers it."""
-    marks = tuple(Mark(start, end, True) for start, end, _peak in spans)
-    return motion_intervals(clips, SegmentList(marks, True))
+    """The app's own motion log, kept where a copy covers it: one mark
+    per stretch, also across two copies. The copies are in time order
+    and do not overlap, so each stretch looks only at its neighbours: a
+    month of copies and stretches stays quick."""
+    ordered = sorted(clips, key=lambda clip: clip.start)
+    starts = [clip.start for clip in ordered]
+    found: list[Mark] = []
+    for start, end, _peak in spans:
+        end = max(start, end)
+        index = bisect.bisect_right(starts, end) - 1
+        first = last = None
+        while index >= 0 and max(ordered[index].end, ordered[index].start) >= start:
+            clip = ordered[index]
+            first = clip.start
+            if last is None:
+                last = max(clip.end, clip.start)
+            index -= 1
+        if first is not None and last is not None:
+            found.append(Mark(max(start, first), min(end, last), True))
+    return tuple(found)
 
 
 def _footage_file(path: Path, folder: Path) -> Path:
@@ -1656,6 +1678,8 @@ class FootageWindow:
         self._local_spans: tuple[tuple[float, float, int], ...] = ()
         self._marks: tuple[Mark, ...] = ()
         self._listed: list[Mark] = []
+        # Whether the playing moment was on the bar at the last tick.
+        self._was_shown = False
         self._play_gen = 0
         self._player = None
         self._ffmpeg_lookup = find_ffmpeg
@@ -1868,6 +1892,8 @@ class FootageWindow:
         self._origin, self._span = view or (day, next_day(day) - day)
         self.day_box.current(self._days.index(day))
         self._list_motion()
+        # A day chosen while a copy plays stays chosen.
+        self._was_shown = self._cursor_shown()
         if redraw:
             self._redraw()
 
@@ -1935,6 +1961,7 @@ class FootageWindow:
         self._origin, self._span = view_zoom(
             self._origin, self._span, anchor, factor, day, next_day(day) - day
         )
+        self._was_shown = self._cursor_shown()
         self._redraw()
 
     def _on_wheel(self, event: tk.Event) -> None:
@@ -1945,6 +1972,9 @@ class FootageWindow:
     def _whole_day(self) -> None:
         if self._day_at is not None:
             self._show_day(self._day_at)
+
+    def _cursor_shown(self) -> bool:
+        return self._origin <= self._cursor <= self._origin + self._span
 
     def _follow(self) -> None:
         """Keep the playing moment on the bar: the next day, or the
@@ -2138,7 +2168,11 @@ class FootageWindow:
             return
         if self._alive and self._run.is_set():
             self._advance(time.monotonic())
-            self._follow()
+            # Only when playback runs off the bar: a day or zoom the user
+            # chose while it plays stays (#174 review).
+            if self._was_shown and not self._cursor_shown():
+                self._follow()
+        self._was_shown = self._cursor_shown()
         self._sound_check()
         self._draw_now()
         if not self._hovering:
@@ -2245,6 +2279,8 @@ class FootageWindow:
             # A short clip is drawn wider than its time: a click on what
             # is drawn plays it (#157).
             for clip in self._clips:
+                if not _in_view(clip.start, clip.end, self._origin, self._span):
+                    continue
                 piece = _span_piece(
                     clip.start, clip.end, self._origin, self._span, width, "file", ""
                 )
