@@ -26,6 +26,9 @@ from mipc_local.config import (
     picture_only,
     save_config,
     segment_choice,
+    move_step,
+    pan_range,
+    stored_spots,
     slider_values,
     window_size,
 )
@@ -40,7 +43,18 @@ from mipc_local.hardware import (
     level,
     night_mode,
 )
+from mipc_local.aim import (
+    BLIND_HOME_STEPS,
+    CAL_MAX_STEPS,
+    CAL_STEP,
+    HOME_STEP,
+    HOME_TRIES,
+    MOVE_STEPS,
+    Aim,
+    steps_to,
+)
 from mipc_local.play import (
+    MOTION_MARK,
     ZONE_COLUMNS,
     ZONE_ROWS,
     MotionAlert,
@@ -62,11 +76,12 @@ STREAM_HOLD_S = 15
 # That open still sent no picture. Live Watch keeps STREAM_HOLD_S.
 CARD_HOLD_S = 3
 DEFAULT_WINDOW = "1000x700"
+# Directions; a move is the chosen step that way (Move step, #133).
 ARROW_MOVES = {
-    "Up": (0, 20),
-    "Down": (0, -20),
-    "Left": (-20, 0),
-    "Right": (20, 0),
+    "Up": (0, 1),
+    "Down": (0, -1),
+    "Left": (-1, 0),
+    "Right": (1, 0),
 }
 # Arrow keys keep their usual job inside these.
 TYPING_WIDGETS = (
@@ -377,27 +392,8 @@ def watch_status(
     return text
 
 
-def _spot(slot: int, stored: object) -> str:
-    # The x and y the camera keeps for a point show whether it knows
-    # where it is: two different views stored at x 0, y 0 mean it does
-    # not, and Go then has nowhere to turn to (#128).
-    if isinstance(stored, dict) and isinstance(stored.get(slot), tuple):
-        x, y = stored[slot]
-        return f" at x {x}, y {y}"
-    return ""
-
-
-def stored_text(slot: int, stored: object) -> str:
-    text = f"Position {slot} stored" + _spot(slot, stored)
-    if isinstance(stored, frozenset):
-        text += " as a camera preset"
-    if isinstance(stored, (dict, frozenset, set)) and stored:
-        text += ". Stored: " + ", ".join(str(n) for n in sorted(stored))
-    return text
-
-
-def moving_text(slot: int, stored: object) -> str:
-    return f"Moving to position {slot}" + _spot(slot, stored)
+def stored_list(spots: dict[int, tuple[int, int]]) -> str:
+    return ", ".join(str(n) for n in sorted(spots)) or "none"
 
 
 # A message other than the Watch line stays this long while Watch runs.
@@ -405,6 +401,17 @@ NOTICE_S = 8.0
 
 # Patrol stays this long at each stored position.
 PATROL_DWELL_MS = 20_000
+
+# A move waits for the picture to settle: at least SETTLE_MIN_S for
+# the picture lag, then SETTLE_STILL_S without motion, at most
+# SETTLE_MAX_S. Without live frames it waits BLIND_WAIT_S (#133).
+SETTLE_POLL_MS = 200
+SETTLE_MIN_S = 1.5
+SETTLE_STILL_S = 0.8
+SETTLE_MAX_S = 8.0
+BLIND_WAIT_S = 4.0
+# A painted frame younger than this means the picture is live.
+FRAME_FRESH_S = 1.0
 
 
 ZONE_HINT = (
@@ -526,6 +533,14 @@ class Viewer:
         self.motion_face = tk.BooleanVar(value=False)
         self.alarm = tk.BooleanVar(value=False)
         self.patrol = tk.BooleanVar(value=False)
+        # Positions are kept on this PC as steps from a corner (#133).
+        self._aim = Aim()
+        self._aim.far = pan_range(stored)
+        self._spots = stored_spots(stored)
+        self.move_step = tk.StringVar(value=f"Step {move_step(stored)}")
+        self._route: dict | None = None
+        self._route_gen = 0
+        self._frame_at = 0.0
         self._patrol_job: str | None = None
         self._patrol_session = None
         self._patrol_next = 1
@@ -645,7 +660,15 @@ class Viewer:
         pad = ttk.Frame(picture)
         pad.grid(row=1, column=0, columnspan=2, pady=(8, 0))
         # One line: a taller middle row takes height from the picture.
-        ttk.Label(pad, text="Arrow keys").grid(row=1, column=1)
+        steps = ttk.Combobox(
+            pad,
+            textvariable=self.move_step,
+            values=[f"Step {n}" for n in MOVE_STEPS],
+            state="readonly",
+            width=8,
+        )
+        steps.grid(row=1, column=1)
+        steps.bind("<<ComboboxSelected>>", lambda _event: self._apply_step())
         spots = ttk.Frame(picture)
         spots.grid(row=1, column=2, sticky="nw", pady=(8, 0))
         for slot in range(1, POSITION_SLOTS + 1):
@@ -665,10 +688,10 @@ class Viewer:
             variable=self.patrol,
             command=self._apply_patrol,
         ).grid(row=2, column=1, padx=2, pady=1, sticky="w")
-        self._move(pad, 0, 1, "Up", 0, 20)
-        self._move(pad, 1, 0, "Left", -20, 0)
-        self._move(pad, 1, 2, "Right", 20, 0)
-        self._move(pad, 2, 1, "Down", 0, -20)
+        self._move(pad, 0, 1, "Up", 0, 1)
+        self._move(pad, 1, 0, "Left", -1, 0)
+        self._move(pad, 1, 2, "Right", 1, 0)
+        self._move(pad, 2, 1, "Down", 0, -1)
         for column in range(3):
             pad.columnconfigure(column, minsize=88, uniform="move")
         self.stage = tk.Canvas(
@@ -825,7 +848,7 @@ class Viewer:
             pad,
             text=text,
             width=8,
-            command=lambda x=tilt_x, y=tilt_y: self.nudge(x, y),
+            command=lambda x=tilt_x, y=tilt_y: self.step(x, y),
         ).grid(row=row, column=col, padx=2, pady=2, sticky="ew")
 
     def _hardware_form(self, bottom: ttk.Frame) -> None:
@@ -1712,6 +1735,11 @@ class Viewer:
             # the repeat rather than stack another call behind it.
             return
         session = self.session
+        # A hand move ends a Go or a Patrol on its way.
+        self._route_cancel()
+        if self.patrol.get():
+            self.patrol.set(False)
+            self._stop_patrol()
         self._nudging = True
         try:
             self._camera_call(lambda: session.nudge(tilt_x, tilt_y))
@@ -1720,18 +1748,100 @@ class Viewer:
             return
         finally:
             self._nudging = False
+        self._aim.add(tilt_x, tilt_y)
         self.status.set("Moved")
 
     def _arrow(self, event: tk.Event, move: tuple[int, int]) -> str | None:
         if isinstance(event.widget, TYPING_WIDGETS):
             return None
-        self.nudge(move[0], move[1])
+        self.step(move[0], move[1])
         return "break"
 
-    def go_position(self, slot: int) -> None:
-        self._run_hardware(
-            lambda: self.session.position("move", slot),
-            lambda stored: moving_text(slot, stored),
+    def _step_size(self) -> int:
+        text = self.move_step.get().removeprefix("Step ").strip()
+        return move_step({"move_step": int(text) if text.isdigit() else None})
+
+    def step(self, x: int, y: int) -> None:
+        """Move one chosen step in a direction (-1, 0 or 1 per axis)."""
+        size = self._step_size()
+        self.nudge(x * size, y * size)
+
+    def _apply_step(self) -> None:
+        size = self._step_size()
+        self.move_step.set(f"Step {size}")
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                step=size,
+            )
+        except (OSError, ValueError) as exc:
+            self.status.set(_status_text(exc))
+            return
+        self.status.set(f"Arrows move {size} steps")
+
+    def go_position(self, slot: int, done=None) -> None:
+        """Turn to a stored position: to the corner, then out by its steps.
+
+        The corner each time, so a step lost on the way, or a move the
+        camera made by itself, does not carry over (#133).
+        """
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        spot = self._spots.get(slot)
+        if spot is None:
+            self.status.set(f"Position {slot} is not stored. Store it first")
+            return
+        if done is None and self.patrol.get():
+            # A Go by hand ends Patrol.
+            self.patrol.set(False)
+            self._stop_patrol()
+        prefix = "Patrol: " if done is not None else ""
+        self._route_start(
+            spot,
+            f"{prefix}Going to position {slot}",
+            f"{prefix}At position {slot}",
+            done,
+        )
+
+    def find_corner(self) -> None:
+        """Turn to the corner, so Store knows where the camera points."""
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        if self.patrol.get():
+            self.patrol.set(False)
+            self._stop_patrol()
+        self._route_start(
+            (0, 0),
+            "Finding the corner",
+            "At the corner. Aim the camera, then Store",
+        )
+
+    def calibrate(self) -> None:
+        """Learn the full range: the corner, then each far stop (#133).
+
+        The camera turns to the corner, then right in small steps until a
+        step moves nothing, then up the same way. The range is kept on
+        this PC, so the count stays inside the stops; then it goes to the
+        middle. Each stop is seen in the picture, so Watch must run.
+        """
+        if self.session is None:
+            self.status.set("Connect first")
+            return
+        if not self._live():
+            self.status.set("Calibrate needs the live picture: tick Watch first")
+            return
+        if self.patrol.get():
+            self.patrol.set(False)
+            self._stop_patrol()
+        self._route_start(
+            None,
+            "Calibrating",
+            "Calibrated",
+            calibrate=True,
         )
 
     def _store_menu(self) -> None:
@@ -1740,6 +1850,15 @@ class Viewer:
             self.status.set("Connect first")
             return
         menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(
+            label="Find the corner (once after Connect)",
+            command=self.find_corner,
+        )
+        menu.add_command(
+            label="Calibrate: find every stop (about 2 minutes)",
+            command=self.calibrate,
+        )
+        menu.add_separator()
         for slot in range(1, POSITION_SLOTS + 1):
             menu.add_command(
                 label=f"Store this view as position {slot}",
@@ -1759,15 +1878,245 @@ class Viewer:
         if self.session is None:
             self.status.set("Connect first")
             return
-        self._run_hardware(
-            lambda: self.session.position("store", slot),
-            lambda stored: stored_text(slot, stored),
+        if self._route is not None:
+            self.status.set("Wait until the camera stops, then Store")
+            return
+        if self._aim.at is None:
+            self.status.set(
+                "Where the camera points is not known yet. Choose Find "
+                "the corner under Store, aim the camera, then Store"
+            )
+            return
+        self._spots[slot] = self._aim.at
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                spots=self._spots,
+            )
+        except (OSError, ValueError) as exc:
+            self.status.set(_status_text(exc))
+            return
+        self.status.set(
+            f"Position {slot} stored on this PC. Stored: {stored_list(self._spots)}"
         )
+
+    def _route_start(
+        self,
+        target: tuple[int, int] | None,
+        going: str,
+        there: str,
+        done=None,
+        calibrate: bool = False,
+    ) -> None:
+        """Start a move: the corner first, then sweeps or steps out.
+
+        Phases: "home" sends corner steps until one moves nothing;
+        "x" and "y" (calibration only) sweep to each far stop the same
+        way; "out" sends the planned steps.
+        """
+        self._route_gen += 1
+        self._aim.lose()
+        self._route = {
+            "phase": "home",
+            "tries": 0,
+            "count": 0,
+            "target": target,
+            "steps": [],
+            "going": going,
+            "there": there,
+            "done": done,
+            "calibrate": calibrate,
+            "session": self.session,
+        }
+        self.status.set(f"{going}: finding the corner")
+        self._route_next(self._route_gen)
+
+    def _route_cancel(self) -> None:
+        self._route_gen += 1
+        if self._route is not None:
+            # Stopped half way: where the camera points is not known.
+            self._aim.lose()
+        self._route = None
+
+    def _route_end(self, route: dict, exc: Exception | None = None) -> None:
+        self._route = None
+        if exc is not None:
+            self._aim.lose()
+            self.status.set(_status_text(exc))
+        if route["done"] is not None:
+            # Patrol cannot go on: say why, do not loop.
+            self.patrol.set(False)
+            self._stop_patrol()
+
+    def _route_next(self, gen: int) -> None:
+        route = self._route
+        if gen != self._route_gen or route is None:
+            return
+        if self.session is None or self.session is not route["session"]:
+            # The camera this move was for is gone.
+            self._route_end(route)
+            return
+        phase = route["phase"]
+        if phase == "home":
+            limit = HOME_TRIES if self._live() else BLIND_HOME_STEPS
+            if route["tries"] >= limit:
+                self._route_homed(gen)
+                return
+            route["tries"] += 1
+            step = HOME_STEP
+        elif phase == "x":
+            step = (CAL_STEP[0], 0)
+        elif phase == "y":
+            step = (0, CAL_STEP[1])
+        elif route["steps"]:
+            step = route["steps"].pop(0)
+        else:
+            self._route = None
+            self.status.set(route["there"])
+            if route["done"] is not None:
+                route["done"]()
+            return
+        session = route["session"]
+        try:
+            self._camera_call(lambda: session.nudge(*step))
+        except Exception as exc:
+            if gen == self._route_gen:
+                self._route_end(route, exc)
+            return
+        if gen != self._route_gen:
+            return
+        if phase == "out":
+            self._aim.add(*step)
+        self._settle(gen, self._now(), False, None)
+
+    def _route_homed(self, gen: int) -> None:
+        route = self._route
+        if gen != self._route_gen or route is None:
+            return
+        self._aim.home()
+        if route["calibrate"]:
+            # The old range would clamp the count; it is being relearned.
+            self._aim.far = None
+            route["phase"] = "x"
+            route["count"] = 0
+            self.status.set(f"{route['going']}: turning right to the stop")
+        else:
+            route["phase"] = "out"
+            route["steps"] = steps_to(*route["target"])
+            self.status.set(route["going"])
+        self._route_next(gen)
+
+    def _route_swept(self, gen: int) -> None:
+        """A sweep step moved nothing: that axis is at its far stop."""
+        route = self._route
+        size = CAL_STEP[0 if route["phase"] == "x" else 1]
+        # The last step that moved ran into the stop part way: count it
+        # as half a step.
+        reach = max(0, route["count"] * size - size // 2)
+        if route["phase"] == "x":
+            route["far_x"] = reach
+            route["phase"] = "y"
+            route["count"] = 0
+            self.status.set(f"{route['going']}: turning up to the stop")
+            self._route_next(gen)
+            return
+        far = (route["far_x"], reach)
+        if min(far) <= 0:
+            self._route_end(
+                route,
+                RuntimeError(
+                    "Calibrate saw no movement. Check that Watch shows the "
+                    "camera, then try again"
+                ),
+            )
+            return
+        self._aim.at = far
+        self._aim.far = far
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                far=far,
+            )
+        except (OSError, ValueError) as exc:
+            self._route_end(route, exc)
+            return
+        middle = (far[0] // 2, far[1] // 2)
+        route["phase"] = "out"
+        route["steps"] = steps_to(middle[0] - far[0], middle[1] - far[1])
+        route["there"] = (
+            f"Calibrated: pan 0 to {far[0]}, tilt 0 to {far[1]} steps. "
+            "At the middle"
+        )
+        self.status.set(f"{route['going']}: going to the middle")
+        self._route_next(gen)
+
+    def _now(self) -> float:
+        return time.monotonic()
+
+    def _live(self) -> bool:
+        return self._now() - self._frame_at < FRAME_FRESH_S
+
+    def _settle(
+        self, gen: int, started: float, moved: bool, still_since: float | None
+    ) -> None:
+        """Wait until the camera stops; note whether the picture moved."""
+        route = self._route
+        if gen != self._route_gen or route is None:
+            return
+        now = self._now()
+        waited = now - started
+        if not self._live():
+            if waited >= BLIND_WAIT_S:
+                self._settled(gen, True)
+                return
+        else:
+            if self._motion_pct >= MOTION_MARK:
+                moved = True
+                still_since = None
+            elif still_since is None:
+                still_since = now
+            still = still_since is not None and now - still_since >= SETTLE_STILL_S
+            if waited >= SETTLE_MAX_S or (waited >= SETTLE_MIN_S and still):
+                self._settled(gen, moved)
+                return
+        self.root.after(
+            SETTLE_POLL_MS,
+            lambda: self._settle(gen, started, moved, still_since),
+        )
+
+    def _settled(self, gen: int, moved: bool) -> None:
+        route = self._route
+        if gen != self._route_gen or route is None:
+            return
+        phase = route["phase"]
+        if phase == "home" and not moved:
+            # A corner step that moved nothing: the motors are at the stop.
+            self._route_homed(gen)
+            return
+        if phase in ("x", "y"):
+            if not moved:
+                self._route_swept(gen)
+                return
+            route["count"] += 1
+            if route["count"] >= CAL_MAX_STEPS:
+                self._route_end(
+                    route,
+                    RuntimeError(
+                        "Calibrate found no stop. Something in the picture "
+                        "may keep moving: try again when the room is still"
+                    ),
+                )
+                return
+        self._route_next(gen)
 
     def _apply_patrol(self) -> None:
         """Patrol runs on this PC: Go to each stored position in turn.
 
-        The camera's own patrol uses its older points, which this camera
+        The camera's own patrol uses its own points, which this camera
         keeps at x 0, y 0, so it never moves (#128).
         """
         if self._hold:
@@ -1781,12 +2130,7 @@ class Viewer:
             self.status.set("Connect first")
             return
         session = self.session
-        try:
-            stored = self._camera_call(session.stored_positions)
-        except Exception as exc:
-            self.patrol.set(False)
-            self.status.set(_status_text(exc))
-            return
+        stored = sorted(self._spots)
         if len(stored) < 2:
             self.patrol.set(False)
             self.status.set("Patrol needs two or more stored positions")
@@ -1805,27 +2149,27 @@ class Viewer:
         if not self.patrol.get() or session is None or self.session is not session:
             self.patrol.set(False)
             return
-        try:
-            stored = sorted(self._camera_call(session.stored_positions))
-        except Exception as exc:
-            self.status.set(f"Patrol: {_status_text(exc)}")
-            stored = []
-        if gen != self._patrol_gen or not self.patrol.get():
+        stored = sorted(self._spots)
+        if not stored:
+            self.patrol.set(False)
             return
-        if stored:
-            # The next stored slot at or after the planned one, else the first.
-            slot = next((n for n in stored if n >= self._patrol_next), stored[0])
-            self._patrol_next = slot + 1
-            self._run_hardware(
-                lambda: session.position("move", slot),
-                lambda found: "Patrol: " + moving_text(slot, found),
-            )
-        if gen == self._patrol_gen and self.patrol.get() and self.session is session:
-            self._patrol_job = self.root.after(
-                PATROL_DWELL_MS, lambda: self._patrol_step(gen)
-            )
+        # The next stored slot at or after the planned one, else the first.
+        slot = next((n for n in stored if n >= self._patrol_next), stored[0])
+        self._patrol_next = slot + 1
+
+        def arrived() -> None:
+            # The stay starts when the camera is there, not when it set off.
+            if gen == self._patrol_gen and self.patrol.get() and self.session is session:
+                self._patrol_job = self.root.after(
+                    PATROL_DWELL_MS, lambda: self._patrol_step(gen)
+                )
+
+        self.go_position(slot, done=arrived)
 
     def _stop_patrol(self) -> None:
+        if self._patrol_session is not None:
+            # Patrol's Go on its way stops with it.
+            self._route_cancel()
         self._patrol_gen += 1
         job = self._patrol_job
         self._patrol_job = None
@@ -1836,9 +2180,12 @@ class Viewer:
 
     def _load_positions(self) -> None:
         # Patrol is a Checkbutton command, so setting the box sends
-        # nothing. A new camera starts with no patrol from this PC.
+        # nothing. A new camera starts with no patrol from this PC, and
+        # where it points is not known until the corner is found.
         self._stop_patrol()
         self.patrol.set(False)
+        self._route_cancel()
+        self._aim.lose()
 
     def _show(self, data: bytes) -> None:
         from PIL import Image
@@ -2292,6 +2639,7 @@ class Viewer:
 
     def _close(self) -> None:
         self._stop_patrol()
+        self._route_cancel()
         self._ping_gen += 1
         closing = getattr(self, "_closing", None)
         if closing is not None:
@@ -2664,6 +3012,7 @@ class Viewer:
     def _show_rgb(self, data: bytes, width: int, height: int) -> None:
         from PIL import Image
 
+        self._frame_at = time.monotonic()
         self._motion_pct = self._motion.read(
             data, time.monotonic(), width, height
         )
@@ -3179,14 +3528,14 @@ class Viewer:
             return
         if action == "nudge":
             moves = {
-                "up": (0, 20),
-                "down": (0, -20),
-                "left": (-20, 0),
-                "right": (20, 0),
+                "up": (0, 1),
+                "down": (0, -1),
+                "left": (-1, 0),
+                "right": (1, 0),
             }
             pair = moves.get(form.get("value", ""))
             if pair is not None:
-                self.nudge(pair[0], pair[1])
+                self.step(pair[0], pair[1])
             return
         if action == "position":
             value = form.get("value", "")

@@ -283,44 +283,8 @@ def replay_open(nid: str, serial: str, token: str) -> dict[str, object]:
 
 
 POSITION_SLOTS = 4
-PRESET_COMMANDS = ("add", "del", "goto", "get")
-POSITION_ACTIONS = ("move", "store", "delete")
 
 
-def position_set(
-    nid: str, serial: str, action: str, slot: int
-) -> dict[str, object]:
-    """Go to, store, or delete a pan/tilt point (vendor ``ccm_curise_set``).
-
-    Slots are 1 to 4 on screen and on the camera. The vendor app numbers
-    its 8 points from 1 and never sends 0 (#126).
-    """
-    if action not in POSITION_ACTIONS:
-        raise HardwareError("Unknown position action")
-    if isinstance(slot, bool) or not isinstance(slot, int):
-        raise HardwareError("Position must be 1 to 4")
-    if slot < 1 or slot > POSITION_SLOTS:
-        raise HardwareError("Position must be 1 to 4")
-    return {**sess(nid, serial), "dtype": action, "dindex": slot}
-
-
-def parse_points(data: object) -> dict[int, tuple[int, int]]:
-    """The stored point numbers, each with the x and y the camera keeps."""
-    info = data.get("curise_info") if isinstance(data, dict) else None
-    points = info.get("points") if isinstance(info, dict) else None
-    if not isinstance(points, list):
-        return {}
-    return {
-        point["index"]: (
-            _number(point.get("x")) or 0,
-            _number(point.get("y")) or 0,
-        )
-        for point in points
-        if isinstance(point, dict)
-        and isinstance(point.get("index"), int)
-        and not isinstance(point.get("index"), bool)
-        and _bit(point.get("enable"))
-    }
 
 
 def _io_mode(value: str) -> str:
@@ -372,45 +336,6 @@ def _flatten(obj: object, prefix: str = "") -> list[tuple[str, object]]:
     return parts
 
 
-def preset_set(
-    nid: str, serial: str, command: str, slot: int
-) -> dict[str, object]:
-    """A preset position call (vendor ``ccm_preset_pos_ctrl``).
-
-    The vendor app's newer live view stores positions this way, with ids
-    from 1 and a name. Its older points (``ccm_curise_set``) keep x 0,
-    y 0 on this camera, so Go there goes nowhere (#128).
-    """
-    if command not in PRESET_COMMANDS:
-        raise HardwareError("Unknown preset command")
-    if isinstance(slot, bool) or not isinstance(slot, int):
-        raise HardwareError("Position must be 1 to 4")
-    if slot < 1 or slot > POSITION_SLOTS:
-        raise HardwareError("Position must be 1 to 4")
-    nested: dict[str, object] = {
-        "sess": {"nid": nid, "sn": serial},
-        "cmd": command,
-        "infos": {"info": [{"id": slot, "nick": f"Position {slot}"}]},
-    }
-    return dict(_flatten(nested))
-
-
-def parse_presets(data: object) -> frozenset[int] | None:
-    """Stored preset ids, or None when the answer has no preset list."""
-    infos = data.get("infos") if isinstance(data, dict) else None
-    if not isinstance(infos, dict):
-        return None
-    items = infos.get("info")
-    if not isinstance(items, list):
-        return frozenset()
-    return frozenset(
-        item["id"]
-        for item in items
-        if isinstance(item, dict)
-        and isinstance(item.get("id"), int)
-        and not isinstance(item.get("id"), bool)
-        and item["id"] > 0
-    )
 
 
 def alarm_set(
