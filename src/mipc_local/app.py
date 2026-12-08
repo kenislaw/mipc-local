@@ -151,9 +151,14 @@ def _transport_text(exc: BaseException) -> str | None:
     Their text carries the request URL: the camera's address and the
     session values (dsess_sn, dsess_nid). Only the kind is shown.
     """
-    module = type(exc).__module__ or ""
-    if not module.startswith(("requests", "urllib3")):
-        return None
+    # A request error wrapped in another exception is still one (#125).
+    seen = 0
+    while not (type(exc).__module__ or "").startswith(("requests", "urllib3")):
+        inner = exc.__cause__ or exc.__context__
+        seen += 1
+        if inner is None or seen > 5:
+            return None
+        exc = inner
     name = type(exc).__name__
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(status, int):
@@ -174,6 +179,8 @@ def _status_text(exc: BaseException) -> str:
     text = re.sub(r"rtmp://\S+", "[camera]", text)
     # Whatever else carried a request: its address and its parameters.
     text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b", "[camera]", text)
+    # A camera named by host name, as requests writes it (#125).
+    text = re.sub(r"host=(['\"])[^'\"]*\1", "host=[camera]", text)
     text = re.sub(r"\S*\?\S*=\S*", "[request]", text)
     lowered = text.lower()
     leaked = (
@@ -1966,6 +1973,8 @@ class Viewer:
         except tk.TclError:
             return
         hide_in_status(holder.get("serial"))
+        # The camera's address too, whatever form an error writes it in.
+        hide_in_status(host.strip())
         self.session = session
         self._zoom = 1.0
         self._focus = (0.5, 0.5)
@@ -3602,11 +3611,11 @@ class Viewer:
         copying: bool,
     ) -> bool:
         from mipc_local.archive import (
+            copy_pipe_command,
             decode_pipe_command,
             prepare_folder,
             prune,
             segment_pattern,
-            copy_pipe_command,
             segment_seconds,
         )
         from mipc_local.play import (

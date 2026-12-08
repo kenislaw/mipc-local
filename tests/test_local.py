@@ -606,15 +606,15 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(command[command.index("-c") + 1], "copy")
         self.assertIn("frag_keyframe", " ".join(command))
         self.assertNotIn("libx264", command)
-        tee = copy_pipe_command("ffmpeg", url, pattern, 1800)
-        self.assertEqual(tee.count("-i"), 1)
-        self.assertEqual(tee[tee.index("-i") + 1], url)
-        self.assertNotIn("rtmp://", tee[-1])
+        piped = copy_pipe_command("ffmpeg", url, pattern, 1800)
+        self.assertEqual(piped.count("-i"), 1)
+        self.assertEqual(piped[piped.index("-i") + 1], url)
+        self.assertNotIn("rtmp://", piped[-1])
         # The files keep sound and picture; the pipe has the picture
         # only, in NUT, so no output waits on the other (#119).
-        self.assertEqual(tee[: len(command)], command)
+        self.assertEqual(piped[: len(command)], command)
         self.assertEqual(
-            tee[len(command):],
+            piped[len(command):],
             ["-map", "0:v", "-c", "copy", "-f", "nut", "pipe:1"],
         )
         pipe = decode_pipe_command("ffmpeg")
@@ -625,13 +625,13 @@ class PlayTests(unittest.TestCase):
         self.assertLess(flags, pipe.index("-i"))
         self.assertNotIn("rtmp://", pipe)
         self.assertNotIn("-rtmp_buffer", pipe)
-        tee_at = tee.index("-rtmp_buffer")
+        piped_at = piped.index("-rtmp_buffer")
         copy_at = command.index("-rtmp_buffer")
-        self.assertEqual(tee[tee_at + 1], "250")
+        self.assertEqual(piped[piped_at + 1], "250")
         self.assertEqual(command[copy_at + 1], "250")
-        self.assertLess(tee_at, tee.index("-i"))
+        self.assertLess(piped_at, piped.index("-i"))
         self.assertLess(copy_at, command.index("-i"))
-        self.assertEqual(tee.count("-rtmp_buffer"), 1)
+        self.assertEqual(piped.count("-rtmp_buffer"), 1)
         self.assertEqual(command.count("-rtmp_buffer"), 1)
         with self.assertRaises(LanOnlyError) as caught:
             copy_command(
