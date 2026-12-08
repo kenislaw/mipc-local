@@ -41,5 +41,17 @@ class MinimizedTests(unittest.TestCase):
         self.assertEqual(self.pumped_during_a_call("withdrawn"), 0)
 
 
+    def test_a_minimized_window_is_served_while_the_stream_frees(self) -> None:
+        calls = []
+        with mock.patch.object(self.root, "state", return_value="iconic"),                 mock.patch.object(self.root, "winfo_viewable", return_value=0),                 mock.patch.object(self.root, "update", side_effect=lambda: calls.append(1)):
+            self.viewer._pump(time.monotonic() + 0.15)
+        self.assertGreater(len(calls), 0)
+
+    def test_a_destroyed_window_ends_the_wait(self) -> None:
+        with mock.patch.object(self.root, "state", side_effect=tk.TclError("gone")):
+            started = time.monotonic()
+            self.viewer._pump(started + 5)
+        self.assertLess(time.monotonic() - started, 1)
+
 if __name__ == "__main__":
     unittest.main()
