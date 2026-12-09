@@ -72,11 +72,17 @@ def decode_command(ffmpeg: str, url: str) -> list[str]:
         "cuda",
         "-hwaccel_device",
         CUDA_DEVICE,
+        # ffmpeg's own decoder on the GPU: h264_cuvid kept 11 frames
+        # (0.74 s) of this camera's stream, whose header does not say it
+        # has no reordering; low_delay did not change that. This one gives
+        # each frame out as it is decoded, on one thread: more threads
+        # hold a frame each (#258).
         "-c:v",
-        "h264_cuvid",
-        # The decoder holds 4 pictures unless told not to: 267 ms (#119).
+        "h264",
         "-flags",
         "low_delay",
+        "-threads",
+        "1",
         "-rw_timeout",
         READ_TIMEOUT_US,
         "-rtmp_buffer",
