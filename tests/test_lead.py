@@ -1,6 +1,17 @@
+import math
 import unittest
 
-from mipc_local.lead import DONE_HOLD_S, GLIDE_RATE, GLIDE_S, LEAD_MAX_S, PAST_MOST, SEEN_HOLD_S, Lead
+from mipc_local.lead import (
+    DONE_HOLD_S,
+    GLIDE_RATE,
+    GLIDE_S,
+    HOLD_MOST_S,
+    LEAD_MAX_S,
+    PAST_MOST,
+    PICTURE_LAG_S,
+    SEEN_HOLD_S,
+    Lead,
+)
 
 from test_vision import view
 
@@ -30,16 +41,230 @@ class LeadTests(unittest.TestCase):
         for now in (10.3, 10.6, 11.0):
             self.lead.look(self.base, now)
             self.assertAlmostEqual(self.ahead_x(now), -6.0, delta=0.01)
-        # It shows the turn: the lead is taken back, all of it, once the
-        # picture stays there (a first frame may be blurred part way).
-        self.lead.look(view(330, 120), 11.2)
+        # It shows the turn. The first picture that does differs from the
+        # still ones before: it may be blurred part way, so it is not shown
+        # and the lead holds (#237).
+        turned = view(330, 120)
+        self.assertFalse(self.lead.look(turned, 11.2))
+        self.assertAlmostEqual(self.ahead_x(11.2), -6.0, delta=0.01)
+        # The next is still: shown, and the lead is taken back, all of it,
+        # ending once the picture stays there.
+        self.assertTrue(self.lead.look(turned, 11.27))
         self.assertTrue(self.lead.leading())
-        self.assertAlmostEqual(self.ahead_x(11.2), 0.0, delta=0.4)
-        self.lead.look(view(330, 120), 11.2 + HOLD)
+        self.assertAlmostEqual(self.ahead_x(11.27), 0.0, delta=0.4)
+        self.lead.look(turned, 11.27 + HOLD)
         self.assertFalse(self.lead.leading())
-        self.assertAlmostEqual(self.ahead_x(11.2 + HOLD), 0.0, delta=0.4)
-        self.assertEqual(self.lead.ahead(11.2 + HOLD + GLIDE_S), (0.0, 0.0))
+        self.assertAlmostEqual(self.ahead_x(11.27 + HOLD), 0.0, delta=0.4)
+        self.assertEqual(self.lead.ahead(11.27 + HOLD + GLIDE_S), (0.0, 0.0))
         self.assertFalse(self.lead.active())
+
+    def test_pictures_still_turning_are_not_shown(self) -> None:
+        # Pictures that differ from the one before more than still ones do
+        # are the camera's picture turning: not shown, and they move
+        # nothing. The first still one is shown, placed by the lead (#237).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        for now in (0.5, 0.6, 0.7):
+            self.assertTrue(self.lead.look(self.base, now))
+        for now, x in ((1.0, 310), (1.07, 320), (1.13, 330)):
+            self.assertFalse(self.lead.look(view(x, 120), now))
+            self.assertAlmostEqual(self.ahead_x(now), -6.0, delta=0.01)
+            self.assertEqual(self.lead.seen, 0.0)
+        self.assertTrue(self.lead.look(view(330, 120), 1.2))
+        self.assertAlmostEqual(self.ahead_x(1.2), 0.0, delta=0.4)
+
+    def _noisy(self, picture, sigma: float = 3.0):
+        from PIL import Image, ImageChops
+
+        noise = Image.effect_noise(picture.size, sigma)
+        return ImageChops.add(picture, noise, 1.0, -128)
+
+    def test_noise_and_a_part_of_the_picture_moving_are_not_held(self) -> None:
+        # Still pictures with sensor noise, and something moving through a
+        # corner of the view, are not the camera turning: shown, and the
+        # lead holds where it is. A turn of the whole picture is held
+        # (#238 review).
+        from PIL import Image
+
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        now = 0.8
+        for _ in range(6):
+            now += 0.067
+            self.assertTrue(self.lead.look(self._noisy(self.base), now))
+        corner = self.base.copy()
+        corner.paste(Image.new("L", (30, 16), 255), (0, 0))
+        for frame in (corner, self.base, corner):
+            now += 0.067
+            self.assertTrue(self.lead.look(self._noisy(frame), now))
+        self.assertAlmostEqual(self.ahead_x(now), -6.0, delta=0.01)
+        now += 0.067
+        self.assertFalse(self.lead.look(self._noisy(view(305, 120)), now))
+
+    def test_nothing_is_held_before_the_picture_can_show_the_turn(self) -> None:
+        # Before PICTURE_SOONEST_S the picture cannot show the press: a
+        # picture that changes is the room, not the turn (#238 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        for now in (0.2, 0.27, 0.34):
+            self.lead.look(self.base, now)
+        self.assertTrue(self.lead.look(view(310, 120), 0.41))
+
+    def test_a_second_turn_is_held_after_a_long_one(self) -> None:
+        # A turn longer than the hold is shown as it comes; once the
+        # picture is still again, the next turn is held again.
+        self.lead.press(0.0, 3.0, (-60.0, 0.0), self.base)
+        for now in (0.9, 0.95, 1.0):
+            self.lead.look(self.base, now)
+        now = 1.0
+        for k in range(1, 12):
+            now = 1.0 + 0.067 * k
+            self.lead.look(view(300 + 10 * k, 120), now)
+        still = view(410, 120)
+        for _ in range(3):
+            now += 0.067
+            self.lead.look(still, now)
+        now += 0.067
+        self.assertFalse(self.lead.look(view(420, 120), now))
+
+    def test_after_a_hold_a_match_needs_no_margin(self) -> None:
+        # The first still picture after a hold surely moved: the best
+        # match counts even if only a little better, past the end or off
+        # the start (#238 review: unplaced, it was shown 333 px off).
+        from unittest import mock
+
+        import mipc_local.lead as lead_module
+
+        # The start costs 10.4, the path's end 10, further on `beyond`:
+        # each only a little better than the one before it.
+        def costs(beyond: float):
+            return lambda _a, _b, dx, dy: (
+                10.4 if dx == 0 else 10.0 if dx == -6 else beyond if dx < -6 else 12.0
+            )
+
+        for beyond, seen_past in ((9.5, True), (10.5, False)):
+            with self.subTest(beyond=beyond):
+                self.lead = Lead()
+                self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+                for now in (0.9, 0.95, 1.0):
+                    self.lead.look(self.base, now)
+                self.assertFalse(self.lead.look(view(330, 120), 1.07))
+                with mock.patch.object(lead_module, "_cost", costs(beyond)), mock.patch.object(
+                    lead_module, "subpixel", lambda _a, _b, dx, dy: (dx, dy)
+                ), mock.patch.object(lead_module, "_cells", lambda _a, _b: [0.0] * 9):
+                    self.assertTrue(self.lead.look(view(330, 120), 1.14))
+                self.assertEqual(self.lead.past > 0, seen_past)
+                self.assertGreater(self.lead.seen, 0.0)
+
+    def test_a_short_press_is_let_go_when_its_own_picture_is_due(self) -> None:
+        # The first press turned a third of its guess; a second is queued
+        # far behind it. Once the first one's picture is due and still,
+        # that press is let go; the second keeps its lead (#235).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        self.lead.press(1.5, 0.1, (-6.0, 0.0), None, now=0.05)
+        frame = view(310, 120)
+        now = 0.9
+        while now < 0.1 + PICTURE_LAG_S - 0.1:
+            now += 0.067
+            self.lead.look(frame, now)
+        self.assertEqual(len(self.lead.moves), 2)
+        while now < 0.1 + PICTURE_LAG_S + 0.1:
+            now += 0.067
+            self.lead.look(frame, now)
+        self.assertEqual(len(self.lead.moves), 1)
+        self.assertTrue(self.lead.leading())
+
+    def test_a_new_path_from_a_press_has_not_shown_its_turn(self) -> None:
+        # A press while the picture is past the end, the motor done: the
+        # path starts again from that picture, and nothing of the new
+        # press has shown yet, so it is not due by the old one (#238 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        for now in (0.9, 0.95, 1.0):
+            self.lead.look(self.base, now)
+        far = view(340, 120)
+        self.lead.look(far, 1.07)
+        self.lead.look(far, 1.14)
+        self.assertTrue(self.lead.shown)
+        self.lead.press(1.2, 0.1, (-6.0, 0.0), far)
+        self.assertFalse(self.lead.shown)
+        now = 1.2
+        while now < 1.3 + PICTURE_LAG_S + SEEN_HOLD_S + 0.2:
+            now += 0.067
+            self.lead.look(far, now)
+        self.assertTrue(self.lead.leading())
+
+    def test_a_press_while_a_picture_is_held_starts_from_the_shown_one(self) -> None:
+        # The picture landed past the guess, then starts turning on: that
+        # picture is held. A press now starts from the picture last shown,
+        # whose place along the path is known, not the held one (#237).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        for now in (0.5, 0.6, 0.7):
+            self.lead.look(self.base, now)
+        landed = view(340, 120)
+        self.assertFalse(self.lead.look(landed, 1.0))
+        self.assertTrue(self.lead.look(landed, 1.07))
+        self.assertGreater(self.lead.past, 0.0)
+        turning = view(350, 120)
+        self.assertFalse(self.lead.look(turning, 1.14))
+        self.lead.press(1.15, 0.1, (-6.0, 0.0), turning, now=1.15)
+        for now in (1.21, 1.28):
+            self.lead.look(turning, now)
+        # A second later the picture shows the press: 6 px on from where
+        # the picture had landed, as guessed, so the lead is all taken back.
+        end = view(370, 120)
+        self.assertFalse(self.lead.look(end, 2.2))
+        self.assertTrue(self.lead.look(end, 2.27))
+        self.assertAlmostEqual(self.ahead_x(2.27), 0.0, delta=0.4)
+
+    def test_a_turn_longer_than_the_hold_is_shown_as_it_comes(self) -> None:
+        # A long turn is held HOLD_MOST_S at most, then every picture is
+        # shown, not one each HOLD_MOST_S (#237).
+        self.lead.press(0.0, 2.0, (-40.0, 0.0), self.base)
+        for now in (0.5, 0.6, 0.7):
+            self.lead.look(self.base, now)
+        shown = []
+        for k in range(1, 16):
+            now = 1.0 + 0.067 * k
+            shown.append((now, self.lead.look(view(300 + 10 * k, 120), now)))
+        first = next(now for now, ok in shown if ok)
+        self.assertGreaterEqual(first - shown[0][0], HOLD_MOST_S - 0.01)
+        self.assertLess(first - shown[0][0], HOLD_MOST_S + 0.07)
+        self.assertTrue(all(ok for now, ok in shown if now >= first))
+
+    def test_a_lead_does_not_end_while_its_picture_still_turns(self) -> None:
+        # The camera turned on past the search's reach: the picture matches
+        # nothing further, but it still turns, so the lead does not end
+        # and glide on top of that turn (#236).
+        self.lead.press(0.0, 0.5, (-30.0, 0.0), self.base)
+        for now in (0.6, 0.65, 0.7):
+            self.lead.look(self.base, now)
+        now = 1.0
+        for k in range(1, 21):
+            now = 1.0 + 0.067 * k
+            self.lead.look(view(300 + 25 * k, 120), now)
+        self.assertAlmostEqual(self.lead.past, PAST_MOST, delta=0.5)
+        # Long enough for both ends: a picture at the end, or one stopped.
+        self.assertGreater(now - self.lead.seen_at, SEEN_HOLD_S)
+        self.assertTrue(self.lead.leading())
+        end = view(300 + 25 * 20, 120)
+        for k in range(1, 5):
+            self.lead.look(end, now + 0.067 * k)
+        self.assertFalse(self.lead.leading())
+
+    def test_queued_presses_that_turned_short_end_once_their_picture_is_due(self) -> None:
+        # Four queued presses that each turned 0.8 times the guess: once
+        # the last one's picture is due and the picture stays, the lead
+        # ends, not LEAD_MAX_S later (#235).
+        for i in range(4):
+            self.lead.press(0.1 * i, 0.1, (-6.0, 0.0), self.base if i == 0 else None)
+        now = 0.5
+        for k in range(1, 5):
+            frame = view(300 + 24 * k, 120)
+            for _ in range(3):
+                now += 0.067
+                self.lead.look(frame, now)
+        while self.lead.leading() and now < 0.1 + LEAD_MAX_S:
+            now += 0.067
+            self.lead.look(frame, now)
+        self.assertFalse(self.lead.leading())
+        self.assertLess(now, 0.1 + LEAD_MAX_S)
 
     def test_a_turn_shown_in_part_is_taken_back_that_far(self) -> None:
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
@@ -283,6 +508,27 @@ class LeadTests(unittest.TestCase):
         self.assertEqual(self.lead.glide_from, (0.0, 0.0))
         self.assertEqual(len(self.lead.moves), 2)
         self.assertEqual(self.lead.past, 0.0)
+
+    def test_a_press_another_way_while_the_motor_turns_does_not_jump(self) -> None:
+        # The picture is past the end and the motor still turns. A press
+        # sideways, or back, glides what is past the end out; the shown
+        # picture does not jump by it. Back is also not the same way: it is
+        # not counted as seen along its path (#236).
+        for shift in ((0.0, -4.0), (6.0, 0.0)):
+            with self.subTest(shift=shift):
+                self.lead = Lead()
+                self.lead.press(0.0, 2.0, (-6.0, 0.0), self.base)
+                self.lead.look(view(345, 120), 1.0)
+                self.assertGreater(self.lead.past, 0.0)
+                before = self.lead.ahead(1.0)
+                self.lead.press(2.0, 0.1, shift, None, now=1.0)
+                after = self.lead.ahead(1.0)
+                self.assertAlmostEqual(after[0], before[0], delta=0.1)
+                self.assertAlmostEqual(after[1], before[1], delta=0.1)
+                self.assertEqual(self.lead.past, 0.0)
+                shown = [self.lead.ahead(1.0 + i / 30) for i in range(20)]
+                steps = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(shown, shown[1:])]
+                self.assertLess(max(steps), 0.6)
 
     def test_past_the_end_holds_back_no_more_than_its_most(self) -> None:
         # The camera turned 40 for a guess of 30: the shown picture is held
