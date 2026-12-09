@@ -6,6 +6,7 @@ import hmac
 import io
 import math
 import re
+import statistics
 import threading
 import time
 import tkinter as tk
@@ -1040,6 +1041,15 @@ HOME_WAIT_SHARE = 1.25
 HOME_WAIT_EXTRA_S = 1.5
 # The pan and tilt speeds every move is sent with are 48 and 16 (#210).
 PAN_TILT_RATIO = 3
+# The pan speed from long flat Go moves (#220): Measure range's 40-step
+# sweep steps last about 0.5 s, so their spans are mostly the meter's
+# hold and the speed came out at 43 steps/s against about 73 in footage.
+# A move this long, its span less 0.5 s, gives 61-79 (median 67): still
+# a little low, so waits err long. The median of the last few is used.
+SPEED_FROM_STEPS = 100
+SPEED_SEEN = 7
+SPEED_LEAST_SEEN = 3
+SPEED_RANGE = (20.0, 90.0)
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
@@ -1248,6 +1258,8 @@ class Viewer:
         self._last_frame: tuple[bytes, int, int] | None = None
         self._view_scale = view_scale(stored)
         self._speed = motor_speed(stored)
+        # Pan speeds read from long Go moves since the start (#220).
+        self._pan_seen: list[float] = []
         self._route_note = ""
         self._route_busy: object | None = None
         # Windows kept in the middle of this one, wherever it moves.
@@ -4100,6 +4112,8 @@ class Viewer:
             + (f"shift=({shift[0]},{shift[1]}) cost={shift[2]:.1f}/{shift[3]:.1f} " if shift else "")
             + f"live={self._live()}"
         )
+        if moved and phase == "out" and route.get("item") in ("target", "middle"):
+            self._learn_pan_speed(route)
         if phase == "out" and judged:
             route["judged"] = True
             if moved:
@@ -4140,6 +4154,33 @@ class Viewer:
             return False
         middle = sorted(shifts)[len(shifts) // 2]
         return shift * middle > 0 and abs(shift - middle) <= abs(middle) / 2
+
+    def _learn_pan_speed(self, route: dict) -> None:
+        """Take the pan speed from a long flat move (#220)."""
+        step = route["step"]
+        x, y = abs(step[0]), abs(step[1])
+        span = self._motion_span(route)
+        if self._speed is None or x < SPEED_FROM_STEPS or y * PAN_TILT_RATIO > x or span <= 0.7:
+            return
+        seen = math.hypot(x, y) / (span - 0.5)
+        if not SPEED_RANGE[0] <= seen <= SPEED_RANGE[1]:
+            return
+        self._pan_seen = (self._pan_seen + [seen])[-SPEED_SEEN:]
+        if len(self._pan_seen) < SPEED_LEAST_SEEN:
+            return
+        pan = round(statistics.median(self._pan_seen), 1)
+        if abs(pan - self._speed[0]) <= 0.05 * self._speed[0]:
+            return
+        speed = (pan, self._speed[1])
+        self._speed = speed
+        self._log_move(f"  pan speed {pan} steps/s from {len(self._pan_seen)} long moves")
+        with contextlib.suppress(OSError, ValueError):
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                speed=speed,
+            )
 
     @staticmethod
     def _motion_span(route: dict) -> float:

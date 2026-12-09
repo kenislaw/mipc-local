@@ -1121,6 +1121,55 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.find_corner()
         self.drain()
 
+    def test_long_go_moves_teach_the_pan_speed(self) -> None:
+        # Measure range's sweep gave 43 steps/s; the camera turns 74 (#220).
+        self.camera = Camera(at=(300, 100), far=(700, 200), speed=74.0)
+        self.viewer.session = self.camera
+        self.viewer._aim.far = (700, None)
+        self.viewer._aim.at = (300, 100)
+        self.viewer._speed = (43.15, 28.62)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._spots = {1: (50, 100), 2: (300, 100)}
+        took = []
+        for slot in (1, 2, 1, 2):
+            self.viewer._frame_at = self.clock
+            self.viewer._last_frame = self.camera.frame()
+            started = self.clock
+            self.viewer.go_position(slot)
+            self.drain(until=lambda: self.viewer._route is None)
+            took.append(self.clock - started)
+        # Learned after three moves; a little under the camera's own.
+        self.assertGreater(self.viewer._speed[0], 55)
+        self.assertLess(self.viewer._speed[0], 74)
+        self.assertEqual(self.viewer._speed[1], 28.62)
+        saved = json.loads(self.file.read_text(encoding="utf-8"))["motor_speed"]
+        self.assertEqual(saved[0], self.viewer._speed[0])
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertEqual(log.count("pan speed "), 1)
+        # The fourth Go, timed at the learned speed, ends sooner.
+        self.assertLess(took[3], took[1] - 1.0)
+
+    def test_short_steep_or_odd_moves_teach_nothing(self) -> None:
+        self.viewer._speed = (43.15, 28.62)
+        for step, motion in (
+            ((60, 0), [1.0, 2.5]),      # too short to tell
+            ((120, 60), [1.0, 4.0]),    # steep: the tilt's speed
+            ((255, 0), [1.0, 1.5]),     # 510 steps/s: not a real span
+            ((255, 0), [1.0, 1.6]),     # under the meter's hold
+        ):
+            self.viewer._learn_pan_speed({"step": step, "motion": motion})
+        self.assertEqual(self.viewer._pan_seen, [])
+        # Two good ones are not enough; the third sets the median.
+        for span in (4.0, 4.5):
+            self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.0 + span]})
+        self.assertEqual(self.viewer._speed, (43.15, 28.62))
+        self.viewer._learn_pan_speed({"step": (-255, 5), "motion": [1.0, 4.6]})
+        self.assertAlmostEqual(self.viewer._speed[0], 255 / 3.5, delta=0.1)
+        # Within 5 % of it: nothing to save.
+        before = self.viewer._speed
+        self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 5.0]})
+        self.assertEqual(self.viewer._speed, before)
+
     def test_calibrate_counts_from_the_stops_without_the_picture(self) -> None:
         # The owner's measured values stay; only the count starts over (#209).
         self.camera = Camera(at=(420, 100), speed=40.0)
