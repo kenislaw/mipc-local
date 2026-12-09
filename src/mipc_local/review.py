@@ -1650,8 +1650,8 @@ class FootageWindow:
         ahead.grid(row=0, column=2, sticky="w", padx=(4, 0))
         self._tips.append(HoverTip(
             back,
-            "Moves the play mark 10 seconds back. While a recording plays, "
-            "it plays on from there.",
+            "Moves the play mark 10 seconds back. While a recording plays "
+            "or is paused, it plays on from there.",
         ))
         self._tips.append(HoverTip(
             transport,
@@ -1661,8 +1661,8 @@ class FootageWindow:
         ))
         self._tips.append(HoverTip(
             ahead,
-            "Moves the play mark 10 seconds ahead. While a recording plays, "
-            "it plays on from there.",
+            "Moves the play mark 10 seconds ahead. While a recording plays "
+            "or is paused, it plays on from there.",
         ))
         ttk.Label(controls, textvariable=self.when).grid(
             row=0, column=3, sticky="w", padx=(8, 0)
