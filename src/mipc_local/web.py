@@ -265,10 +265,14 @@ def app_page(state: dict[str, str], csrf: str) -> bytes:
             state.get("picture", ""),
             ("Main 1280x720", "Smaller"),
         ),
+        _form(csrf, "nudge", "Up left", _hidden("value", "up-left")),
         _form(csrf, "nudge", "Up", _hidden("value", "up")),
+        _form(csrf, "nudge", "Up right", _hidden("value", "up-right")),
         _form(csrf, "nudge", "Left", _hidden("value", "left")),
         _form(csrf, "nudge", "Right", _hidden("value", "right")),
+        _form(csrf, "nudge", "Down left", _hidden("value", "down-left")),
         _form(csrf, "nudge", "Down", _hidden("value", "down")),
+        _form(csrf, "nudge", "Down right", _hidden("value", "down-right")),
         "<p>Positions stored in the window:</p>",
         *(
             _form(csrf, "position", f"Go {slot}", _hidden("value", str(slot)))
