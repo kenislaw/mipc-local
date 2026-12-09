@@ -799,6 +799,8 @@ HOME_TILT = 220
 HOME_SPEED = (20.0, 12.0)
 HOME_WAIT_SHARE = 1.25
 HOME_WAIT_EXTRA_S = 1.5
+# The pan and tilt speeds every move is sent with are 48 and 16 (#210).
+PAN_TILT_RATIO = 3
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
@@ -1023,7 +1025,7 @@ class Viewer:
         # Arrow presses waiting for the camera to take them (#193).
         self._hand_more = (0, 0)
         self._hand_job: str | None = None
-        self._hand_free_at = 0.0
+        self._free_at = 0.0
         self._hand_session = None
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
@@ -2698,7 +2700,7 @@ class Viewer:
             self.status.set("Connect first")
             return
         now = self._now()
-        if self._nudging or self._hand_free_at - now > HAND_AHEAD_S:
+        if self._nudging or self._free_at - now > HAND_AHEAD_S:
             # A press while one is being sent, or while the camera has
             # more than HAND_AHEAD_S of turning queued: it goes out with
             # the next send rather than being dropped (#193). At most
@@ -2709,7 +2711,7 @@ class Viewer:
                 _more(self._hand_more[1], tilt_y),
             )
             if self._hand_job is None:
-                wait = max(0.0, self._hand_free_at - now - HAND_AHEAD_S)
+                wait = max(0.0, self._free_at - now - HAND_AHEAD_S)
                 self._hand_job = self.root.after(
                     max(HAND_POLL_MS, int(wait * 1000)), self._hand_flush
                 )
@@ -2734,10 +2736,11 @@ class Viewer:
             self._nudging = False
             # Sent or not, the camera may be turning for a while yet.
             self._quiet_for(self._step_wait((tilt_x, tilt_y)))
-        if self._speed is not None:
+        turn = self._motor_seconds((tilt_x, tilt_y))
+        if turn is not None:
             # The camera queues moves: this one starts when the last ends.
-            turn = max(abs(tilt_x) / self._speed[0], abs(tilt_y) / self._speed[1])
-            self._hand_free_at = max(self._now(), self._hand_free_at) + turn
+            self._free_at = max(self._now(), self._free_at) + turn
+            self._quiet_for(self._turn_left() + SETTLE_MIN_S)
         shown = self._shown_position(self._now())
         self._aim.add(tilt_x, tilt_y)
         self._note_turn(shown, (tilt_x, tilt_y))
@@ -2756,8 +2759,7 @@ class Viewer:
             self._turn = None
         else:
             seconds = left
-            if self._speed is not None:
-                seconds += max(abs(step[0]) / self._speed[0], abs(step[1]) / self._speed[1])
+            seconds += self._motor_seconds(step) or 0.0
             self._turn = ((round(start[0]), round(start[1])), end, self._now(), seconds)
         self._refresh_position()
 
@@ -2918,7 +2920,9 @@ class Viewer:
             return
         far = self._aim.far
         if far is None:
-            self.status.set("Home is the middle of the range: run Calibrate first")
+            self.status.set(
+                "Home is the middle of the pan range: run Measure range (under Store) first"
+            )
             return
         if self.patrol.get():
             self.patrol.set(False)
@@ -3048,7 +3052,7 @@ class Viewer:
             or self._nudging
             or self._hand_more != (0, 0)
             # Sent but still turning: the picture is not the place yet.
-            or self._hand_free_at > self._now()
+            or self._free_at > self._now()
         ):
             self.status.set("Wait until the camera stops, then Store")
             return
@@ -3229,8 +3233,11 @@ class Viewer:
         self._close_route_busy()
         if route is not None:
             self._log_move("cancelled")
-            # The camera finishes the step it was sent.
-            self._quiet_for(self._step_wait(route.get("step") or (0, 0)))
+            # The camera finishes what it was sent, and the picture shows
+            # it a moment later.
+            self._quiet_for(
+                max(self._step_wait(route.get("step") or (0, 0)), self._turn_left() + SETTLE_MIN_S)
+            )
             # Stopped half way: where the camera points is not known.
             self._lose_aim()
             self._refresh_position()
@@ -3242,7 +3249,9 @@ class Viewer:
         self._route = None
         self._refresh_position()
         # A step whose call failed may still be turning.
-        self._quiet_for(self._step_wait(route.get("step") or (0, 0)))
+        self._quiet_for(
+            max(self._step_wait(route.get("step") or (0, 0)), self._turn_left() + SETTLE_MIN_S)
+        )
         self._close_route_busy()
         # The kind only: a camera error carries the request URL, with the
         # camera's address and serial, and a save error the user's path.
@@ -3289,13 +3298,10 @@ class Viewer:
         elif item == "home":
             route["phase"] = "home"
             far = route["old_far"]
-            pan = far[0] + HOME_MARGIN if far else HOME_PAN
-            speed = self._speed or HOME_SPEED
+            # Never under HOME_PAN: a range measured short would leave the
+            # move short of the left stop (#210 review).
+            pan = max(HOME_PAN, far[0] + HOME_MARGIN) if far else HOME_PAN
             route["steps"] = [(-pan, -HOME_TILT)]
-            route["home_wait"] = (
-                HOME_WAIT_SHARE * max(pan / speed[0], HOME_TILT / speed[1])
-                + HOME_WAIT_EXTRA_S
-            )
             self._route_say(f"{going}: turning to the bottom left stops")
         else:
             route["phase"] = "out"
@@ -3521,6 +3527,15 @@ class Viewer:
         if gen != self._route_gen:
             return
         route["step"] = step
+        # The camera queues moves: this one ends after whatever is still
+        # turning, a stopped Go's move too (#210 review).
+        ahead = self._turn_left()
+        route["ahead"] = ahead
+        seconds = self._motor_seconds(step, HOME_SPEED if phase == "home" and self._speed is None else None)
+        if seconds is not None:
+            self._free_at = self._now() + ahead + seconds
+        if phase == "home":
+            route["home_wait"] = HOME_WAIT_SHARE * (ahead + (seconds or 0.0)) + HOME_WAIT_EXTRA_S
         if self._aim.at is not None:
             shown = self._shown_position(self._now())
             self._aim.add(*step)
@@ -3542,13 +3557,32 @@ class Viewer:
 
     def _step_time(self, step: tuple[int, int]) -> float:
         """How long the motor turns for a step, without the picture lag."""
-        if self._speed is None:
+        seconds = self._motor_seconds(step)
+        if seconds is None:
             return SETTLE_MIN_S
-        return max(
-            SEEN_MIN_S,
-            abs(step[0]) / self._speed[0] + 0.5,
-            abs(step[1]) / self._speed[1] + 0.5,
-        )
+        return max(SEEN_MIN_S, seconds + 0.5)
+
+    def _motor_seconds(
+        self, step: tuple[int, int], speed: tuple[float, float] | None = None
+    ) -> float | None:
+        """How long the camera turns for a step, or None without a speed.
+
+        It turns both axes along one straight line and ends them together.
+        Sent the pan and tilt speeds 48 and 16, a line steeper than one
+        tilt step in PAN_TILT_RATIO runs at the tilt's speed along its
+        length, a flatter one at the pan's: the owner's footage shows
+        (60, 27) in 2.1 s and (350, 5) at the pan's speed (#210 review).
+        """
+        speed = speed or self._speed
+        if speed is None:
+            return None
+        x, y = abs(step[0]), abs(step[1])
+        along = speed[1] if y * PAN_TILT_RATIO > x else speed[0]
+        return math.hypot(x, y) / along
+
+    def _turn_left(self) -> float:
+        """Seconds the camera still has queued, as counted here."""
+        return max(0.0, self._free_at - self._now())
 
     def _settle(
         self, gen: int, started: float, moved: bool, still_since: float | None
@@ -3570,7 +3604,9 @@ class Viewer:
                 lambda: self._settle(gen, started, moved, still_since),
             )
             return
-        least = self._step_wait(route["step"])
+        # Behind whatever the camera still had to turn when it was sent.
+        ahead = route.get("ahead", 0.0)
+        least = self._step_wait(route["step"]) + ahead
         if not self._live():
             if route["phase"] == "seek":
                 # A stop is only seen in the picture: without it every
@@ -3597,7 +3633,7 @@ class Viewer:
             # Once it has, the meter going quiet says the move ended: only
             # the motor's own time is left to wait (#193).
             floor = least
-            step_time = self._step_time(route["step"])
+            step_time = self._step_time(route["step"]) + ahead
             if (
                 moved
                 and still
@@ -3832,7 +3868,7 @@ class Viewer:
         """
         scale = self._view_scale
         if scale is None or route["snap"] is None:
-            route["fine_why"] = "run Calibrate to learn the picture scale"
+            route["fine_why"] = "run Measure range (under Store) to learn the picture scale"
             return None
         shift = self._shift_from(route["snap"])
         if shift is None:
@@ -4041,7 +4077,7 @@ class Viewer:
         self._lose_aim()
         # Presses for the camera before belong to it (#194 review).
         self._hand_drop()
-        self._hand_free_at = 0.0
+        self._free_at = 0.0
         self._anchored = None
 
     def _show(self, data: bytes) -> None:

@@ -137,6 +137,35 @@ class LagCamera(Camera):
             self.at = real
 
 
+class LineCamera(LagCamera):
+    """The owner's camera as the footage shows it (#210 review): both axes
+    along one straight line, ending together, at 74 steps a second along
+    the line, or 30.5 when it is steeper than one tilt step in three."""
+
+    def nudge(self, x, y):
+        import math
+
+        self.calls.append(("nudge", x, y))
+        if self.clock < self.busy_until:
+            self.queued += 1
+        start = max(self.clock, self.busy_until)
+        planned = math.hypot(x, y) / (30.5 if abs(y) * 3 > abs(x) else 74.0)
+        self.busy_until = start + planned
+        new = (
+            min(max(self.at[0] + x, 0), self.far[0]),
+            min(max(self.at[1] + y, 0), self.far[1]),
+        )
+        if new != self.at:
+            self.moved_at = start
+            share = max(
+                abs(new[0] - self.at[0]) / max(1, abs(x)),
+                abs(new[1] - self.at[1]) / max(1, abs(y)),
+            )
+            self.windows.append((start, start + share * planned + 1.0))
+        self.at = new
+        self.history.append((self.moved_at, self.at))
+
+
 class AimTests(unittest.TestCase):
     def test_steps_stay_small_and_add_up(self) -> None:
         for dx, dy in ((0, 0), (20, 0), (151, 0), (300, 90), (-601, 46), (7, -200)):
@@ -277,7 +306,7 @@ class ViewerPositionTests(unittest.TestCase):
     def cancel(self, job) -> None:
         self.queue = [item for item in self.queue if str(item[1]) != str(job)]
 
-    def drain(self, limit: float = 300.0, until=None) -> None:
+    def drain(self, limit: float = 3000.0, until=None) -> None:
         """Run timers in time order until none is left, the limit, or until()."""
         while self.queue and not (until is not None and until()):
             self.queue.sort(key=lambda item: (item[0], item[1]))
@@ -364,6 +393,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         self.assertEqual(self.nudges(), sent + 1)
         self.assertIsNone(self.viewer._aim.at)
+        # Once the camera has run out the move it was sent.
+        self.clock = self.viewer._free_at + 1.0
         self.viewer.store_position(1)
         self.assertIn("not known yet", self.viewer.status.get())
 
@@ -645,7 +676,7 @@ class ViewerPositionTests(unittest.TestCase):
 
     def test_go_home_is_the_middle(self) -> None:
         self.viewer.go_home()
-        self.assertIn("run Calibrate first", self.viewer.status.get())
+        self.assertIn("run Measure range", self.viewer.status.get())
         self.assertEqual(self.camera.calls, [])
         from mipc_local.aim import HOME_RAISE
 
@@ -996,6 +1027,62 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.viewer._view_scale, (-0.2, 0.2))
         self.assertEqual(self.viewer._speed, (40.0, 25.0))
 
+    def _owner_camera(self, lag: float) -> None:
+        self.camera = LineCamera(at=(372, 34), far=(465, 400), lag=lag)
+        self.camera.clock = self.clock
+        self.viewer.session = self.camera
+        self.viewer._aim.far = (465, None)
+        self.viewer._speed = (43.15, 28.62)
+        self.viewer._view_scale = (-1.225, 1.2)
+        self.viewer._spots = {1: (117, 39), 2: (227, 34), 3: (372, 34)}
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+
+    def test_a_move_is_timed_along_its_line(self) -> None:
+        # The owner's footage: (350, 5) at the pan's speed, (60, 27) and
+        # the home move at the tilt's speed along their length (#210 review).
+        import math
+
+        self.viewer._speed = (43.15, 28.62)
+        seconds = self.viewer._motor_seconds
+        self.assertAlmostEqual(seconds((350, 5)), math.hypot(350, 5) / 43.15)
+        self.assertAlmostEqual(seconds((60, 27)), math.hypot(60, 27) / 28.62)
+        self.assertAlmostEqual(seconds((-525, -220)), math.hypot(525, 220) / 28.62)
+        self.assertAlmostEqual(seconds((0, 10)), 10 / 28.62)
+        self.assertAlmostEqual(seconds((-40, 0)), 40 / 43.15)
+        self.viewer._speed = None
+        self.assertIsNone(seconds((10, 10)))
+
+    def test_find_corner_waits_out_the_owners_home_move(self) -> None:
+        # The home move runs about 18.5 s on the owner's camera; the
+        # picture shows a step 1.1 to 1.4 s late (#210 review).
+        for lag in (1.1, 1.4):
+            with self.subTest(lag=lag):
+                self.tearDown()
+                self.setUp()
+                self._owner_camera(lag)
+                self.viewer.find_corner()
+                self.drain()
+                self.assertIn("At the corner", self.viewer.status.get())
+                self.assertEqual(self.viewer._aim.at, self.camera.at)
+                self.assertEqual(self.camera.queued, 0)
+
+    def test_a_go_replaced_while_turning_waits_for_the_turn(self) -> None:
+        # The camera finishes a stopped Go's move first: the new one is
+        # timed from there (#210 review).
+        self._owner_camera(1.2)
+        start = self.clock
+        self.viewer.go_position(1)
+        self.drain(limit=start + 5)
+        self.viewer.go_position(2)
+        self.drain()
+        self.assertTrue(self.viewer.status.get().startswith("At position 2"), self.viewer.status.get())
+        self.assertEqual(self.viewer._aim.at, self.camera.at)
+        self.assertEqual(self.camera.at, (227, 34))
+        # Only the replacing move itself was sent while the camera turned:
+        # nothing after it was sent before the camera was free.
+        self.assertEqual(self.camera.queued, 1)
+
     def test_calibrate_without_a_measured_range_says_how_to_get_one(self) -> None:
         from mipc_local.aim import HOME_RAISE
 
@@ -1016,12 +1103,14 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.viewer._aim.at, (0, HOME_RAISE))
         self.assertIn("At the corner", self.viewer.status.get())
         self.assertEqual(self.camera.calls[0], ("nudge", -600, -220))
-        # With a pan range measured, the move is that range and some.
-        self.camera.calls.clear()
-        self.viewer._aim.far = (480, None)
-        self.viewer.find_corner()
-        self.drain()
-        self.assertEqual(self.camera.calls[0], ("nudge", -540, -220))
+        # With a pan range measured, the move is that range and some, and
+        # never under 600: a range measured short must not stop it short.
+        for far, pan in ((700, 760), (480, 600)):
+            self.camera.calls.clear()
+            self.viewer._aim.far = (far, None)
+            self.viewer.find_corner()
+            self.drain()
+            self.assertEqual(self.camera.calls[0], ("nudge", -pan, -220))
         self.assertEqual(self.camera.queued, 0)
 
     def test_find_corner_store_and_go_from_where_it_points(self) -> None:
@@ -1038,7 +1127,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.camera.at, (100, 60))
         self.assertEqual(
             self.viewer.status.get(),
-            "At position 1, view not matched (run Calibrate to learn the picture scale)",
+            "At position 1, view not matched (run Measure range (under Store) to learn the picture scale)",
         )
         # No trip to the stops: one step straight there.
         self.assertEqual(self.camera.calls[sent:], [("nudge", 0, -20)])
@@ -1535,7 +1624,7 @@ class ViewerPositionTests(unittest.TestCase):
         for text, move in (("Up-left", (-1, 1)), ("Up-right", (1, 1)),
                            ("Down-left", (-1, -1)), ("Down-right", (1, -1))):
             self.camera.calls.clear()
-            self.viewer._hand_free_at = 0.0
+            self.viewer._free_at = 0.0
             self._pad_button(text).invoke()
             self.assertEqual(self.camera.calls, [("nudge", move[0] * size, move[1] * size)], text)
         from mipc_local.app import ARROW_MOVES
@@ -1544,7 +1633,7 @@ class ViewerPositionTests(unittest.TestCase):
                           ("Next", (1, -1)), ("KP_8", (0, 1)), ("KP_3", (1, -1))):
             self.assertEqual(ARROW_MOVES[key], move, key)
         self.camera.calls.clear()
-        self.viewer._hand_free_at = 0.0
+        self.viewer._free_at = 0.0
         self.viewer._arrow(mock.Mock(widget=self.viewer.stage), ARROW_MOVES["Next"])
         self.assertEqual(self.camera.calls, [("nudge", size, -size)])
 
@@ -1589,18 +1678,18 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIsNone(self.viewer._turn)
         # A second press while the first still turns starts from where the
         # readout is, not where the count already is (#208 review).
-        self.viewer._hand_free_at = 0.0
+        self.viewer._free_at = 0.0
         start = self.clock
         self.viewer.nudge(54, 0)
         self.clock = start + 0.5
-        self.viewer._hand_free_at = 0.0
+        self.viewer._free_at = 0.0
         self.viewer.nudge(54, 0)
         self.viewer._refresh_position()
         self.assertTrue(self.viewer.position_text.get().startswith("Pan 381 ·"), self.viewer.position_text.get())
         self.drain()
         # A failed press loses the aim, and the readout says so.
         self.camera.fail = True
-        self.viewer._hand_free_at = 0.0
+        self.viewer._free_at = 0.0
         self.viewer.nudge(10, 0)
         self.assertTrue(self.viewer.position_text.get().startswith("Pan ? · Tilt ?"))
         self.camera.fail = False
