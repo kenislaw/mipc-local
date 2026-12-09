@@ -498,6 +498,100 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._paint_latest(self.viewer._watch_gen)
         self.assertEqual(self.viewer.status.get(), said)
 
+    def _shown_frames(self) -> list[tuple[float, int]]:
+        """Each picture drawn, as (time, its number); frames are numbered
+        by the value of their pixels."""
+        shown: list[tuple[float, int]] = []
+        real = self.viewer._present
+
+        def present(image) -> None:
+            shown.append((self.clock, image.getpixel((0, 0))[0]))
+            real(image)
+
+        self.viewer._present = present
+        return shown
+
+    def _arrive(self, number: int, at: float, rate: float = 15.0) -> None:
+        """Frame ``number`` reaches the window at ``at``, through the real
+        stream path; timers due before then run first."""
+        self.drain(limit=at)
+        self.clock = at
+        self.viewer._latest = (bytes([number]) * (64 * 36 * 3), 64, 36, rate, rate)
+        self.viewer._paint_latest(self.viewer._watch_gen)
+
+    def test_frames_that_arrive_unevenly_are_shown_evenly(self) -> None:
+        # The owner's stream at rest: frames about 55 ms apart, then a gap
+        # of about 103 ms, at 15 a second in all (#245).
+        shown = self._shown_frames()
+        arrivals = [0.0, 0.055, 0.110, 0.165, 0.268, 0.323, 0.378, 0.433, 0.536]
+        for number, at in enumerate(arrivals):
+            self._arrive(number, at)
+        self.drain()
+        self.assertEqual([number for _, number in shown], list(range(len(arrivals))))
+        gaps = [b - a for (a, _), (b, _) in zip(shown, shown[1:])]
+        self.assertTrue(all(0.060 <= gap <= 0.070 for gap in gaps), gaps)
+        # None is shown more than a frame interval after it came.
+        for (when, number) in shown:
+            self.assertLessEqual(when - arrivals[number], 1 / 15 + 0.002)
+
+    def test_a_frame_never_waits_behind_another(self) -> None:
+        shown = self._shown_frames()
+        self._arrive(0, 0.0)
+        # Three frames within 10 ms: each one shows the one before it.
+        for number, at in ((1, 0.020), (2, 0.025), (3, 0.030)):
+            self._arrive(number, at)
+            self.assertEqual(shown[-1], (at, number - 1) if number > 1 else (0.0, 0))
+        self.drain()
+        self.assertEqual([number for _, number in shown], [0, 1, 2, 3])
+        self.assertAlmostEqual(shown[-1][0], 0.030 + 1 / 15, places=3)
+
+    def test_a_late_timer_does_not_push_the_next_frame_later(self) -> None:
+        # Windows timers fire late; the next frame keeps the stream's pace.
+        shown = self._shown_frames()
+        self._arrive(0, 0.0)
+        self._arrive(1, 0.010)
+        self.queue = [(0.080, job, fn) for _, job, fn in self.queue]
+        self._arrive(2, 0.100)
+        self.drain()
+        self.assertEqual([number for _, number in shown], [0, 1, 2])
+        self.assertAlmostEqual(shown[1][0], 0.080, places=3)
+        self.assertAlmostEqual(shown[2][0], 2 / 15, delta=0.001)
+
+    def test_frames_are_shown_as_they_come_while_a_press_leads(self) -> None:
+        # The lead places each picture as it comes (#211).
+        shown = self._shown_frames()
+        self._arrive(0, 0.0)
+        with (
+            mock.patch.object(self.viewer._lead, "leading", return_value=True),
+            mock.patch.object(self.viewer._lead, "look", return_value=True),
+        ):
+            self._arrive(1, 0.010)
+        self.assertEqual(shown, [(0.0, 0), (0.010, 1)])
+
+    def test_a_press_shows_the_waiting_frame_first(self) -> None:
+        # The lead starts from the newest picture: a frame waiting to be
+        # shown evenly is drawn before the press moves it (#245).
+        self.viewer._aim.at = (100, 100)
+        self.viewer._view_scale = (-1.2, 1.2)
+        self.viewer._speed = (70.0, 30.0)
+        shown = self._shown_frames()
+        self._arrive(0, 0.0)
+        self._arrive(1, 0.010)
+        self.assertEqual(shown, [(0.0, 0)])
+        self.viewer._frame_at = self.clock
+        self.viewer.nudge(5, 0)
+        self.assertTrue(self.viewer._lead.leading())
+        self.assertEqual(shown, [(0.0, 0), (0.010, 1)])
+        self.assertIsNone(self.viewer._even_picture)
+
+    def test_stopping_the_watch_drops_a_waiting_frame(self) -> None:
+        shown = self._shown_frames()
+        self._arrive(0, 0.0)
+        self._arrive(1, 0.010)
+        self.viewer._stop_watch()
+        self.drain()
+        self.assertEqual(shown, [(0.0, 0)])
+
     def test_patrol_needs_two_positions(self) -> None:
         self.viewer._spots = {2: (10, 0)}
         self.viewer.patrol.set(True)

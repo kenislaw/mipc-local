@@ -1031,6 +1031,13 @@ TURN_TICK_MS = 150
 # Then frames move it, and a slower tick only ends a lead never shown.
 LEAD_TICK_MS = 16
 LEAD_IDLE_MS = 100
+# Frames reach the PC unevenly, though the camera takes them evenly: at
+# rest about 55 ms apart, with a gap of 100 ms or more every few frames
+# (#245). Shown as they come, a turn speeds up and stalls. A frame is shown
+# no sooner than one frame interval after the last, at the stream's own
+# rate, and at most one waits, so none is shown more than an interval late.
+EVEN_SLOWEST_FPS = 5.0
+EVEN_NOW_S = 0.002
 # At most this share of the shown picture is moved ahead: a long press
 # would otherwise slide it out of the window.
 LEAD_MOST = 0.4
@@ -1337,6 +1344,10 @@ class Viewer:
         self._lead_job: str | None = None
         # The newest picture, while the lead holds it back as turning (#237).
         self._held: "Image.Image | None" = None
+        # A frame waiting to be shown one interval after the last (#245).
+        self._even_job: str | None = None
+        self._even_picture: "Image.Image | None" = None
+        self._even_at: float | None = None
         # A move button's mouse press moved: its release must not again.
         self._pressed_move = False
         # Shown pixels per thumbnail pixel, from the last frame drawn.
@@ -3360,6 +3371,9 @@ class Viewer:
             # No scale to turn steps into pixels, no picture, or zones
             # drawn over the picture where it really is.
             return
+        # A frame waiting to be shown evenly is the picture the lead starts
+        # from: it is shown now (#245).
+        self._even_flush()
         moved = self._aim.reach(*step)
         seconds = self._motor_seconds(moved) or 0.0
         self._lead.press(
@@ -4890,6 +4904,9 @@ class Viewer:
         self._present(image)
 
     def _present(self, image: "Image.Image") -> None:
+        # What is shown now is newer than a frame still waiting (#245).
+        self._even_drop()
+        self._even_at = self._now()
         self._source = image
         if self.brighten.get():
             # The screen and the browser only: motion, snapshots and the
@@ -4898,6 +4915,37 @@ class Viewer:
         self._picture = image
         self._draw()
         self._note_browser(image)
+
+    def _present_even(self, image: "Image.Image", rate: float) -> None:
+        """Show a frame one frame interval after the last one shown (#245)."""
+        # A frame still waiting is shown now: none waits behind another.
+        self._even_flush()
+        now = self._now()
+        due = now
+        if self._even_at is not None:
+            due = self._even_at + 1.0 / max(rate, EVEN_SLOWEST_FPS)
+        if due - now <= EVEN_NOW_S:
+            self._present(image)
+            return
+        self._even_picture = image
+        self._even_job = self.root.after(
+            max(1, round((due - now) * 1000)), lambda: self._even_flush(due)
+        )
+
+    def _even_flush(self, due: float | None = None) -> None:
+        """Show the frame waiting to be shown evenly, if one waits."""
+        if self._even_picture is not None:
+            self._present(self._even_picture)
+            if due is not None and self._even_at is not None:
+                # A timer that fires late does not push the frames after
+                # it later: they keep the stream's own pace.
+                self._even_at = min(self._even_at, due)
+
+    def _even_drop(self) -> None:
+        if self._even_job is not None:
+            self.root.after_cancel(self._even_job)
+        self._even_job = None
+        self._even_picture = None
 
     def _note_browser(self, image: "Image.Image") -> None:
         now = time.monotonic()
@@ -5783,7 +5831,7 @@ class Viewer:
             return
         payload, width, height, live, average = item
         try:
-            self._show_rgb(payload, width, height)
+            self._show_rgb(payload, width, height, average)
         except Exception as exc:
             self.status.set(_status_text(exc))
             return
@@ -5826,7 +5874,11 @@ class Viewer:
         self._watch_said = text
         self.status.set(text)
 
-    def _show_rgb(self, data: bytes, width: int, height: int) -> None:
+    def _show_rgb(
+        self, data: bytes, width: int, height: int, rate: float = 0.0
+    ) -> None:
+        """Take one frame of the stream. ``rate``: the stream's frames per
+        second, to show frames evenly by (#245); 0 shows this one now."""
         from PIL import Image
 
         self._frame_at = time.monotonic()
@@ -5873,7 +5925,11 @@ class Viewer:
         self._frame_size = (width, height)
         if shown:
             self._held = None
-            self._present(picture)
+            if rate > 0 and not self._lead.leading():
+                self._present_even(picture, rate)
+            else:
+                # The lead places each picture as it comes (#211).
+                self._present(picture)
         else:
             self._held = picture
             # The browser has no lead to place a picture by: it gets the
@@ -5918,6 +5974,7 @@ class Viewer:
 
         self._motion_log.flush()
         self._lead_stop()
+        self._even_drop()
         self._watch_gen += 1
         self._watch_stop.set()
         player = self._player
