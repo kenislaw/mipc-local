@@ -989,6 +989,11 @@ HAND_AHEAD_S = 0.4
 HAND_POLL_MS = 50
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
+# A seek step waits this long for a stalled picture before it gives up:
+# the stream stopped for 1.8 s at 2026-12-08 22:07:04 and ended a Measure
+# range (#218). Under STALE_S, so the share meter keeps the frame from
+# before the stall and the step's motion still shows when it comes back.
+SEEK_STALL_S = 3.0
 # Out steps this large together must show in the picture, or the
 # Go reports that the camera did not move (#142).
 MOVED_UNITS = 30
@@ -3625,7 +3630,10 @@ class Viewer:
         self._close_route_busy()
         # The kind only: a camera error carries the request URL, with the
         # camera's address and serial, and a save error the user's path.
-        self._log_move(f"end {type(exc).__name__ if exc else 'stopped'}")
+        # The reason too, scrubbed as on the status line (#218).
+        self._log_move(
+            f"end {type(exc).__name__}: {_status_text(exc)}" if exc else "end stopped"
+        )
         if self._aim.far is None:
             # A calibration that did not finish keeps the range it had.
             self._aim.far = route["old_far"]
@@ -3980,13 +3988,15 @@ class Viewer:
         if not self._live():
             if route["phase"] == "seek":
                 # A stop is only seen in the picture: without it every
-                # step would look like a move, into the stop.
-                self._route_end(
-                    route,
-                    RuntimeError("the picture is gone. Tick Watch and try again"),
-                )
-                return
-            if waited >= max(BLIND_WAIT_S, least):
+                # step would look like a move, into the stop. A short
+                # stall of the stream is waited out (#218).
+                if now - self._frame_at >= SEEK_STALL_S:
+                    self._route_end(
+                        route,
+                        RuntimeError("the picture is gone. Tick Watch and try again"),
+                    )
+                    return
+            elif waited >= max(BLIND_WAIT_S, least):
                 route["took"] = waited
                 self._settled(gen, True, judged=False)
                 return

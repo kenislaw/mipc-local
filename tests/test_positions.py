@@ -645,6 +645,32 @@ class ViewerPositionTests(unittest.TestCase):
         self._calibrated_right()
         self.assertLessEqual(abs(self.camera.at[0] - 350), 40)
 
+    def _stall_in_seek(self, seconds: float) -> None:
+        self.viewer._frame_at = self.clock
+        self.viewer._aim.far = (500, 150)
+        self.viewer.measure_range()
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["item"] == "seek_left")
+        self.live = False
+        stalled = self.clock
+        self.drain(until=lambda: self.clock >= stalled + seconds or self.viewer._route is None)
+        self.live = True
+        self.drain()
+
+    def test_a_short_stall_of_the_picture_is_waited_out(self) -> None:
+        # The stream stopped for 1.8 s at 22:07:04 on 2026-12-08 and ended
+        # a Measure range (#218).
+        self._stall_in_seek(2.0)
+        self._calibrated_right()
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertNotIn("end RuntimeError", log)
+
+    def test_a_long_stall_still_ends_the_seek_and_logs_why(self) -> None:
+        self._stall_in_seek(4.0)
+        self.assertIn("the picture is gone", self.viewer.status.get())
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("end RuntimeError: ", log)
+        self.assertIn("the picture is gone", log.splitlines()[-1])
+
     def test_a_lagging_picture_does_not_fake_the_corner(self) -> None:
         from mipc_local.aim import HOME_RAISE
 
