@@ -1270,11 +1270,27 @@ class ViewerPositionTests(unittest.TestCase):
             turn(x, y)
 
         self.camera.nudge = coarse
-        self.viewer.go_position(1)
-        self.drain(until=lambda: self.viewer._route is None)
+        # The view jitters a little between looks, as the owner's does.
+        import mipc_local.app as app
+
+        real, looks = app.subpixel, []
+
+        def jitter(*args):
+            found = real(*args)
+            looks.append(1)
+            return None if found is None else (found[0] + 0.03 * len(looks), found[1])
+
+        with mock.patch.object(app, "subpixel", jitter):
+            self.viewer.go_position(1)
+            self.drain(until=lambda: self.viewer._route is None)
         self.assertIsNone(self.viewer._route)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertEqual(log.count("fine step"), 1)
+        # The step that never happened is not in the count (#200 review).
+        self.assertIn("the camera did not take (-3, 0)", log)
+        self.assertEqual(self.viewer._aim.at, (200, 60))
+        self.assertEqual(self.camera.at, (203, 60))
+        self.assertIn("matched", self.viewer.status.get())
 
     def test_a_small_offset_from_a_confirmed_place_is_learned(self) -> None:
         # The view is at 200 but was stored as 198 (#200 review): from the
@@ -1292,6 +1308,73 @@ class ViewerPositionTests(unittest.TestCase):
         seen = len(log.read_text(encoding="utf-8"))
         self.assertEqual(self._go(), "At position 1")
         self.assertNotIn("fine step", log.read_text(encoding="utf-8")[seen:])
+
+    def test_a_count_set_from_a_slot_is_not_confirmed_by_it(self) -> None:
+        # The view is at 200, stored as 198; slot 2 has no stored view.
+        self._stored_at_200(198)
+        self.viewer._spots[2] = (100, 60)
+        self._go()
+        self.viewer.go_position(2)
+        self.drain()
+        self._go()  # from an unconfirmed place: the count is set to 198
+        self.assertEqual(self.viewer._aim.at, (198, 60))
+        self._go()  # no correction, but only by those same numbers
+        self.assertIsNone(self.viewer._verified_at)
+        # The stops confirm again, and end it.
+        self.corner()
+        self.assertIsNone(self.viewer._anchored)
+
+    def test_a_small_and_a_large_fix_do_not_agree(self) -> None:
+        # (1, 0) then (5, 0): within 6, but one of them is small (#200).
+        self.viewer._spots = {1: (200, 60)}
+        self.viewer._pending_keep[1] = (1, 0)
+        self.viewer._aim.at = (205, 60)
+        route = {"slot": 1, "aimed": (200, 60), "from_verified": True}
+        self.assertEqual(self.viewer._keep_matched(route), "")
+        self.assertEqual(self.viewer._spots[1], (200, 60))
+        # Two large ones within 6 still agree.
+        self.viewer._pending_keep[1] = (9, 0)
+        self.viewer._aim.at = (205, 60)
+        self.assertIn("kept", self.viewer._keep_matched(route))
+
+    def _ignore_small_steps(self) -> None:
+        turn = self.camera.nudge
+
+        def coarse(x, y):
+            if max(abs(x), abs(y)) < 4:
+                self.camera.calls.append(("nudge", x, y))
+                return
+            turn(x, y)
+
+        self.camera.nudge = coarse
+
+    def test_a_step_the_camera_did_not_take_leaves_the_count(self) -> None:
+        # From the corner, a confirmed place: the count is the camera's,
+        # and a small step it ignores must not move the count (#200).
+        self._stored_at_200(197)
+        self._ignore_small_steps()
+        self._go()
+        self.assertEqual(self.viewer._aim.at, self.camera.at)
+
+    def test_landing_as_far_the_other_side_within_the_jitter_is_a_match(self) -> None:
+        import mipc_local.app as app
+
+        # The tweak overshoots to the same distance the other side, and
+        # the second look reads a tenth of a step more: jitter, not worse.
+        self._store_then_slip(3)
+        turn = self.camera.nudge
+        self.camera.nudge = lambda x, y: turn(2 * x, 2 * y) if 0 < max(abs(x), abs(y)) < 4 else turn(x, y)
+        real, looks = app.subpixel, []
+
+        def jitter(*args):
+            found = real(*args)
+            looks.append(1)
+            bump = 0.02 if len(looks) > 1 else 0.0
+            return None if found is None else (found[0] - bump if found[0] < 0 else found[0] + bump, found[1])
+
+        with mock.patch.object(app, "subpixel", jitter):
+            status = self._go()
+        self.assertIn("matched to the stored view", status)
 
     def test_small_fixes_far_apart_are_not_kept(self) -> None:
         # Within 6 steps would let any two motor errors move a position.
