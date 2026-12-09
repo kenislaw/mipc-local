@@ -869,7 +869,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("start 'Finding the corner'", log)
-        self.assertIn("home step=(-660, -220)", log)
+        self.assertIn("home step=(-700, -220)", log)
         self.assertIn("at the corner: count 0, 0", log)
         self.assertIn("done", log)
 
@@ -1811,10 +1811,10 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.camera.at, (0, HOME_RAISE))
         self.assertEqual(self.viewer._aim.at, (0, HOME_RAISE))
         self.assertIn("At the corner", self.viewer.status.get())
-        self.assertEqual(self.camera.calls[0], ("nudge", -660, -220))
+        self.assertEqual(self.camera.calls[0], ("nudge", -700, -220))
         # With a pan range measured, the move is that range and some, and
-        # never under 660: a range measured short must not stop it short.
-        for far, pan in ((700, 760), (480, 660)):
+        # never under 700: a range measured short must not stop it short.
+        for far, pan in ((700, 760), (480, 700)):
             self.camera.calls.clear()
             self.viewer._aim.far = (far, None)
             self.viewer.find_corner()
@@ -1826,15 +1826,24 @@ class ViewerPositionTests(unittest.TestCase):
         # A line steeper than one tilt step in three turns at the tilt's
         # speed: (600, 220) was waited 29.4 s at the learned (70, 28.62),
         # though the camera reached the stops in 4.5 s (#244).
+        self._pieces_on()
         self.viewer._speed = (70.0, 28.62)
         self.viewer.find_corner()
         route = self.viewer._route
         self.assertIsNotNone(route)
-        length = (660**2 + 220**2) ** 0.5
+        length = (700**2 + 220**2) ** 0.5
         self.assertAlmostEqual(route["home_wait"], 1.25 * length / 70.0 + 1.5, places=3)
-        self.assertLess(route["home_wait"], 14.0)
+        self.assertLess(route["home_wait"], 15.0)
         self.drain()
         self.assertIn("At the corner", self.viewer.status.get())
+        # Every piece is flatter than one in three, never exactly that: the
+        # (9, 3) pieces of the old line turned at the tilt's speed (#246
+        # review).
+        pieces = [call[1:] for call in self.camera.calls if call[0] == "nudge" and call[2] < 0]
+        self.assertGreater(len(pieces), 1)
+        self.assertEqual(tuple(map(sum, zip(*pieces))), (-700, -220))
+        for x, y in pieces:
+            self.assertGreater(abs(x), 3 * abs(y), (x, y))
 
     def test_find_corner_store_and_go_from_where_it_points(self) -> None:
         self.corner()
@@ -1870,7 +1879,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.live = False
         self.viewer.go_position(2)
         self.drain()
-        self.assertEqual(self.camera.calls[0], ("nudge", -660, -220))
+        self.assertEqual(self.camera.calls[0], ("nudge", -700, -220))
         self.assertEqual(self.camera.at, (100, 40))
         self.assertIn("At position 2", self.viewer.status.get())
 
@@ -2028,7 +2037,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._apply_patrol()
         self.drain(until=lambda: self.camera.at == (100, 60))
         self.assertTrue(self.viewer.patrol.get())
-        self.assertEqual(self.camera.calls[0], ("nudge", -660, -220))
+        self.assertEqual(self.camera.calls[0], ("nudge", -700, -220))
 
     def test_a_replacement_without_the_picture_finds_the_corner(self) -> None:
         self.viewer._spots = {1: (300, 90), 2: (100, 60)}
