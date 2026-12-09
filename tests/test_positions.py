@@ -10,7 +10,8 @@ from tkinter import ttk
 from unittest import mock
 
 from mipc_local.aim import STEP_X, STEP_Y, Aim, steps_to
-from mipc_local.app import PATROL_DWELL_MS, Viewer
+import mipc_local.app as app_module
+from mipc_local.app import FEED_AHEAD_S, FEED_PIECE_S, FEED_SPEED, PATROL_DWELL_MS, Viewer
 from mipc_local.config import load_config, save_config, stored_spots
 
 
@@ -316,6 +317,34 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._now = lambda: self.clock
         self.viewer.root.after = self.after
         self.viewer.root.after_cancel = self.cancel
+        # Route moves go out whole unless a test turns pieces on (#231):
+        # the step logic is tested apart from how a step is sent.
+        self._feed_patch = mock.patch.object(app_module, "FEED_LONGEST_S", float("inf"))
+        self._feed_patch.start()
+        self.addCleanup(self._feed_patch.stop)
+
+    def _pieces_on(self) -> None:
+        self._feed_patch.stop()
+
+    def _line_camera(self) -> list[tuple[float, float, tuple[int, int]]]:
+        """The owner's camera from (100, 100); each send with its time and
+        when the camera was due to be free."""
+        self.camera = LineCamera(at=(100, 100), far=(700, 200))
+        self.viewer.session = self.camera
+        self.viewer._aim.far = (700, None)
+        self.viewer._aim.at = (100, 100)
+        self.viewer._speed = (70.0, 30.0)
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        sends: list[tuple[float, float, tuple[int, int]]] = []
+        real = self.camera.nudge
+
+        def nudge(x: int, y: int) -> None:
+            sends.append((self.camera.clock, self.camera.busy_until, (x, y)))
+            real(x, y)
+
+        self.camera.nudge = nudge
+        return sends
 
     def tearDown(self) -> None:
         # A test may close the window itself.
@@ -1228,6 +1257,63 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(log.count("pan speed "), 1)
         # The fourth Go, timed at the learned speed, ends sooner.
         self.assertLess(took[3], took[1] - 1.0)
+
+    def test_long_go_moves_in_pieces_teach_the_pan_speed(self) -> None:
+        # The picture of a move sent in pieces is one move's (#231).
+        self._pieces_on()
+        self.test_long_go_moves_teach_the_pan_speed()
+
+    def test_a_long_move_goes_out_in_pieces_without_a_break(self) -> None:
+        # The camera has no stop, so a long move goes out in short pieces
+        # that Stop can end; the camera never waits between them (#231).
+        self._pieces_on()
+        sends = self._line_camera()
+        self.viewer._spots = {1: (400, 100)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertEqual(self.camera.at, (400, 100))
+        steps = [send[2] for send in sends]
+        self.assertGreater(len(steps), 5)
+        self.assertEqual((sum(x for x, _ in steps), sum(y for _, y in steps)), (300, 0))
+        self.assertTrue(all(abs(x) <= FEED_PIECE_S * FEED_SPEED[0] + 1 for x, _ in steps))
+        # Every piece after the first goes out while the one before turns.
+        self.assertTrue(all(at < busy for at, busy, _ in sends[1:]))
+        self.assertEqual(self.viewer.status.get(), "At position 1")
+
+    def test_stop_ends_a_long_move_within_half_a_second(self) -> None:
+        # Find corner's move into the stops runs about 20 s (#231).
+        self._pieces_on()
+        self._line_camera()
+        self.viewer.find_corner()
+        self.drain(until=lambda: self.clock >= 2.0)
+        sent = len(self.camera.calls)
+        stopped = self.clock
+        self.viewer.stop_route()
+        self.drain()
+        self.assertEqual(len(self.camera.calls), sent)
+        # The camera turns only what it has: half a second at most.
+        left = self.camera.busy_until - stopped
+        self.assertLessEqual(left, FEED_PIECE_S + FEED_AHEAD_S + 0.1)
+        # The window counts it busy that long, never less.
+        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until - 0.05)
+        self.assertLess(self.viewer._free_at - stopped, 1.0)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertRegex(log, r"cancelled unsent=\(-\d+, -\d+\)")
+
+    def test_a_press_ends_a_long_move_and_waits_only_for_what_was_sent(self) -> None:
+        self._pieces_on()
+        sends = self._line_camera()
+        self.viewer._spots = {1: (600, 100)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.clock >= 1.0)
+        pressed = self.clock
+        self.viewer.nudge(-10, 0)
+        self.drain()
+        self.assertEqual(self.camera.calls[-1], ("nudge", -10, 0))
+        # No more of the Go went out: the press follows what was sent.
+        self.assertLess(sends[-1][0] - pressed, FEED_PIECE_S + FEED_AHEAD_S)
+        self.assertLess(sum(call[1] for call in self.camera.calls[:-1]), 200)
+        self.assertIsNone(self.viewer._route)
 
     def test_short_steep_or_odd_moves_teach_nothing(self) -> None:
         self.viewer._speed = (43.15, 28.62)

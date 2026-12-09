@@ -60,6 +60,7 @@ from mipc_local.aim import (
     STEP_X,
     STEP_Y,
     Aim,
+    split,
     steps_to,
 )
 from mipc_local.play import (
@@ -378,9 +379,10 @@ TIPS = {
         "Footage reads it. The next copy uses it. Kept for the next start."
     ),
     "Stop": (
-        "Ends this move and any Patrol. The camera still finishes the step "
-        "it was sent, so where it points is not known afterwards until Find "
-        "corner. Closing this window does the same."
+        "Ends this move and any Patrol. A long move goes to the camera in "
+        "short pieces, so it stops turning within about half a second. "
+        "Where it points is not known afterwards until Find corner. Closing "
+        "this window does the same."
     ),
     "Position": (
         "Where the camera points, in motor steps: pan from the left stop, "
@@ -1088,6 +1090,17 @@ SPEED_RANGE = (20.0, 90.0)
 # to 89 steps/s (the meter's hold is 0 to 1.5 s, not one second), and the
 # footage shows 71-75 (#221 review).
 PAN_MOST = 70.0
+# The camera has no stop: a move sent runs its whole length. So a route
+# move of more than FEED_LONGEST_S goes out in pieces of about
+# FEED_PIECE_S of turning, each sent while the one before still has
+# FEED_AHEAD_S to go, and Stop sends no more of them (#231). They are
+# timed at FEED_SPEED, the fastest the footage shows (71-75 pan, 30 along
+# a steep line): a guess too fast queues a little more, one too slow
+# would leave the camera waiting between pieces.
+FEED_LONGEST_S = 0.6
+FEED_PIECE_S = 0.3
+FEED_AHEAD_S = 0.2
+FEED_SPEED = (75.0, 31.0)
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
@@ -3076,6 +3089,10 @@ class Viewer:
             self.status.set("Connect first")
             return
         now = self._now()
+        if self._route is not None:
+            # The press ends a Go: no more of its long move goes out, so
+            # the press waits only for what was sent (#231).
+            self._feed_drop(self._route)
         if self._nudging or self._free_at - now > HAND_AHEAD_S:
             # A press while one is being sent, or while the camera has
             # more than HAND_AHEAD_S of turning queued: it goes out with
@@ -3778,7 +3795,9 @@ class Viewer:
         route = self._route
         self._close_route_busy()
         if route is not None:
-            self._log_move("cancelled")
+            self._feed_drop(route)
+            unsent = route.get("unsent")
+            self._log_move("cancelled" + (f" unsent={unsent}" if unsent else ""))
             # The camera finishes what it was sent, and the picture shows
             # it a moment later.
             self._quiet_for(
@@ -3793,6 +3812,8 @@ class Viewer:
 
     def _route_end(self, route: dict, exc: Exception | None = None) -> None:
         self._route = None
+        self._feed_drop(route)
+        unsent = route.get("unsent")
         self._refresh_position()
         # A step whose call failed may still be turning.
         self._quiet_for(
@@ -3803,9 +3824,12 @@ class Viewer:
         # or path (#218).
         reason = _log_reason(exc) if exc else ""
         self._log_move(
-            (f"end {type(exc).__name__}" + (f": {reason}" if reason else ""))
-            if exc
-            else "end stopped"
+            (
+                (f"end {type(exc).__name__}" + (f": {reason}" if reason else ""))
+                if exc
+                else "end stopped"
+            )
+            + (f" unsent={unsent}" if unsent else "")
         )
         if self._aim.far is None:
             # A calibration that did not finish keeps the range it had.
@@ -4072,11 +4096,13 @@ class Viewer:
         # A correction of a step or two that turns back would go into the
         # gears' play and not move the view at all (#203: 22:51:35).
         send = self._with_slack(step) if phase == "fine" else step
+        # A long move goes out in pieces, so Stop can end it (#231).
+        pieces = self._pieces(send)
         # Before the send, as for a hand press: Stop and an arrow clicked
         # while this goes out send after it (#217 re-review).
         self._note_way(send)
         try:
-            self._camera_call(lambda: session.nudge(*send))
+            self._camera_call(lambda: session.nudge(*pieces[0]))
         except Exception as exc:
             self._last_way = [0, 0]
             if gen == self._route_gen:
@@ -4089,9 +4115,17 @@ class Viewer:
         # turning, a stopped Go's move too (#210 review).
         ahead = self._turn_left()
         route["ahead"] = ahead
-        seconds = self._motor_seconds(send, HOME_SPEED if phase == "home" and self._speed is None else None)
+        speed = HOME_SPEED if phase == "home" and self._speed is None else None
+        seconds = self._motor_seconds(send, speed)
         if seconds is not None:
             self._free_at = self._now() + ahead + seconds
+        if len(pieces) > 1:
+            route["feed"] = pieces[1:]
+            route["fed"] = pieces[0]
+            route["fed_from"] = self._now() + ahead
+            route["fed_until"] = route["fed_from"] + self._feed_seconds(pieces[0])
+            route["feed_speed"] = speed
+            self._feed_later(gen)
         if phase == "home":
             route["home_wait"] = HOME_WAIT_SHARE * (ahead + (seconds or 0.0)) + HOME_WAIT_EXTRA_S
         if self._aim.at is not None:
@@ -4112,6 +4146,64 @@ class Viewer:
             + (f" slack={slack}" if slack != (0, 0) else "")
         )
         self._settle(gen, self._now(), False, None)
+
+    def _pieces(self, send: tuple[int, int]) -> list[tuple[int, int]]:
+        """A route move as it goes out: whole, or in pieces of about
+        FEED_PIECE_S of turning (#231)."""
+        seconds = self._feed_seconds(send)
+        if seconds <= FEED_LONGEST_S:
+            return [send]
+        pieces = split(*send, math.ceil(seconds / FEED_PIECE_S))
+        return [piece for piece in pieces if piece != (0, 0)]
+
+    def _feed_seconds(self, step: tuple[int, int]) -> float:
+        return self._motor_seconds(step, FEED_SPEED) or 0.0
+
+    def _feed_later(self, gen: int) -> None:
+        """Send the next piece while the camera still turns the last."""
+        route = self._route
+        wait = route["fed_until"] - FEED_AHEAD_S - self._now() if route else 0.0
+        self.root.after(max(1, int(wait * 1000)), lambda: self._route_feed(gen))
+
+    def _route_feed(self, gen: int) -> None:
+        """The next piece of a long move (#231)."""
+        route = self._route
+        if gen != self._route_gen or route is None or not route.get("feed"):
+            return
+        session = route["session"]
+        if self.session is None or self.session is not session:
+            # The camera this move was for is gone.
+            self._route_end(route)
+            return
+        piece = route["feed"].pop(0)
+        # Counted before the send: Stop clicked while it goes out keeps it.
+        route["fed"] = (route["fed"][0] + piece[0], route["fed"][1] + piece[1])
+        route["fed_until"] = max(route["fed_until"], self._now()) + self._feed_seconds(piece)
+        try:
+            self._camera_call(lambda: session.nudge(*piece))
+        except Exception as exc:
+            self._last_way = [0, 0]
+            if gen == self._route_gen:
+                self._route_end(route, exc)
+            return
+        if gen == self._route_gen and route.get("feed"):
+            self._feed_later(gen)
+
+    def _feed_drop(self, route: dict) -> None:
+        """The rest of a long move is not sent: the camera stops once the
+        pieces sent end (#231)."""
+        unsent = route.pop("feed", None)
+        if not unsent:
+            return
+        sent = route["fed"]
+        seconds = self._motor_seconds(sent, route["feed_speed"])
+        end = route["fed_until"]
+        if seconds is not None:
+            end = max(end, route["fed_from"] + seconds)
+        self._free_at = min(self._free_at, end)
+        # The step is what was sent: the waits after it are for that.
+        route["step"] = sent
+        route["unsent"] = (sum(piece[0] for piece in unsent), sum(piece[1] for piece in unsent))
 
     def _step_wait(self, step: tuple[int, int]) -> float:
         """The least time a step takes to show done in the picture: the
@@ -4163,9 +4255,11 @@ class Viewer:
             return
         now = self._now()
         waited = now - started
+        # A long move still going out is judged once all of it is sent.
+        sent = not route.get("feed")
         if route["phase"] == "home":
             # Timed, not seen: the corner needs no picture (#209).
-            if waited >= route["home_wait"]:
+            if sent and waited >= route["home_wait"]:
                 route["took"] = waited
                 self._settled(gen, True, judged=False)
                 return
@@ -4189,7 +4283,7 @@ class Viewer:
                     )
                     return
             # No picture to wait for: the motor's time, without its lag.
-            elif waited >= max(BLIND_WAIT_S, max(SETTLE_MIN_S, self._step_time(route["step"])) + ahead):
+            elif sent and waited >= max(BLIND_WAIT_S, max(SETTLE_MIN_S, self._step_time(route["step"])) + ahead):
                 route["took"] = waited
                 self._settled(gen, True, judged=False)
                 return
@@ -4225,7 +4319,7 @@ class Viewer:
                 # A small correction: its own shift, steady (#207).
                 floor = waited
             route["took"] = waited
-            if waited >= least + SETTLE_MAX_S or (waited >= floor and still):
+            if sent and (waited >= least + SETTLE_MAX_S or (waited >= floor and still)):
                 self._settled(gen, moved)
                 return
         self.root.after(
