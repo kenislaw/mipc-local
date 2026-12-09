@@ -13,12 +13,18 @@ DELAY_MS = 500
 WRAP_PX = 380
 
 
+def tip_of(widget: tk.Misc) -> "HoverTip | None":
+    """The tip on this control, or None: a test can find a control without one."""
+    return getattr(widget, "hover_tip", None)
+
+
 class HoverTip:
     def __init__(self, widget: tk.Misc, text: str) -> None:
         self.widget = widget
         self.text = text
         self._job: str | None = None
         self.window: tk.Toplevel | None = None
+        widget.hover_tip = self  # type: ignore[attr-defined]
         widget.bind("<Enter>", self._later, add="+")
         widget.bind("<Leave>", self.hide, add="+")
         widget.bind("<ButtonPress>", self.hide, add="+")

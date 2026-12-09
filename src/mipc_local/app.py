@@ -145,15 +145,224 @@ SD_HELP = (
 )
 # The diagonal buttons: row, column in the pad, text, tip, and the move.
 DIAGONALS = (
-    (0, 0, "Up-left", "Up and left together (Home)", -1, 1),
-    (0, 2, "Up-right", "Up and right together (Page Up)", 1, 1),
-    (2, 0, "Down-left", "Down and left together (End)", -1, -1),
-    (2, 2, "Down-right", "Down and right together (Page Down)", 1, -1),
+    (0, 0, "Up-left", "Up and left together, one Step each way. The Home key does the same. Needs Connect.", -1, 1),
+    (0, 2, "Up-right", "Up and right together, one Step each way. The Page Up key does the same. Needs Connect.", 1, 1),
+    (2, 0, "Down-left", "Down and left together, one Step each way. The End key does the same. Needs Connect.", -1, -1),
+    (2, 2, "Down-right", "Down and right together, one Step each way. The Page Down key does the same. Needs Connect.", 1, -1),
 )
-# What each SD card and motion control does, shown while the pointer
-# rests on it (#169). The browser page keeps SD_HELP as a line: a phone
-# has no hover.
+# What each control does, shown while the pointer rests on it (#169,
+# #213). The browser page keeps SD_HELP as a line: a phone has no hover.
 TIPS = {
+    "Connect": (
+        "Signs in to the camera at the IP address with its own Username and "
+        "Password: no vendor account. Then it reads the camera's settings "
+        "into Hardware, sets the camera's sliders to the levels kept on this "
+        "PC, and opens the live picture if Watch is ticked. When this PC "
+        "keeps no levels yet, the defaults are kept and sent to the camera, "
+        "replacing its own picture, microphone, speaker and sensitivity "
+        "levels. Each Connect also ends Patrol, signs out browser pages, and "
+        "forgets where the camera points: Find corner or Calibrate again "
+        "before Store. The address and username are kept on this PC; the "
+        "password is not. Return in Password does the same."
+    ),
+    "Settings": (
+        "Opens the camera settings window: model and firmware, the camera "
+        "clock, the text drawn on the picture, the camera name, Restart and "
+        "Save camera details. Needs Connect."
+    ),
+    "Browser page": (
+        "This window serves a browser page on port 8780, signed in to the "
+        "same camera session. Unticked, only this PC can open it. Ticked, a "
+        "phone or another device on your network can. The page is plain "
+        "HTTP, so the password crosses the network unencrypted. Every "
+        "browser signs in again after a change. Kept for the next start; "
+        "nothing changes on the camera."
+    ),
+    "Snapshot": (
+        "Asks the camera for one JPEG picture and shows it here. Needs "
+        "Connect. Save then writes it to a file. With Watch on, the next "
+        "live picture replaces it on screen. Nothing changes on the camera."
+    ),
+    "Save": (
+        "Writes the last JPEG picture from the camera, such as a Snapshot, "
+        "to a .jpg file you choose on this PC. Take a Snapshot first. "
+        "Brighten and the zoom in this window do not change the file."
+    ),
+    "Watch": (
+        "Shows the camera's live picture while ticked. Needs Connect; it is "
+        "ticked at start, so Connect opens the picture. Motion alert, PC "
+        "night vision, Set dark level, Measure range and the view match "
+        "after Go all work from this picture. With Copy to this PC on, the "
+        "copy comes from the same stream. Nothing changes on the camera."
+    ),
+    "Footage": (
+        "Opens the Footage window: the copies Copy to this PC saved in the "
+        "Folder, one day at a time on a bar, with the motion this app saw "
+        "in orange. It plays the copies on this PC, not the SD card, and "
+        "does not need Connect."
+    ),
+    "Go": (
+        "Turns the camera to stored position {slot}, counted from the corner "
+        "on this PC. When where it points is not known, it finds the corner "
+        "first. With Watch on, it then makes up to three small corrections "
+        "until the view matches the picture stored with the position. When "
+        "two Gos in a row from a confirmed place need the same correction "
+        "(Track off), the corrected place is kept as the stored position. "
+        "Needs Connect and Store first. A Go by hand ends Patrol."
+    ),
+    "Store": (
+        "Opens a list: store this view as position 1 to 4, or Measure "
+        "range. A position is the steps counted from the corner, kept on "
+        "this PC, with a small picture of the view when Watch is on (without "
+        "it, Go cannot correct the view there); the camera keeps none. "
+        "Storing needs Connect, the camera still, and Find corner or "
+        "Calibrate first. Measure range finds each stop in the picture: it "
+        "needs Watch on and takes a few minutes."
+    ),
+    "Patrol": (
+        "Goes to each stored position in turn and stays 20 seconds after it "
+        "arrives, until you untick it. Needs Connect and two or more stored "
+        "positions. It runs on this PC: the camera's own patrol is not "
+        "used. A move by hand, a Go or Stop ends it, and it is off after "
+        "each Connect."
+    ),
+    "Find corner": (
+        "Turns down and left in one move longer than the whole range, so the "
+        "motor runs out against the mechanical stops. There the count is "
+        "0, 0; then it raises the view. Needs Connect, not the picture. Use "
+        "it before Store, and after a restart or a Stop. Ends Patrol."
+    ),
+    "Calibrate": (
+        "Does what Find corner does, then turns to the middle of the pan "
+        "range Measure range found; without one it stays at the left stop. "
+        "The pan range, picture scale and motor speed measured before are "
+        "kept. Needs Connect, not the picture. Ends Patrol."
+    ),
+    "Home": (
+        "Turns to the middle of the pan range, at the height of the highest "
+        "stored position. Needs Connect and the pan range from Measure "
+        "range (under Store). When where the camera points is not known, "
+        "it finds the corner first. Ends Patrol."
+    ),
+    "Restart": (
+        "Restarts the camera after you confirm. It turns through its range "
+        "as it starts, and the picture and recording stop for about a "
+        "minute. Where it points is then not known: press Connect when it "
+        "is back, then Find corner. Needs Connect."
+    ),
+    "Up": (
+        "Tilts the camera up by one Step, set on the slider beside Store. "
+        "The Up arrow key does the same when no text field has focus. Needs "
+        "Connect. A move by hand ends a Go or Patrol on its way."
+    ),
+    "Down": (
+        "Tilts the camera down by one Step, set on the slider beside Store. "
+        "The Down arrow key does the same when no text field has focus. "
+        "Needs Connect. A move by hand ends a Go or Patrol on its way."
+    ),
+    "Left": (
+        "Pans the camera left by one Step, set on the slider beside Store. "
+        "The Left arrow key does the same when no text field has focus. "
+        "Needs Connect. A move by hand ends a Go or Patrol on its way."
+    ),
+    "Right": (
+        "Pans the camera right by one Step, set on the slider beside Store. "
+        "The Right arrow key does the same when no text field has focus. "
+        "Needs Connect. A move by hand ends a Go or Patrol on its way."
+    ),
+    "Step": (
+        "How far one arrow press or move button turns the camera: 5 to 80 "
+        "motor steps, in fives. Kept on this PC for the next start; nothing "
+        "is sent to the camera until you move it. When you let go, the "
+        "arrow keys move the camera again."
+    ),
+    "Set password": (
+        "Changes the camera's own login password to New password; Confirm "
+        "must match. Needs Connect. The current password is the one in "
+        "Password, or the one Connect used. The next Connect needs the new "
+        "password. Browsers on the browser page are signed out. No password "
+        "is stored on this PC."
+    ),
+    "Picture only": (
+        "Hides the control panels so the picture fills the window. "
+        "Double-click the picture or press Esc to show them again. Kept for "
+        "the next start. Nothing changes on the camera."
+    ),
+    "Motion alert": (
+        "Beeps on this PC and shows the time in the title when the live "
+        "picture changes enough to draw the motion box, at most once in 30 "
+        "seconds. Needs Watch on. Marked zones do not count. Kept for the "
+        "next start. Nothing is sent to the camera."
+    ),
+    "Edit zones": (
+        "While ticked, drag on the picture to mark the parts motion ignores, "
+        "such as a window or a TV. A drag that starts on a mark clears "
+        "marks, and Delete clears them all. The zones are kept in the "
+        "settings on this PC; the camera's own motion detection is not "
+        "changed. They belong to the picture: after a pan, mark them again."
+    ),
+    "Brighten": (
+        "Brightens a dark picture in this window and on the browser page "
+        "only. Motion, snapshots, Save and the copies keep the camera's own "
+        "picture. Kept for the next start. Nothing is sent to the camera."
+    ),
+    "Auto": (
+        "Night vision as the camera's own light sensor decides. On this "
+        "camera it turns night vision on in a lit room. Sent to the camera "
+        "at once; needs Connect."
+    ),
+    "PC": (
+        "This PC decides night vision from the live picture and sends each "
+        "switch to the camera. Needs Connect, Watch on and this window "
+        "open: when it closes, the camera keeps the last mode. Set dark "
+        "level fits it to your room. Kept for the next start."
+    ),
+    "Off": (
+        "Night vision off: the camera stays in colour, even in the dark. "
+        "Sent to the camera at once; needs Connect."
+    ),
+    "On": (
+        "Night vision on, day and night. Sent to the camera at once; needs "
+        "Connect. Night vision runs at about 15 fps against 25 in colour."
+    ),
+    "Frame rate first": (
+        "Asks the camera to keep the frame rate up in low light rather than "
+        "lower the noise. Needs Connect: it is sent only when you tick or "
+        "untick it, and kept for the next start only when the camera takes "
+        "it. The status line says whether the camera kept it."
+    ),
+    "Set dark level": (
+        "Measures this room's light and makes it the level at which PC "
+        "turns night vision on. Press it when the room is as dark as it gets "
+        "before you want night vision. Needs Connect, Watch on and the "
+        "camera still. The camera turns to colour for a few seconds. The "
+        "level is kept on this PC. A room brighter than 100 is refused."
+    ),
+    "Flip picture": (
+        "Flips the picture on the camera itself, not only in this window. "
+        "Sent at once, with the 50 or 60 Hz choice; needs Connect."
+    ),
+    "Mute": (
+        "Mutes the camera's microphone on the camera itself, whatever the "
+        "Microphone level. Sent at once; needs Connect."
+    ),
+    "Copy to this PC": (
+        "Saves the camera's live stream as video files in the Folder on "
+        "this PC, one file per Increment. Copies older than 30 days are "
+        "deleted, and the oldest sooner when the drive has under 20 GB "
+        "free. Needs Connect and ffmpeg. With Watch on, the copy comes from "
+        "the same stream, and a change restarts the picture for a few "
+        "seconds. The SD card keeps its own record. Kept for the next start."
+    ),
+    "Folder": (
+        "Chooses the folder on this PC where Copy to this PC saves video and "
+        "Footage reads it. The next copy uses it. Kept for the next start."
+    ),
+    "Stop": (
+        "Ends this move and any Patrol. The camera still finishes the step "
+        "it was sent, so where it points is not known afterwards until Find "
+        "corner. Closing this window does the same."
+    ),
     "Position": (
         "Where the camera points, in motor steps: pan from the left stop, "
         "tilt up from the bottom stop. While it turns, worked out from the "
@@ -398,9 +607,9 @@ class BusyNotice:
             justify="center",
         ).grid(row=0, column=0)
         if on_stop is not None:
-            ttk.Button(self.window, text="Stop", command=on_stop).grid(
-                row=1, column=0, pady=(0, 14)
-            )
+            stop = ttk.Button(self.window, text="Stop", command=on_stop)
+            stop.grid(row=1, column=0, pady=(0, 14))
+            HoverTip(stop, TIPS["Stop"])
         self.window.update_idletasks()
         width = max(self.window.winfo_reqwidth(), 260)
         height = max(self.window.winfo_reqheight(), 90)
@@ -1121,37 +1330,41 @@ class Viewer:
         self._field(camera, 1, "Username", self.username, False)
         password = self._field(camera, 2, "Password", self.password, True)
         password.bind("<Return>", self._enter_connect)
-        ttk.Button(camera, text="Connect", command=self.connect).grid(
-            row=3, column=1, sticky="sew", pady=(8, 0)
-        )
-        ttk.Button(
-            camera, text="Settings", command=self._open_settings
-        ).grid(row=3, column=0, sticky="sew", pady=(8, 0), padx=(0, 8))
-        ttk.Checkbutton(
+        button = ttk.Button(camera, text="Connect", command=self.connect)
+        button.grid(row=3, column=1, sticky="sew", pady=(8, 0))
+        self._tip(button, TIPS["Connect"])
+        button = ttk.Button(camera, text="Settings", command=self._open_settings)
+        button.grid(row=3, column=0, sticky="sew", pady=(8, 0), padx=(0, 8))
+        self._tip(button, TIPS["Settings"])
+        box = ttk.Checkbutton(
             camera,
             text="Browser page for other devices (plain HTTP)",
             variable=self.browser_lan,
             command=self._apply_browser_lan,
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        )
+        box.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._tip(box, TIPS["Browser page"])
         picture = ttk.LabelFrame(controls, text="Picture", padding=8)
         picture.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
         for column in range(3):
             picture.columnconfigure(column, weight=1, uniform="act")
-        ttk.Button(picture, text="Snapshot", command=self.snapshot).grid(
-            row=0, column=0, sticky="ew", padx=(0, 4)
-        )
-        ttk.Button(picture, text="Save", command=self.save).grid(
-            row=0, column=1, sticky="ew", padx=4
-        )
-        ttk.Checkbutton(
+        button = ttk.Button(picture, text="Snapshot", command=self.snapshot)
+        button.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self._tip(button, TIPS["Snapshot"])
+        button = ttk.Button(picture, text="Save", command=self.save)
+        button.grid(row=0, column=1, sticky="ew", padx=4)
+        self._tip(button, TIPS["Save"])
+        box = ttk.Checkbutton(
             picture,
             text="Watch",
             variable=self.watch,
             command=self._toggle_watch,
-        ).grid(row=0, column=2, sticky="ew", padx=(4, 0))
-        ttk.Button(picture, text="Footage", command=self._open_footage).grid(
-            row=2, column=0, sticky="ew", pady=(8, 0)
         )
+        box.grid(row=0, column=2, sticky="ew", padx=(4, 0))
+        self._tip(box, TIPS["Watch"])
+        button = ttk.Button(picture, text="Footage", command=self._open_footage)
+        button.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self._tip(button, TIPS["Footage"])
         size = ttk.Combobox(
             picture,
             textvariable=self.picture,
@@ -1170,35 +1383,30 @@ class Viewer:
         ).grid(row=2, column=2, sticky="w", pady=(8, 0))
         pad = ttk.Frame(picture)
         pad.grid(row=1, column=0, columnspan=2, pady=(8, 0))
-        # One line: a taller middle row takes height from the picture.
-        steps = ttk.Combobox(
-            pad,
-            textvariable=self.move_step,
-            values=[f"Step {n}" for n in MOVE_STEPS],
-            state="readonly",
-            width=8,
-        )
-        steps.grid(row=1, column=1)
-        steps.bind("<<ComboboxSelected>>", lambda _event: self._apply_step())
         spots = ttk.Frame(picture)
         spots.grid(row=1, column=2, sticky="nw", pady=(8, 0))
         for slot in range(1, POSITION_SLOTS + 1):
-            ttk.Button(
+            button = ttk.Button(
                 spots,
                 text=f"Go {slot}",
                 width=5,
                 command=lambda number=slot: self.go_position(number),
-            ).grid(row=(slot - 1) // 2, column=(slot - 1) % 2, padx=2, pady=2)
+            )
+            button.grid(row=(slot - 1) // 2, column=(slot - 1) % 2, padx=2, pady=2)
+            self._tip(button, TIPS["Go"].format(slot=slot))
         self._store_button = ttk.Button(
             spots, text="Store", width=5, command=self._store_menu
         )
         self._store_button.grid(row=2, column=0, padx=2, pady=1)
-        ttk.Checkbutton(
+        self._tip(self._store_button, TIPS["Store"])
+        box = ttk.Checkbutton(
             spots,
             text="Patrol",
             variable=self.patrol,
             command=self._apply_patrol,
-        ).grid(row=2, column=1, padx=2, pady=1, sticky="w")
+        )
+        box.grid(row=2, column=1, padx=2, pady=1, sticky="w")
+        self._tip(box, TIPS["Patrol"])
         for row, (text, command) in enumerate(
             (
                 ("Find corner", self.find_corner),
@@ -1209,17 +1417,43 @@ class Viewer:
         ):
             # Two by two beside Store: a column of four would be taller
             # than the rows of Go and Store and take height from the picture.
-            ttk.Button(spots, text=text, width=11, command=command).grid(
+            button = ttk.Button(spots, text=text, width=11, command=command)
+            button.grid(
                 row=row // 2,
                 column=2 + row % 2,
                 padx=(8 if row % 2 == 0 else 2, 2),
                 pady=2,
                 sticky="ew",
             )
-        self._move(pad, 0, 1, "Up", 0, 1)
-        self._move(pad, 1, 0, "Left", -1, 0)
-        self._move(pad, 1, 2, "Right", 1, 0)
-        self._move(pad, 2, 1, "Down", 0, -1)
+            self._tip(button, TIPS[text])
+        # The step, under those four, beside Store and Patrol: a row of its
+        # own would take height from the picture (#213).
+        step = ttk.Frame(spots)
+        step.grid(row=2, column=2, columnspan=2, padx=(8, 2), pady=1, sticky="ew")
+        step.columnconfigure(1, weight=1)
+        shown = ttk.Label(step, textvariable=self.move_step, width=7)
+        shown.grid(row=0, column=0, sticky="w")
+        # The slider counts places in MOVE_STEPS, so a click in the trough
+        # moves one place, 5 steps.
+        self._step_slider = ttk.Scale(
+            step,
+            from_=0,
+            to=len(MOVE_STEPS) - 1,
+            value=MOVE_STEPS.index(self._step_size()),
+            takefocus=0,
+            command=self._slide_step,
+        )
+        self._step_slider.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        # Saved once, when the slider is let go. It never keeps the keys:
+        # the arrows move the camera, not the slider.
+        self._step_slider.bind("<ButtonRelease>", lambda _event: self._apply_step())
+        self._step_slider.bind("<FocusIn>", lambda _event: self.stage.focus_set())
+        self._tip(shown, TIPS["Step"])
+        self._tip(self._step_slider, TIPS["Step"])
+        self._tip(self._move(pad, 0, 1, "Up", 0, 1), TIPS["Up"])
+        self._tip(self._move(pad, 1, 0, "Left", -1, 0), TIPS["Left"])
+        self._tip(self._move(pad, 1, 2, "Right", 1, 0), TIPS["Right"])
+        self._tip(self._move(pad, 2, 1, "Down", 0, -1), TIPS["Down"])
         for row, col, text, tip, x, y in DIAGONALS:
             self._tip(self._move(pad, row, col, text, x, y), tip)
         # Where the camera points, in the middle of the pad (#207).
@@ -1244,9 +1478,11 @@ class Viewer:
         secret.columnconfigure(1, weight=1)
         self._field(secret, 0, "New password", self.new_password, True)
         self._field(secret, 1, "Confirm", self.confirm_password, True)
-        ttk.Button(
+        button = ttk.Button(
             secret, text="Set password", command=self.change_password
-        ).grid(row=2, column=1, sticky="ew", pady=(8, 0))
+        )
+        button.grid(row=2, column=1, sticky="ew", pady=(8, 0))
+        self._tip(button, TIPS["Set password"])
         self._hardware_form(bottom)
         line = ttk.Frame(self.root, padding=(12, 7))
         line.grid(row=3, column=0, sticky="ew")
@@ -1254,30 +1490,20 @@ class Viewer:
         ttk.Label(line, textvariable=self.status).grid(
             row=0, column=0, sticky="ew"
         )
-        ttk.Checkbutton(
-            line,
-            text="Picture only",
-            variable=self.picture_only,
-            command=self._apply_view,
-        ).grid(row=0, column=1, sticky="e")
-        ttk.Checkbutton(
-            line,
-            text="Motion alert",
-            variable=self.motion_alert,
-            command=self._apply_alert,
-        ).grid(row=0, column=2, sticky="e", padx=(10, 0))
-        ttk.Checkbutton(
-            line,
-            text="Edit zones",
-            variable=self.edit_zones,
-            command=self._apply_zone_edit,
-        ).grid(row=0, column=3, sticky="e", padx=(10, 0))
-        ttk.Checkbutton(
-            line,
-            text="Brighten",
-            variable=self.brighten,
-            command=self._apply_brighten,
-        ).grid(row=0, column=4, sticky="e", padx=(10, 0))
+        for column, (text, variable, command) in enumerate(
+            (
+                ("Picture only", self.picture_only, self._apply_view),
+                ("Motion alert", self.motion_alert, self._apply_alert),
+                ("Edit zones", self.edit_zones, self._apply_zone_edit),
+                ("Brighten", self.brighten, self._apply_brighten),
+            ),
+            start=1,
+        ):
+            box = ttk.Checkbutton(
+                line, text=text, variable=variable, command=command
+            )
+            box.grid(row=0, column=column, sticky="e", padx=(0 if column == 1 else 10, 0))
+            self._tip(box, TIPS[text])
         self._panels = (controls, bottom)
         self.stage.bind("<Double-Button-1>", self._toggle_view)
         self.stage.bind("<MouseWheel>", self._wheel)
@@ -1461,32 +1687,40 @@ class Viewer:
         for column, (text, value) in enumerate(
             (("Auto", "auto"), ("PC", "pc"), ("Off", "day"), ("On", "night"))
         ):
-            ttk.Radiobutton(
+            choice = ttk.Radiobutton(
                 choices,
                 text=text,
                 value=value,
                 variable=self.night,
                 command=self._apply_night,
-            ).grid(row=0, column=column, sticky="w", padx=(0, 6))
+            )
+            choice.grid(row=0, column=column, sticky="w", padx=(0, 6))
+            self._tip(choice, TIPS[text])
         extra = ttk.Frame(night)
         extra.grid(row=1, column=1, sticky="w", padx=(8, 0))
-        ttk.Checkbutton(
+        box = ttk.Checkbutton(
             extra,
             text="Frame rate first",
             variable=self.frame_rate,
             command=self._apply_frame_rate,
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Button(
+        )
+        box.grid(row=0, column=0, sticky="w")
+        self._tip(box, TIPS["Frame rate first"])
+        button = ttk.Button(
             extra,
             text="Set dark level",
             command=self._calibrate_night,
-        ).grid(row=0, column=1, sticky="w", padx=(6, 0))
-        ttk.Checkbutton(
+        )
+        button.grid(row=0, column=1, sticky="w", padx=(6, 0))
+        self._tip(button, TIPS["Set dark level"])
+        box = ttk.Checkbutton(
             left,
             text="Flip picture",
             variable=self.flip,
             command=self._apply_misc,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        )
+        box.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self._tip(box, TIPS["Flip picture"])
         power = ttk.Combobox(
             left,
             textvariable=self.flicker,
@@ -1502,12 +1736,14 @@ class Viewer:
             wraplength=220,
         ).grid(row=2, column=1, sticky="w", padx=(8, 0))
         self._scale(left, 3, "Microphone", self.mic_level, "mic")
-        ttk.Checkbutton(
+        box = ttk.Checkbutton(
             left,
             text="Mute",
             variable=self.mic_mute,
             command=self._apply_mic,
-        ).grid(row=4, column=0, columnspan=2, sticky="w")
+        )
+        box.grid(row=4, column=0, columnspan=2, sticky="w")
+        self._tip(box, TIPS["Mute"])
         self._scale(left, 5, "Speaker", self.speaker_level, "speaker")
         ttk.Label(left, textvariable=self.disk_label).grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(4, 0)
@@ -1553,15 +1789,19 @@ class Viewer:
         copy_row.grid(
             row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0)
         )
-        ttk.Checkbutton(
+        box = ttk.Checkbutton(
             copy_row,
             text="Copy to this PC",
             variable=self.copy_pc,
             command=self._apply_copy,
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Button(
+        )
+        box.grid(row=0, column=0, sticky="w")
+        self._tip(box, TIPS["Copy to this PC"])
+        button = ttk.Button(
             copy_row, text="Folder", command=self._choose_folder
-        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        )
+        button.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self._tip(button, TIPS["Folder"])
         ttk.Label(copy_row, text="Increment").grid(
             row=0, column=2, sticky="w", padx=(8, 0)
         )
@@ -2985,9 +3225,20 @@ class Viewer:
         size = self._step_size()
         self.nudge(x * size, y * size)
 
+    def _slide_step(self, value: str) -> None:
+        """Show the step under the slider, on a whole place: 5 apart."""
+        place = min(max(round(float(value)), 0), len(MOVE_STEPS) - 1)
+        if float(value) != place:
+            self._step_slider.set(place)
+        self.move_step.set(f"Step {MOVE_STEPS[place]}")
+
     def _apply_step(self) -> None:
         size = self._step_size()
         self.move_step.set(f"Step {size}")
+        self._step_slider.set(MOVE_STEPS.index(size))
+        # Give the keys back to the picture, saved or not: arrows on the
+        # slider would change the step, not move the camera.
+        self.stage.focus_set()
         try:
             save_config(
                 self.config_file,
@@ -2998,9 +3249,6 @@ class Viewer:
         except (OSError, ValueError) as exc:
             self.status.set(_status_text(exc))
             return
-        # Give the keys back to the picture: arrows in the box would
-        # change the step, not move the camera.
-        self.stage.focus_set()
         self.status.set(f"Arrows move {size} steps")
 
     def go_position(
