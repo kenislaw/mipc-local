@@ -158,9 +158,18 @@ class LeadTests(unittest.TestCase):
         # Before PICTURE_SOONEST_S the picture cannot show the press: a
         # picture that changes is the room, not the turn (#238 review).
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
-        for now in (0.2, 0.27, 0.34):
+        for now in (0.04, 0.09, 0.14):
             self.lead.look(self.base, now)
-        self.assertTrue(self.lead.look(view(310, 120), 0.41))
+        self.assertTrue(self.lead.look(view(310, 120), 0.19))
+
+    def test_a_turn_that_shows_soon_after_the_press_is_held(self) -> None:
+        # The camera's turn reaches the PC 0.15 to 0.27 s after the send,
+        # and the decoder gives each frame out as it comes (#258): its
+        # blurred pictures are held then too, not from 0.8 s only.
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        for now in (0.07, 0.13, 0.2):
+            self.lead.look(self.base, now)
+        self.assertFalse(self.lead.look(view(310, 120), 0.27))
 
     def test_a_second_turn_is_held_after_a_long_one(self) -> None:
         # A turn longer than the hold is shown as it comes; once the
