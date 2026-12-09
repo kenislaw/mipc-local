@@ -144,16 +144,17 @@ SD_HELP = (
     "until Mount. No orange on a continuous record. "
     "No debounce, PIR, or alarm jack."
 )
-# The diagonal buttons: row, column in the pad, text, tip, and the move.
 # What every move button and arrow key does besides its own direction
 # (#212, #217, #224).
 MOVE_NOTE = (
-    " It moves on press, not release. The picture slides at once by the turn "
-    "to come, then the camera's own picture, about 1.2 s behind, takes over; "
-    "that needs the picture scale from Measure range. A press that turns an "
-    "axis back the other way adds 2 pan or 3 tilt steps for the gears' play, "
-    "so it turns about what was asked."
+    " It moves on press, not release. With Watch on and the picture scale "
+    "from Measure range, the picture slides at once by the turn to come (at "
+    "most 0.4 of the picture, and not while Edit zones is ticked), then the "
+    "camera's own picture, about 1.2 s behind, takes over. On each axis that "
+    "turns back the other way, a press adds 2 steps of pan or 3 of tilt for "
+    "the gears' play, so it turns about what was asked."
 )
+# The diagonal buttons: row, column in the pad, text, tip, and the move.
 DIAGONALS = (
     (0, 0, "Up-left", "Up and left together, one Step each way. The Home key does the same. Needs Connect." + MOVE_NOTE, -1, 1),
     (0, 2, "Up-right", "Up and right together, one Step each way. The Page Up key does the same. Needs Connect." + MOVE_NOTE, 1, 1),
@@ -219,7 +220,9 @@ TIPS = {
         "correction that turns an axis back adds the gears' play. When "
         "two Gos in a row from a confirmed place need the same correction "
         "(Track off), the corrected place is kept as the stored position. "
-        "Long flat moves teach the pan speed, so later Gos wait less. "
+        "Once three flat moves of 100 pan steps or more have been seen (Watch "
+        "on, after Measure range), they set the pan speed, kept on this PC; "
+        "it is usually faster than Measure range's, so later Gos wait less. "
         "Needs Connect and Store first. A Go by hand ends Patrol."
     ),
     "Store": (

@@ -127,10 +127,23 @@ class MoveNoteTests(unittest.TestCase):
     def test_the_move_note_says_what_the_code_does(self) -> None:
         # The tip's numbers come from the code: a change there must show
         # here (#224).
-        from mipc_local.app import DIAGONALS, MOVE_NOTE, PICTURE_LAG_S, SLACK_STEPS, TIPS
+        from mipc_local.app import (
+            DIAGONALS,
+            LEAD_MOST,
+            MOVE_NOTE,
+            PICTURE_LAG_S,
+            SLACK_STEPS,
+            SPEED_FROM_STEPS,
+            SPEED_LEAST_SEEN,
+            TIPS,
+        )
 
-        self.assertIn(f"adds {SLACK_STEPS[0]} pan or {SLACK_STEPS[1]} tilt steps", MOVE_NOTE)
+        self.assertIn(f"adds {SLACK_STEPS[0]} steps of pan or {SLACK_STEPS[1]} of tilt", MOVE_NOTE)
         self.assertIn(f"about {PICTURE_LAG_S} s behind", MOVE_NOTE)
+        self.assertIn(f"at most {LEAD_MOST} of the picture", MOVE_NOTE)
+        self.assertIn(f"{SPEED_FROM_STEPS} pan steps or more", TIPS["Go"])
+        self.assertEqual(SPEED_LEAST_SEEN, 3)
+        self.assertIn("three flat moves", TIPS["Go"])
         for name in ("Up", "Down", "Left", "Right"):
             self.assertTrue(TIPS[name].endswith(MOVE_NOTE), name)
         for diagonal in DIAGONALS:
