@@ -98,6 +98,11 @@ def picture_only(data: dict) -> bool:
     return data.get("picture_only") is True
 
 
+def brighten(data: dict) -> bool:
+    """Dark, flat pictures are stretched on screen: on unless turned off."""
+    return data.get("brighten") is not False
+
+
 def motion_alert(data: dict) -> bool:
     return data.get("motion_alert") is True
 
@@ -296,6 +301,8 @@ def load_config(path) -> dict:
         loaded["picture_only"] = True
     if motion_alert(data):
         loaded["motion_alert"] = True
+    if not brighten(data):
+        loaded["brighten"] = False
     zones = motion_zones(data)
     if zones:
         loaded["motion_ignore"] = zone_rows(zones)
@@ -357,6 +364,7 @@ def save_config(
     night_pc: bool | None = None,
     frame_rate: bool | None = None,
     levels: tuple[int, int] | None = None,
+    bright: bool | None = None,
 ) -> None:
     file = Path(path)
     try:
@@ -394,6 +402,10 @@ def save_config(
         only_picture = picture_only(previous)
     if only_picture is True:
         payload["picture_only"] = True
+    if bright is None:
+        bright = brighten(previous)
+    if bright is False:
+        payload["brighten"] = False
     if alert is None:
         alert = motion_alert(previous)
     if alert is True:

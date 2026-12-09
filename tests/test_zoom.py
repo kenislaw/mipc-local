@@ -317,12 +317,18 @@ class ViewerZoomTests(unittest.TestCase):
             return real(image, size, resample, *args, **kwargs)
 
         with mock.patch.object(PilImage.Image, "resize", spy):
-            for box, zoom in (((2560, 1440), 1.0), ((1920, 1080), 1.5), ((1280, 720), 1.0)):
+            for box, zoom in (
+                ((2560, 1440), 1.0),
+                ((1920, 1080), 1.5),
+                ((1280, 720), 1.0),
+                ((640, 360), 1.0),
+            ):
                 with mock.patch.object(self.viewer, "_box", return_value=box):
                     self.viewer._zoom = zoom
                     self.viewer._draw()
-        # 2x whole: nearest; 2.25x: bilinear; camera size: no resize.
-        self.assertEqual(seen, [PilImage.NEAREST, PilImage.BILINEAR])
+        # 2x whole: nearest; 2.25x: bicubic, sharper edges (#201); camera
+        # size: no resize; smaller: bilinear.
+        self.assertEqual(seen, [PilImage.NEAREST, PilImage.BICUBIC, PilImage.BILINEAR])
         self.assertIs(self.viewer._picture, picture)
 
     def test_saved_picture_is_whole(self) -> None:
