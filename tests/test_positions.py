@@ -1356,6 +1356,147 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertLess(sum(call[1] for call in self.camera.calls[:-1]), 200)
         self.assertIsNone(self.viewer._route)
 
+    def test_stop_after_a_tilt_press_leaves_half_a_second(self) -> None:
+        # A tilt press, counted at Measure range's speed, still turning when
+        # a long Go starts. Its pieces are paced from when the camera may be
+        # free at the fastest, not from the count's wait cut by the pan's
+        # ratio, which sent them a second early (#234).
+        self._pieces_on()
+        self._line_camera()
+        self.viewer._speed = (43.15, 28.62)
+        self.viewer.nudge(0, 40)
+        self.viewer._spots = {1: (250, 140)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.clock >= 2.0)
+        stopped = self.clock
+        self.viewer.stop_route()
+        self.drain()
+        self.assertLessEqual(self.camera.busy_until - stopped, FEED_PIECE_S + FEED_AHEAD_S + 0.1)
+        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
+
+    def test_pieces_near_one_in_three_are_timed_by_their_own_slope(self) -> None:
+        # A line just flatter than 1 in 3 cuts into pieces of which half
+        # are steeper: the camera turns those at the tilt's speed. Each
+        # piece is timed at the slower of its share and its own line, so
+        # Stop leaves little and the count is never short (#234).
+        self._pieces_on()
+        self._line_camera()
+        self.viewer._spots = {1: (220, 139)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.clock >= 2.0)
+        stopped = self.clock
+        self.viewer.stop_route()
+        self.drain()
+        # The piece turning and one sent before it ends: one steep piece of
+        # (20, 7) is 0.7 s.
+        self.assertLessEqual(self.camera.busy_until - stopped, 0.7 + FEED_AHEAD_S + 0.1)
+        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
+
+    def test_a_long_move_is_never_counted_free_before_the_camera(self) -> None:
+        # The same line, run to the end: when its last piece goes out, the
+        # count's end is not before the camera's (#234).
+        self._pieces_on()
+        sends = self._line_camera()
+        self.viewer._spots = {1: (220, 139)}
+        self.viewer.go_position(1)
+        last = len(sends)
+        free = []
+        while self.queue and self.viewer._route is not None:
+            self.drain(until=lambda: len(sends) > last or self.viewer._route is None)
+            last = len(sends)
+            free.append(self.viewer._free_at - self.camera.busy_until)
+        self.assertEqual(self.camera.at, (220, 139))
+        self.assertGreaterEqual(min(free), -0.01)
+
+    def test_a_piece_out_while_its_step_settles_feeds_only_the_next_step(self) -> None:
+        # The last piece of a step goes out while that step settles and the
+        # next step starts its own pieces: only the next step's feed sends
+        # them, not a second one left from the piece (#232 review, #234).
+        # Find corner: the move into the stops, then the raise, both long.
+        self._pieces_on()
+        sends = self._line_camera(far=(465, 200))
+        real = self.viewer._camera_call
+        seen = {"done": False}
+
+        def call(fn):
+            route = self.viewer._route
+            last = route is not None and route.get("feed") == []
+            value = real(fn)
+            if last and not seen["done"]:
+                seen["done"] = True
+                step = route["step"]
+                self.drain(
+                    until=lambda: self.viewer._route is None
+                    or (self.viewer._route["step"] != step and self.viewer._route.get("feed"))
+                )
+            return value
+
+        self.viewer._camera_call = call
+        self.viewer.find_corner()
+        self.drain()
+        self.assertTrue(seen["done"])
+        self.assertIsNone(self.viewer._route)
+        self.assertEqual(self.camera.at[0], 0)
+        # One feed sends one piece at a time: a second would send them in
+        # pairs, at the same moment.
+        times = [at for at, _busy, _ in sends]
+        self.assertGreater(min(b - a for a, b in zip(times, times[1:])), 0.01)
+
+    def test_a_go_after_stop_is_paced_from_what_was_sent(self) -> None:
+        # Stop leaves the camera only what was sent: the next Go's pieces
+        # go out without a break, not paced behind the pieces never sent
+        # (#234).
+        self._pieces_on()
+        sends = self._line_camera()
+        self.viewer._spots = {1: (600, 100), 2: (100, 100)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.clock >= 1.0)
+        self.viewer.stop_route()
+        first = len(sends)
+        self.viewer.go_position(2)
+        pieces = 1 + len(self.viewer._route.get("feed") or [])
+        self.drain(until=lambda: self.viewer._route is None)
+        later = sends[first : first + pieces]
+        self.assertGreater(len(later), 3)
+        self.assertTrue(all(at < busy for at, busy, _ in later[1:]))
+
+    def _judged_once_all_pieces_are_out(self, live: bool) -> None:
+        # A tilt speed learned too high ends a step's wait before its last
+        # piece goes out: the step is judged only once every piece is out
+        # (#232 review, #234). The waits are cut short here, and the
+        # picture never shows motion, so that the pieces outlast them.
+        self._pieces_on()
+        self._line_camera()
+        self.viewer._speed = (70.0, 120.0)
+        self.live = live
+        if not live:
+            self.viewer._frame_at = -100.0
+        self.camera.motion = lambda: 0
+        left: list[object] = []
+        real = self.viewer._settled
+
+        def settled(gen, moved, judged=True):
+            route = self.viewer._route
+            left.append(route.get("feed") if route is not None else None)
+            return real(gen, moved, judged)
+
+        self.viewer._settled = settled
+        with mock.patch.multiple(
+            app_module, BLIND_WAIT_S=0.1, SETTLE_MIN_S=0.1, SEEN_MIN_S=0.1
+        ), mock.patch.object(self.viewer, "_step_wait", lambda _step: 0.1):
+            self.viewer._spots = {1: (100, 190)}
+            self.viewer.go_position(1)
+            self.drain(limit=20.0, until=lambda: self.viewer._route is None)
+        # Judged at least once, and never with pieces still to send.
+        self.assertTrue(left)
+        self.assertFalse(any(left))
+
+    def test_a_step_without_the_picture_is_judged_once_all_its_pieces_are_out(self) -> None:
+        self._judged_once_all_pieces_are_out(live=False)
+
+    def test_a_step_with_the_picture_is_judged_once_all_its_pieces_are_out(self) -> None:
+        self._judged_once_all_pieces_are_out(live=True)
+
     def test_short_steep_or_odd_moves_teach_nothing(self) -> None:
         self.viewer._speed = (43.15, 28.62)
         for step, motion in (
