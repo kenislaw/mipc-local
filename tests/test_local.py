@@ -1542,6 +1542,39 @@ class HardwareTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
+    def test_connect_forgets_which_way_the_gears_were_turned(self):
+        # A new session may be another camera, or this one moved by hand
+        # or by the vendor app: no slack on the first press (#203).
+        import tkinter as tk
+
+        from mipc_local.app import Viewer
+
+        class Fake:
+            def __init__(self, host, username, password):
+                self.host = host
+
+            def connect(self):
+                return "abc"
+
+            def snapshot(self):
+                return tiny_jpeg()
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                view = Viewer(root, session_factory=Fake, config_file=Path(folder) / "config.json")
+                view.watch.set(False)
+                view._last_way = [1, -1]
+                view.host.set("192.168.1.20")
+                view.username.set("admin")
+                view.password.set("secret")
+                view.connect()
+                self.assertEqual(view.status.get(), "Connected")
+                self.assertEqual(view._last_way, [0, 0])
+        finally:
+            root.destroy()
+
     def test_window_connects_without_network(self):
         import tkinter as tk
 
