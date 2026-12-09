@@ -508,6 +508,22 @@ def _more(waiting: int, press: int) -> int:
     return max(-cap, min(cap, waiting + press))
 
 
+class RouteError(RuntimeError):
+    """Why a move ended, in the viewer's own words: safe for moves.log."""
+
+
+def _log_reason(exc: BaseException) -> str:
+    """The reason a move ended, for moves.log (#218): the viewer's own
+    words, or an OS error's text without its file name. A camera error
+    carries the request URL with the address and serial, and a save error
+    the user's path: those keep their kind only."""
+    if isinstance(exc, RouteError):
+        return _status_text(exc)
+    if isinstance(exc, OSError) and exc.strerror:
+        return exc.strerror
+    return ""
+
+
 def _status_text(exc: BaseException) -> str:
     plain = _transport_text(exc)
     if plain is not None:
@@ -989,6 +1005,11 @@ HAND_AHEAD_S = 0.4
 HAND_POLL_MS = 50
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
+# A seek step waits this long for a stalled picture before it gives up:
+# the stream stopped for 1.8 s at 2026-12-08 22:07:04 and ended a Measure
+# range (#218). Under STALE_S, so the share meter keeps the frame from
+# before the stall and the step's motion still shows when it comes back.
+SEEK_STALL_S = 3.0
 # Out steps this large together must show in the picture, or the
 # Go reports that the camera did not move (#142).
 MOVED_UNITS = 30
@@ -3623,9 +3644,14 @@ class Viewer:
             max(self._step_wait(route.get("step") or (0, 0)), self._turn_left() + SETTLE_MIN_S)
         )
         self._close_route_busy()
-        # The kind only: a camera error carries the request URL, with the
-        # camera's address and serial, and a save error the user's path.
-        self._log_move(f"end {type(exc).__name__ if exc else 'stopped'}")
+        # The kind, and the reason only where it holds no address, serial
+        # or path (#218).
+        reason = _log_reason(exc) if exc else ""
+        self._log_move(
+            (f"end {type(exc).__name__}" + (f": {reason}" if reason else ""))
+            if exc
+            else "end stopped"
+        )
         if self._aim.far is None:
             # A calibration that did not finish keeps the range it had.
             self._aim.far = route["old_far"]
@@ -3980,13 +4006,15 @@ class Viewer:
         if not self._live():
             if route["phase"] == "seek":
                 # A stop is only seen in the picture: without it every
-                # step would look like a move, into the stop.
-                self._route_end(
-                    route,
-                    RuntimeError("the picture is gone. Tick Watch and try again"),
-                )
-                return
-            if waited >= max(BLIND_WAIT_S, least):
+                # step would look like a move, into the stop. A short
+                # stall of the stream is waited out (#218).
+                if now - self._frame_at >= SEEK_STALL_S:
+                    self._route_end(
+                        route,
+                        RouteError("the picture is gone. Tick Watch and try again"),
+                    )
+                    return
+            elif waited >= max(BLIND_WAIT_S, least):
                 route["took"] = waited
                 self._settled(gen, True, judged=False)
                 return
@@ -4087,7 +4115,7 @@ class Viewer:
             if route["count"] >= CAL_MAX_STEPS:
                 self._route_end(
                     route,
-                    RuntimeError(
+                    RouteError(
                         "no stop found. Something in the picture may keep "
                         "moving: try again when the room is still"
                     ),
@@ -4164,7 +4192,7 @@ class Viewer:
         if reach <= 0:
             self._route_end(
                 route,
-                RuntimeError(
+                RouteError(
                     f"no movement seen turning {item.removeprefix('seek_')}. "
                     "Check that Watch shows the room, then try again"
                 ),
