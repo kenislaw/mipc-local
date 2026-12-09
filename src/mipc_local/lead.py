@@ -15,7 +15,7 @@ picture never shows (a stop, a lost picture) stops leading
 A press turns 0.8 to 1.3 times its guess, so the picture is also looked
 for past the path's end. When the lead ends, what is left between the
 shown picture and the camera's, short of the end or past it, is glided
-out over ``GLIDE_S``, not jumped (#230).
+out over ``GLIDE_S`` or longer, not jumped (#230).
 """
 
 from __future__ import annotations
@@ -50,6 +50,9 @@ REACH_PX = 40.0
 # one frame: the camera's picture rarely lands exactly where the press
 # said (#230).
 GLIDE_S = 0.35
+# A longer glide takes this many thumbnail pixels a second on average, so
+# a long held arrow's overshoot is not one lurch (#233 review).
+GLIDE_RATE = 15.0
 # How far past the path's end the picture is looked for: a part of all
 # that was pressed since the lead began, and at least this many
 # thumbnail pixels. A match there must be as clear as leaving the start:
@@ -87,9 +90,10 @@ class _Move:
 
 
 def _ease(part: float) -> float:
-    """0 to 1: fast at first, gentle at the end."""
+    """0 to 1: gentle at both ends, so the shown picture starts from
+    standing and stops without a jolt."""
     part = min(1.0, max(0.0, part))
-    return 1 - (1 - part) ** 3
+    return part * part * (3 - 2 * part)
 
 
 class Lead:
@@ -102,6 +106,7 @@ class Lead:
         """Back to the camera's picture at once: no lead, no glide."""
         self.glide_from: Shift = (0.0, 0.0)
         self.glide_at = -math.inf
+        self.glide_s = GLIDE_S
         self._forget()
 
     def _forget(self) -> None:
@@ -129,12 +134,12 @@ class Lead:
     def turning(self, now: float) -> bool:
         """Whether the shown picture still slides: the motor's turn by its
         speed, or a glide."""
-        return self._sent(now) < self._total() - 1e-9 or now - self.glide_at < GLIDE_S
+        return self._sent(now) < self._total() - 1e-9 or now - self.glide_at < self.glide_s
 
     def _glide_now(self, now: float) -> Shift:
         if self.glide_from == (0.0, 0.0):
             return (0.0, 0.0)
-        part = (now - self.glide_at) / GLIDE_S
+        part = (now - self.glide_at) / self.glide_s
         if part >= 1 - 1e-9:
             self.glide_from = (0.0, 0.0)
             return (0.0, 0.0)
@@ -165,6 +170,7 @@ class Lead:
         glide = self._glide_now(now)
         self.glide_from = (lead[0] + glide[0], lead[1] + glide[1])
         self.glide_at = now
+        self.glide_s = max(GLIDE_S, math.hypot(*self.glide_from) / GLIDE_RATE)
         self._forget()
 
     def press(
@@ -233,7 +239,7 @@ class Lead:
         self.moves = [move for move in self.moves if move.left > 1e-6]
         self.anchor = live
         self.seen = 0.0
-        self.seen_at = 0.0
+        # seen_at stays: when the picture last moved on, for the stop check.
         self.past = 0.0
 
     def ahead(self, now: float) -> Shift:
@@ -261,6 +267,7 @@ class Lead:
         here = self._beyond(self.seen + self.past)
         still = _cost(self.anchor, live, round(here[0]), round(here[1]))
         best: tuple[float, tuple[int, int], float] | None = None
+        out: tuple[float, tuple[int, int], float] | None = None
         tried: set[tuple[int, int]] = set()
         reach = total + max(PAST_LEAST, PAST_PART * self.pressed)
         count = int((reach - self.seen) / LOOK_STEP) + 1
@@ -271,20 +278,28 @@ class Lead:
                 continue
             tried.add(key)
             cost = _cost(self.anchor, live, *key)
-            if cost is not None and (best is None or cost < best[0]):
+            if cost is None:
+                continue
+            if length > total + 1e-9:
+                if out is None or cost < out[0]:
+                    out = (cost, key, length)
+            elif best is None or cost < best[0]:
                 best = (cost, key, length)
+        # Past the end takes a clear match against the path itself: on a
+        # plain view, noise alone matches a little better further on
+        # (#233 review).
+        if out is not None and (best is None or out[0] <= best[0] * LOOK_BETTER):
+            best = out
         # Leaving the start takes a clear match: noise on a still picture
         # must not end the lead. Once the turn shows, a pixel further
         # along on a plain view is only a little better (#211 replay).
-        # Past the end it takes a clear match again (#233 review).
-        clear = self.seen <= 0 or (best is not None and best[2] > total + 1e-9)
-        need = still * LOOK_BETTER if clear else still
+        need = still * LOOK_BETTER if self.seen <= 0 else still
         if best is not None and still is not None and best[0] <= need:
             fine = subpixel(self.anchor, live, *best[1]) or best[1]
             # Only forward: the camera does not turn back along the path.
             further = self._nearest(*fine)
             past = 0.0
-            if further >= total - 1e-9:
+            if further >= total - 1e-9 and best[2] > total + 1e-9:
                 last = self.moves[-1]
                 end = self._point(total)
                 past = (
@@ -299,7 +314,9 @@ class Lead:
         sent = self._sent(now)
         stopped = (
             # Half the move at least: a picture that has only begun to
-            # show a long turn may match nothing for a moment.
+            # show a long turn may match nothing for a moment. Of the move
+            # being shown, not of all pressed: a queued press's picture
+            # comes about 1.2 s after its motor is done.
             self.seen >= 0.5 * first.left
             and sent >= total - 1e-9
             and now - self.seen_at >= SEEN_HOLD_S
@@ -309,7 +326,8 @@ class Lead:
         last = len(self.moves) == 1 or (self.seen >= total - DONE_PX and sent >= total - 1e-9)
         if stopped:
             # The camera turned less than sent: the picture is where it is.
-            if last:
+            # A press queued behind shows later: its lead stays.
+            if len(self.moves) == 1:
                 self._end(now)
                 return
             self.seen = max(self.seen, first.left)

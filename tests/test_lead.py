@@ -1,6 +1,6 @@
 import unittest
 
-from mipc_local.lead import DONE_HOLD_S, GLIDE_S, LEAD_MAX_S, SEEN_HOLD_S, Lead
+from mipc_local.lead import DONE_HOLD_S, GLIDE_RATE, GLIDE_S, LEAD_MAX_S, SEEN_HOLD_S, Lead
 
 from test_vision import view
 
@@ -62,7 +62,8 @@ class LeadTests(unittest.TestCase):
         self.assertAlmostEqual(self.ahead_x(end), -6.0, delta=0.01)
         self.assertFalse(self.lead.leading())
         self.assertTrue(-6.0 < self.ahead_x(end + GLIDE_S / 2) < 0.0)
-        self.assertEqual(self.lead.ahead(end + GLIDE_S), (0.0, 0.0))
+        # 6 px take longer than GLIDE_S at GLIDE_RATE.
+        self.assertEqual(self.lead.ahead(end + 6.0 / GLIDE_RATE), (0.0, 0.0))
         self.assertFalse(self.lead.active())
 
     def test_a_picture_turned_the_other_way_is_not_the_turn(self) -> None:
@@ -163,10 +164,12 @@ class LeadTests(unittest.TestCase):
         shown = [self.ahead_x(1.0 + HOLD + GLIDE_S * i / 10) for i in range(11)]
         self.assertAlmostEqual(shown[0], 2.0, delta=0.4)
         self.assertEqual(shown[-1], 0.0)
-        # Each frame moves it less than the one before: no jump at the end.
+        # One way only, from standing and back to standing: no jolt as the
+        # lead ends or as the glide does.
         steps = [a - b for a, b in zip(shown, shown[1:])]
         self.assertTrue(all(step >= 0 for step in steps))
-        self.assertEqual(steps, sorted(steps, reverse=True))
+        self.assertLess(steps[0], 0.1)
+        self.assertLess(steps[-1], 0.1)
         self.assertFalse(self.lead.active())
 
     def test_queued_presses_shown_at_once_past_their_end_glide(self) -> None:
@@ -221,6 +224,17 @@ class LeadTests(unittest.TestCase):
             with mock.patch.object(lead_module, "_cost", costs(10.0, 8.0)):
                 self.lead.look(self.base, 1.1)
             self.assertGreater(self.lead.past, 0.0)
+
+    def test_a_long_glide_is_no_faster_than_its_rate(self) -> None:
+        # A long held arrow can end 10 px or more from its guess: that is
+        # taken out over longer than GLIDE_S, not in one lurch (#233 review).
+        self.lead.press(0.0, 0.1, (-12.0, 0.0), self.base)
+        end = 0.1 + LEAD_MAX_S + 0.01
+        frames = [self.ahead_x(end + i / 30) for i in range(40)]
+        steps = [abs(b - a) for a, b in zip(frames, frames[1:])]
+        # The ease's fastest is 1.5 times its average.
+        self.assertLessEqual(max(steps), 1.5 * GLIDE_RATE / 30 + 0.01)
+        self.assertEqual(frames[-1], 0.0)
 
     def test_clear_drops_a_glide_at_once(self) -> None:
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
