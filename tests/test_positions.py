@@ -1441,6 +1441,32 @@ class ViewerPositionTests(unittest.TestCase):
         times = [at for at, _busy, _ in sends]
         self.assertGreater(min(b - a for a, b in zip(times, times[1:])), 0.01)
 
+    def test_arrows_that_cancel_out_during_a_go_stop_it(self) -> None:
+        # An arrow cuts a Go and waits for the camera; the arrow back,
+        # clicked at once, cancels it, so nothing goes out and nothing ends
+        # the Go. It must not then say it arrived with the whole move
+        # counted (#241 review).
+        self._pieces_on()
+        self._line_camera()
+        self.viewer._speed = (43.15, 28.62)
+        real = self.viewer._camera_call
+
+        def call(fn: Callable[[], object]) -> object:
+            value = real(fn)
+            if len(self.camera.calls) == 4:
+                self.viewer.nudge(20, 0)
+                self.viewer.root.after(50, lambda: self.viewer.nudge(-20, 0))
+            return value
+
+        self.viewer._camera_call = call
+        self.viewer._spots = {1: (600, 100)}
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertIsNone(self.viewer._route)
+        self.assertNotEqual(self.camera.at, (600, 100))
+        self.assertIsNone(self.viewer._aim.at)
+        self.assertTrue(self.viewer.status.get().startswith("Stopped"))
+
     def test_a_flat_line_goes_out_in_flat_pieces(self) -> None:
         # A line just flatter than 1 in 3 is cut so that no piece is
         # steeper than 1 in 3: the camera turns each at the pan's speed,

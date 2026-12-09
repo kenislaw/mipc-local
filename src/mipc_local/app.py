@@ -4404,6 +4404,11 @@ class Viewer:
         route = self._route
         if gen != self._route_gen or route is None:
             return
+        if route.get("unsent"):
+            # An arrow cut this move, and the arrows waiting cancelled out,
+            # so none ended it: it did not arrive (#241 review).
+            self.stop_route()
+            return
         phase = route["phase"]
         axis = route.get("axis")
         shift = self._shift_from(route.get("before")) if judged else None
