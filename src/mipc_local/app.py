@@ -6,6 +6,7 @@ import hmac
 import io
 import math
 import re
+import statistics
 import threading
 import time
 import tkinter as tk
@@ -980,6 +981,12 @@ SETTLE_MIN_S = 3.0
 # A move the picture has shown waits SEEN_MIN_S at least (#193).
 SETTLE_STILL_S = 0.3
 SEEN_MIN_S = 1.0
+# The camera's picture shows a turn this long after the motor (moves.log
+# first=, median of 21 on 2026-12-08). A long move's least wait covers it:
+# once the pan speed is right, the motor time alone ends before the
+# picture does, and a plain view would be judged on a picture that still
+# turns (#221 review).
+PICTURE_LAG_S = 1.2
 # A small correction is done when the picture shows its shift to within
 # STEP_DONE_SHARE of it (STEP_DONE_PX at least), steady to STEP_STEADY_PX
 # between two looks (#207). One step is 1.2 thumbnail px on the owner's
@@ -1050,6 +1057,19 @@ HOME_WAIT_SHARE = 1.25
 HOME_WAIT_EXTRA_S = 1.5
 # The pan and tilt speeds every move is sent with are 48 and 16 (#210).
 PAN_TILT_RATIO = 3
+# The pan speed from long flat Go moves (#220): Measure range's 40-step
+# sweep steps last about 0.5 s, so their spans are mostly the meter's
+# hold and the speed came out at 43 steps/s against about 73 in footage.
+# A move this long, its span less 0.5 s, gives 61-79 (median 67): still
+# a little low, so waits err long. The median of the last few is used.
+SPEED_FROM_STEPS = 100
+SPEED_SEEN = 7
+SPEED_LEAST_SEEN = 3
+SPEED_RANGE = (20.0, 90.0)
+# Never above this, so waits keep erring long: one long move can read up
+# to 89 steps/s (the meter's hold is 0 to 1.5 s, not one second), and the
+# footage shows 71-75 (#221 review).
+PAN_MOST = 70.0
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
@@ -1258,6 +1278,8 @@ class Viewer:
         self._last_frame: tuple[bytes, int, int] | None = None
         self._view_scale = view_scale(stored)
         self._speed = motor_speed(stored)
+        # Pan speeds read from long Go moves since the start (#220).
+        self._pan_seen: list[float] = []
         self._route_note = ""
         self._route_busy: object | None = None
         # Windows kept in the middle of this one, wherever it moves.
@@ -4071,8 +4093,16 @@ class Viewer:
         self._settle(gen, self._now(), False, None)
 
     def _step_wait(self, step: tuple[int, int]) -> float:
-        """The least time a step takes: the motor's speed, once known."""
-        return max(SETTLE_MIN_S, self._step_time(step))
+        """The least time a step takes to show done in the picture: the
+        motor's time and the picture's lag, once the speed is known."""
+        if self._motor_seconds(step) is None or self._speed is None:
+            # SETTLE_MIN_S already allows for the picture's lag.
+            return SETTLE_MIN_S
+        # The lag goes on the motor's time at the cap: a speed that still
+        # errs low (Measure range's 43) already waits past the picture, so
+        # nothing waits longer than before the speed is learned (#221).
+        capped = self._motor_seconds(step, (PAN_MOST, self._speed[1])) or 0.0
+        return max(SETTLE_MIN_S, self._step_time(step), capped + 0.5 + PICTURE_LAG_S)
 
     def _step_time(self, step: tuple[int, int]) -> float:
         """How long the motor turns for a step, without the picture lag."""
@@ -4137,7 +4167,8 @@ class Viewer:
                         RouteError("the picture is gone. Tick Watch and try again"),
                     )
                     return
-            elif waited >= max(BLIND_WAIT_S, least):
+            # No picture to wait for: the motor's time, without its lag.
+            elif waited >= max(BLIND_WAIT_S, max(SETTLE_MIN_S, self._step_time(route["step"])) + ahead):
                 route["took"] = waited
                 self._settled(gen, True, judged=False)
                 return
@@ -4223,6 +4254,8 @@ class Viewer:
             + (f"shift=({shift[0]},{shift[1]}) cost={shift[2]:.1f}/{shift[3]:.1f} " if shift else "")
             + f"live={self._live()}"
         )
+        if moved and phase == "out" and route.get("item") in ("target", "middle"):
+            self._learn_pan_speed(route)
         if phase == "out" and judged:
             route["judged"] = True
             if moved:
@@ -4253,6 +4286,14 @@ class Viewer:
             return False
         dx, dy, cost, still = shift
         step = route["step"]
+        scale = self._view_scale
+        if scale is not None and (
+            abs(step[0] * scale[0]) > MAX_DX - 4 or abs(step[1] * scale[1]) > MAX_DY - 2
+        ):
+            # Further than the search reaches: a match would be between
+            # two views that do not overlap, so it shows nothing (#221
+            # re-review). Such a step waits its full time.
+            return False
         along = dx if abs(step[0]) >= abs(step[1]) else dy
         return cost < MATCH_TRUST * still and abs(along) >= MIN_SHIFT_PX
 
@@ -4263,6 +4304,33 @@ class Viewer:
             return False
         middle = sorted(shifts)[len(shifts) // 2]
         return shift * middle > 0 and abs(shift - middle) <= abs(middle) / 2
+
+    def _learn_pan_speed(self, route: dict) -> None:
+        """Take the pan speed from a long flat move (#220)."""
+        step = route["step"]
+        x, y = abs(step[0]), abs(step[1])
+        span = self._motion_span(route)
+        if self._speed is None or x < SPEED_FROM_STEPS or y * PAN_TILT_RATIO > x or span <= 0.7:
+            return
+        seen = math.hypot(x, y) / (span - 0.5)
+        if not SPEED_RANGE[0] <= seen <= SPEED_RANGE[1]:
+            return
+        self._pan_seen = (self._pan_seen + [seen])[-SPEED_SEEN:]
+        if len(self._pan_seen) < SPEED_LEAST_SEEN:
+            return
+        pan = min(round(statistics.median(self._pan_seen), 1), PAN_MOST)
+        if abs(pan - self._speed[0]) <= 0.05 * self._speed[0]:
+            return
+        speed = (pan, self._speed[1])
+        self._speed = speed
+        self._log_move(f"  pan speed {pan} steps/s from {len(self._pan_seen)} long moves")
+        with contextlib.suppress(OSError, ValueError):
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                speed=speed,
+            )
 
     @staticmethod
     def _motion_span(route: dict) -> float:
