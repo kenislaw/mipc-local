@@ -735,12 +735,8 @@ PAN_SHARE = 30
 MATCH_TRUST = 0.7
 MIN_SHIFT_PX = 2
 # A loose match still counts as a seek step when it costs under this share
-# of no shift, lies along the axis, and agrees with the sweep (#192).
+# of no shift and agrees with the sweep (#192, #205).
 SEEK_LOOSE = 0.9
-# A seek step that changed less than this percent of the picture did not
-# turn the camera, whatever the match says: at a stop the owner's camera
-# read 0 to 8 %, a real step on a plain view 15 to 26 % (#205).
-SEEK_MIN_SHARE = 10
 # After Go, small moves until the view matches the one stored: each at
 # most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
@@ -3103,12 +3099,13 @@ class Viewer:
             pos = self._route_pos(route)
             if item == "raise":
                 far = route["old_far"]
-                lift = far[1] // 2 if far else HOME_RAISE
+                lift = self._pan_height(far[1] // 2 if far else HOME_RAISE)
                 route["steps"] = steps_to(0, lift)
                 self._route_say(f"{going}: raising the view")
             elif item == "tilt_middle":
-                route["steps"] = steps_to(0, route["far_y"] // 2 - pos[1])
-                self._route_say(f"{going}: turning to mid tilt")
+                height = self._pan_height(route["far_y"] // 2)
+                route["steps"] = steps_to(0, height - pos[1])
+                self._route_say(f"{going}: turning to where the room shows")
             elif item == "middle":
                 far = self._aim.far or (0, 0)
                 route["steps"] = steps_to(far[0] // 2 - pos[0], far[1] // 2 - pos[1])
@@ -3141,6 +3138,21 @@ class Viewer:
                 self._route_say(going)
         self._log_move(f"phase {item}")
         self._route_next(gen)
+
+    def _pan_height(self, otherwise: int) -> int:
+        """The tilt to look for the left and right stops at.
+
+        A pan shows only where the view has things in it. Half the tilt
+        range was that when the range was found short; the owner's
+        camera tilts about 180 steps, and half of that looks at a plain
+        ceiling, where both pan steps read as no move and Calibrate
+        failed (#205). The stored positions are where the owner looks at
+        the room: their middle tilt, when there are any.
+        """
+        tilts = sorted(spot[1] for spot in self._spots.values())
+        if not tilts:
+            return otherwise
+        return tilts[len(tilts) // 2]
 
     def _keep_matched(self, route: dict) -> str:
         """Keep where the corrections matched as the stored position.
@@ -3377,15 +3389,30 @@ class Viewer:
         if shift is not None:
             dx, dy, cost, still = shift
             trusted = cost < MATCH_TRUST * still
-            step = route["step"]
-            along = dx if abs(step[0]) >= abs(step[1]) else dy
-            if phase == "seek":
-                moved = self._seek_moved(route, moved, shift, trusted, along)
-            elif trusted:
+            if trusted:
                 # The picture says more than the share: it also says how
                 # far. An untrusted match (a flat or noisy view) says
                 # nothing, so the share's verdict stands (#140).
+                step = route["step"]
+                along = dx if abs(step[0]) >= abs(step[1]) else dy
                 moved = abs(along) >= MIN_SHIFT_PX
+                if phase == "seek" and moved:
+                    route["shifts"].append(dx if axis == "x" else dy)
+            elif (
+                phase == "seek"
+                and not moved
+                # Not across the axis too: a real step on the plain ceiling
+                # matched with junk there (18:05, 5th step up, #205). Noise
+                # never matched under 0.908 of no shift (#194 review).
+                and cost < SEEK_LOOSE * still
+                and self._agrees(route["shifts"], dx if axis == "x" else dy)
+            ):
+                # A plain view (a ceiling, a wall) changes little of the
+                # picture and matches loosely, but a shift the same as
+                # the sweep's own steps is a step. At a stop nothing
+                # moves: the shift is 0 and agrees with nothing (#192).
+                moved = True
+                route["shifts"].append(dx if axis == "x" else dy)
         self._log_move(
             f"  settled moved={moved} peak_share={route.get('seen', 0)}% "
             f"motion_s={self._motion_span(route):.1f} "
@@ -3424,53 +3451,6 @@ class Viewer:
         step = route["step"]
         along = dx if abs(step[0]) >= abs(step[1]) else dy
         return cost < MATCH_TRUST * still and abs(along) >= MIN_SHIFT_PX
-
-    def _seek_moved(
-        self,
-        route: dict,
-        moved: bool,
-        shift: tuple[int, int, float, float],
-        trusted: bool,
-        along: int,
-    ) -> bool:
-        """Whether a step of a stop search turned the camera (#205).
-
-        Checked against the owner's footage of three Calibrates:
-        - Most of the picture changing (PAN_SHARE) is a step.
-        - A plain view (a ceiling) changes little of the picture and
-          matches loosely, so a step whose shift is like the sweep's
-          own steps is one, even with junk across the axis (#192).
-        - A shift unlike the sweep's on a picture that barely changed is
-          not a step. The exposure settling on a ceiling looks like a
-          small shift: at the top stop it read 4 to 6 px against the
-          sweep's 17 to 19, with 0 % of the picture changed (#205).
-        - At a stop nothing changes (under SEEK_MIN_SHARE), whatever the
-          match says of noise (#194 review).
-        """
-        dx, dy, cost, still = shift
-        own = dx if route.get("axis") == "x" else dy
-        shifts = route["shifts"]
-        if trusted and abs(along) < MIN_SHIFT_PX:
-            # The picture says it stayed: a change of light, not a turn.
-            return False
-        if moved:
-            if trusted:
-                shifts.append(own)
-            return True
-        if not shifts:
-            # The first step: nothing to compare with yet.
-            if trusted:
-                shifts.append(own)
-                return True
-            return False
-        if (
-            route.get("seen", 0) >= SEEK_MIN_SHARE
-            and cost < SEEK_LOOSE * still
-            and self._agrees(shifts, own)
-        ):
-            shifts.append(own)
-            return True
-        return False
 
     @staticmethod
     def _agrees(shifts: list[int], shift: int) -> bool:
