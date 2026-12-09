@@ -3280,7 +3280,7 @@ class Viewer:
         # two pictures must overlap enough to compare (#217 review).
         reach_x, reach_y = abs(asked[0] * scale[0]), abs(asked[1] * scale[1])
         overlap = (THUMB[0] - reach_x) * (THUMB[1] - reach_y) / (THUMB[0] * THUMB[1])
-        if reach_x > MAX_DX - 4 or reach_y > MAX_DY - 2 or overlap < 0.5:
+        if self._past_reach(asked) or overlap < 0.5:
             return
         found = measure_shift(hands["before"], live)
         if found is None:
