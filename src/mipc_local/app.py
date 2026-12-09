@@ -774,15 +774,31 @@ BLIND_WAIT_S = 4.0
 # Out steps this large together must show in the picture, or the
 # Go reports that the camera did not move (#142).
 MOVED_UNITS = 30
-# The corner: the bottom stop, a raised view, then the left stop.
-CORNER_PLAN = ("seek_down", "raise", "seek_left")
-CALIBRATE_PLAN = (
+# The corner without the picture (#209): one move down and left, longer
+# than both ranges. The stops are mechanical; the motor runs out the rest
+# of the move against them, as the camera does itself when it starts.
+# Then the view is raised; Calibrate also goes to the middle.
+CORNER_PLAN = ("home", "raise")
+CALIBRATE_PLAN = ("home", "raise", "middle")
+# Measure range (under Store) still finds each stop in the picture, and
+# with it the pan range, the picture scale and the motor speed.
+MEASURE_PLAN = (
     "seek_down",
     "raise",
     "seek_left",
     "seek_right",
     "middle",
 )
+# The home move: the pan range plus HOME_MARGIN (HOME_PAN when no range is
+# known), and HOME_TILT down: the owner's camera stops turning about 183
+# steps up. It is timed at the measured speed, or HOME_SPEED, slow so the
+# wait errs long (a turn cut short would queue the next move), HOME_WAIT_SHARE over, plus HOME_WAIT_EXTRA_S.
+HOME_PAN = 600
+HOME_MARGIN = 60
+HOME_TILT = 220
+HOME_SPEED = (20.0, 12.0)
+HOME_WAIT_SHARE = 1.25
+HOME_WAIT_EXTRA_S = 1.5
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
@@ -2963,40 +2979,39 @@ class Viewer:
         self._log_move("restart sent")
 
     def find_corner(self) -> None:
-        """Turn to the corner, so Store knows where the camera points."""
-        if self.session is None:
-            self.status.set("Connect first")
-            return
-        if self.patrol.get():
-            self.patrol.set(False)
-            self._stop_patrol()
-        self._route_start(
-            None,
+        """Turn to the corner, so Store knows where the camera points. No
+        picture needed: one move runs out against the stops (#209)."""
+        self._start_plan(
             "Finding the corner",
             "At the corner, view raised. Aim the camera, then Store",
-            plan=list(CORNER_PLAN),
+            CORNER_PLAN,
         )
 
     def calibrate(self) -> None:
-        """Learn the full range: the corner, then each far stop (#133).
+        """Count from the stops again, without the picture (#209).
 
-        The camera turns to the corner, then right in small steps until a
-        step moves nothing, then up the same way. The range is kept on
-        this PC, so the count stays inside the stops; then it goes to the
-        middle. Each stop is seen in the picture, so Watch must run.
+        One move down and left, longer than both ranges, ends at the
+        mechanical bottom left stops: there the count is 0, 0. Then the
+        view is raised to the stored positions' height and turned to the
+        middle of the pan range measured before.
         """
+        self._start_plan("Calibrating", "Calibrated", CALIBRATE_PLAN)
+
+    def measure_range(self) -> None:
+        """Find each stop in the picture: the pan range, the picture scale
+        and the motor speed (#133). Watch must run."""
+        self._start_plan("Measuring the range", "Range measured", MEASURE_PLAN)
+        if self._route is not None:
+            self._route["measuring"] = True
+
+    def _start_plan(self, going: str, there: str, plan: tuple[str, ...]) -> None:
         if self.session is None:
             self.status.set("Connect first")
             return
         if self.patrol.get():
             self.patrol.set(False)
             self._stop_patrol()
-        self._route_start(
-            None,
-            "Calibrating",
-            "Calibrated",
-            plan=list(CALIBRATE_PLAN),
-        )
+        self._route_start(None, going, there, plan=list(plan))
 
     def _store_menu(self) -> None:
         """Pick the slot from a list under Store: nothing to type."""
@@ -3009,6 +3024,11 @@ class Viewer:
                 label=f"Store this view as position {slot}",
                 command=lambda number=slot: self.store_position(number),
             )
+        menu.add_separator()
+        menu.add_command(
+            label="Measure range with the picture (Watch on)",
+            command=self.measure_range,
+        )
         self._store_choices = menu
         button = self._store_button
         try:
@@ -3132,7 +3152,7 @@ class Viewer:
             return
         self._route_gen += 1
         old_far = self._aim.far
-        if plan[0].startswith("seek"):
+        if plan[0].startswith("seek") or plan[0] == "home":
             # Where it points is learned again from the stops.
             self._lose_aim()
         if "seek_right" in plan:
@@ -3162,7 +3182,7 @@ class Viewer:
             "snap": snap,
             "slot": slot,
             "from_verified": from_verified,
-            "from_stops": any(item.startswith("seek") for item in plan),
+            "from_stops": any(item.startswith("seek") or item == "home" for item in plan),
             "pos": [None, None],
             "out_units": 0,
             "moved_out": 0,
@@ -3266,6 +3286,17 @@ class Viewer:
         elif item == "fine":
             route["phase"] = "fine"
             route["tries"] = 0
+        elif item == "home":
+            route["phase"] = "home"
+            far = route["old_far"]
+            pan = far[0] + HOME_MARGIN if far else HOME_PAN
+            speed = self._speed or HOME_SPEED
+            route["steps"] = [(-pan, -HOME_TILT)]
+            route["home_wait"] = (
+                HOME_WAIT_SHARE * max(pan / speed[0], HOME_TILT / speed[1])
+                + HOME_WAIT_EXTRA_S
+            )
+            self._route_say(f"{going}: turning to the bottom left stops")
         else:
             route["phase"] = "out"
             pos = self._route_pos(route)
@@ -3278,10 +3309,21 @@ class Viewer:
                 route["steps"] = steps_to(
                     far[0] // 2 - pos[0], self._pan_height(HOME_RAISE) - pos[1]
                 )
-                route["there"] = (
-                    f"Calibrated: pan 0 to {far[0]} steps, tilt counted up "
-                    "from the bottom stop. At the middle"
-                )
+                if route.get("measuring"):
+                    route["there"] = (
+                        f"Range measured: pan 0 to {far[0]} steps, tilt counted "
+                        "up from the bottom stop. At the middle"
+                    )
+                elif far[0]:
+                    route["there"] = (
+                        "Calibrated from the bottom left stops, without the "
+                        f"picture. At the middle of pan 0 to {far[0]}"
+                    )
+                else:
+                    route["there"] = (
+                        "Calibrated from the bottom left stops, without the "
+                        "picture. Measure range (under Store) to know the middle"
+                    )
                 self._route_say(f"{going}: going to the middle")
             else:
                 at = self._aim.at or (0, 0)
@@ -3457,6 +3499,11 @@ class Viewer:
             step = route["seek_step"]
         elif route["steps"]:
             step = route["steps"].pop(0)
+        elif phase == "home":
+            # The move ran out against the stops: there is the corner.
+            self._at_corner(route)
+            self._route_advance(gen)
+            return
         else:
             self._route_advance(gen)
             return
@@ -3512,6 +3559,17 @@ class Viewer:
             return
         now = self._now()
         waited = now - started
+        if route["phase"] == "home":
+            # Timed, not seen: the corner needs no picture (#209).
+            if waited >= route["home_wait"]:
+                route["took"] = waited
+                self._settled(gen, True, judged=False)
+                return
+            self.root.after(
+                SETTLE_POLL_MS,
+                lambda: self._settle(gen, started, moved, still_since),
+            )
+            return
         least = self._step_wait(route["step"])
         if not self._live():
             if route["phase"] == "seek":
@@ -3653,6 +3711,12 @@ class Viewer:
     def _motion_span(route: dict) -> float:
         times = route.get("motion") or []
         return times[-1] - times[0] if len(times) >= 2 else 0.0
+
+    def _at_corner(self, route: dict) -> None:
+        """The home move is done: the camera is at the bottom left stops."""
+        route["pos"] = [0, 0]
+        self._aim.at = (0, 0)
+        self._log_move("  at the corner: count 0, 0")
 
     def _route_stopped(self, gen: int) -> None:
         """A seek step moved nothing: that axis is at its stop."""
