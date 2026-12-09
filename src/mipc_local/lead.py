@@ -166,12 +166,18 @@ class Lead:
 
     def _end(self, now: float) -> None:
         """The lead is over: what it still adds is glided out (#230)."""
-        lead = self._lead_now(now)
+        self._fold(now, self._lead_now(now))
+        self._forget()
+
+    def _fold(self, now: float, shift: Shift) -> None:
+        """Add a shift the lead stops giving to the glide, so the shown
+        picture does not jump: it slides back from there."""
+        if math.hypot(*shift) <= 1e-9:
+            return
         glide = self._glide_now(now)
-        self.glide_from = (lead[0] + glide[0], lead[1] + glide[1])
+        self.glide_from = (glide[0] + shift[0], glide[1] + shift[1])
         self.glide_at = now
         self.glide_s = max(GLIDE_S, math.hypot(*self.glide_from) / GLIDE_RATE)
-        self._forget()
 
     def press(
         self,
@@ -183,6 +189,12 @@ class Lead:
         """A move was sent: it turns from ``start`` for ``seconds``."""
         if math.hypot(*shift) <= 0:
             return
+        if self.moves and self.past > 0 and self.live is not None:
+            # The picture is past the end already: this press starts from
+            # it, and what the last turned past its guess is glided out,
+            # not dropped or carried along this one (#233 review).
+            live = live if live is not None else self.live
+            self._rebase(live, start, self._total())
         if not self.moves:
             if live is None:
                 return
@@ -227,8 +239,12 @@ class Lead:
         """How far along the path the camera is, from the motor speed."""
         return sum(move.sent(now) for move in self.moves)
 
-    def _rebase(self, live: Image.Image) -> None:
-        """The live picture becomes the anchor: the path it shows is cut."""
+    def _rebase(self, live: Image.Image, now: float, seen: float = 0.0) -> None:
+        """The live picture becomes the anchor: the path it shows, at
+        least ``seen`` of it, is cut. What that changes in the lead (a
+        picture past the end, or short of it) is glided (#233 review)."""
+        before = self._lead_now(now)
+        self.seen = max(self.seen, seen)
         length = self.seen
         for move in self.moves:
             part = min(move.left, length)
@@ -241,6 +257,8 @@ class Lead:
         self.seen = 0.0
         # seen_at stays: when the picture last moved on, for the stop check.
         self.past = 0.0
+        after = self._lead_now(now)
+        self._fold(now, (before[0] - after[0], before[1] - after[1]))
 
     def ahead(self, now: float) -> Shift:
         """The shift to add to the shown picture now."""
@@ -252,8 +270,7 @@ class Lead:
             if len(self.moves) == 1 or self.live is None:
                 self._end(now)
                 break
-            self.seen = max(self.seen, first.left)
-            self._rebase(self.live)
+            self._rebase(self.live, now, first.left)
         lead = self._lead_now(now)
         glide = self._glide_now(now)
         return (lead[0] + glide[0], lead[1] + glide[1])
@@ -330,15 +347,13 @@ class Lead:
             if len(self.moves) == 1:
                 self._end(now)
                 return
-            self.seen = max(self.seen, first.left)
-            self._rebase(live)
+            self._rebase(live, now, first.left)
         elif self.seen >= first.left - DONE_PX and sent >= first.left - 1e-9:
             if last:
                 if now - self.seen_at >= DONE_HOLD_S:
                     self._end(now)
                 return
-            self.seen = max(self.seen, first.left)
-            self._rebase(live)
+            self._rebase(live, now, first.left)
         elif self.seen >= REACH_PX / 4 and math.hypot(*self._point(total)) > REACH_PX:
             # A long path: match the rest from here, while it overlaps.
-            self._rebase(live)
+            self._rebase(live, now)

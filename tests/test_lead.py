@@ -231,10 +231,59 @@ class LeadTests(unittest.TestCase):
         self.lead.press(0.0, 0.1, (-12.0, 0.0), self.base)
         end = 0.1 + LEAD_MAX_S + 0.01
         frames = [self.ahead_x(end + i / 30) for i in range(40)]
+        self.assertTrue(self.lead.turning(end + GLIDE_S + 0.05))
         steps = [abs(b - a) for a, b in zip(frames, frames[1:])]
         # The ease's fastest is 1.5 times its average.
         self.assertLessEqual(max(steps), 1.5 * GLIDE_RATE / 30 + 0.01)
         self.assertEqual(frames[-1], 0.0)
+
+    def test_a_press_while_the_picture_is_past_the_end_starts_from_it(self) -> None:
+        # The camera turned 8 for a guess of 6, and the next press comes
+        # before the lead ends: what it turned past is glided out, not
+        # dropped, and not carried along the new press (#233 review).
+        for shift, expect in (((-6.0, 0.0), (-4.0, 0.0)), ((0.0, -4.0), (2.0, -4.0))):
+            with self.subTest(shift=shift):
+                self.lead = Lead()
+                self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+                far = view(340, 120)
+                self.lead.look(far, 1.0)
+                self.assertAlmostEqual(self.lead.ahead(1.0)[0], 2.0, delta=0.4)
+                self.lead.press(1.05, 0.01, shift, far)
+                x, y = self.lead.ahead(1.05)
+                self.assertAlmostEqual(x, 2.0, delta=0.4)
+                self.assertAlmostEqual(y, 0.0, delta=0.1)
+                # Once the new press has turned, by its motor: its own
+                # shift on top of the glide that is left.
+                x, y = self.lead.ahead(1.07)
+                self.assertAlmostEqual(x, expect[0], delta=0.4)
+                self.assertAlmostEqual(y, expect[1], delta=0.4)
+
+    def test_a_rebase_does_not_move_the_shown_picture(self) -> None:
+        # Two queued presses; the picture stops two thirds into the first.
+        # Going on to the second leaves the shown picture where it was
+        # and glides the 2 px it fell short (#233 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        self.lead.press(0.1, 0.1, (-6.0, 0.0), None)
+        short = view(320, 120)
+        self.lead.look(short, 1.0)
+        before = self.ahead_x(1.0 + SEEN_HOLD_S)
+        self.lead.look(short, 1.0 + SEEN_HOLD_S)
+        self.assertEqual(len(self.lead.moves), 1)
+        self.assertAlmostEqual(self.ahead_x(1.0 + SEEN_HOLD_S), before, delta=0.1)
+
+    def test_past_is_only_from_a_pixel_past_the_end(self) -> None:
+        from unittest import mock
+
+        import mipc_local.lead as lead_module
+
+        # The end's own pixel matches best; its sub-pixel step lands 0.4
+        # past it. That is the end, not a turn past it (#233 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        cost = lambda _a, _b, dx, dy: 5.0 if dx == -6 else 20.0  # noqa: E731
+        fine = lambda _a, _b, dx, dy: (dx - 0.4, dy)  # noqa: E731
+        with mock.patch.object(lead_module, "_cost", cost), mock.patch.object(lead_module, "subpixel", fine):
+            self.lead.look(self.base, 1.0)
+        self.assertEqual((self.lead.seen, self.lead.past), (6.0, 0.0))
 
     def test_clear_drops_a_glide_at_once(self) -> None:
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
