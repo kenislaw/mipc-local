@@ -1330,6 +1330,8 @@ class Viewer:
         # The picture shown ahead of the camera's own after a press (#211).
         self._lead = Lead()
         self._lead_job: str | None = None
+        # The newest picture, while the lead holds it back as turning (#237).
+        self._held: "Image.Image | None" = None
         # A move button's mouse press moved: its release must not again.
         self._pressed_move = False
         # Shown pixels per thumbnail pixel, from the last frame drawn.
@@ -3400,6 +3402,10 @@ class Viewer:
         if self._lead_job is not None:
             self.root.after_cancel(self._lead_job)
             self._lead_job = None
+        held, self._held = self._held, None
+        if held is not None and not getattr(self, "_destroyed", False):
+            # The camera's newest picture, not the one before its turn.
+            self._present(held)
         self._lead_place()
 
     def _number_pad(self, event: tk.Event) -> str | None:
@@ -5815,7 +5821,16 @@ class Viewer:
             self._on_motion()
         self._frame_size = (width, height)
         if shown:
+            self._held = None
             self._present(picture)
+        else:
+            self._held = picture
+            # The browser has no lead to place a picture by: it gets the
+            # camera's own, as before.
+            browse = picture
+            if self.brighten.get():
+                browse = self._brightener.apply(picture, time.monotonic())
+            self._note_browser(browse)
 
     def _watch_error(self, exc: BaseException, gen: int) -> None:
         if gen != self._watch_gen:

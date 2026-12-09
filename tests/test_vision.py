@@ -10,6 +10,32 @@ def view(x: int, y: int):
     return thumb(picture.convert("RGB").tobytes(), 320, 180)
 
 
+class LeadThumbTests(unittest.TestCase):
+    def test_a_slow_brightness_change_is_less_than_a_one_pixel_turn(self) -> None:
+        # The camera's exposure changes as a bright area turns into view.
+        # In the plain thumbnail that change is larger than a turn of one
+        # thumbnail pixel; the lead's thumbnail drops it (#237).
+        from PIL import Image, ImageChops
+
+        from mipc_local.vision import _cost, lead_thumb
+
+        def frame(x: int):
+            return WORLD.crop((x, 120, x + 480, 390)).resize((320, 180)).convert("RGB")
+
+        picture = frame(300)
+        ramp = Image.linear_gradient("L").rotate(90).resize(picture.size)
+        lit = ImageChops.add(picture, Image.merge("RGB", [ramp.point(lambda v: v * 100 // 255)] * 3))
+        for make, lighter in ((thumb, False), (lead_thumb, True)):
+            base = make(picture.tobytes(), 320, 180)
+            brightened = _cost(base, make(lit.tobytes(), 320, 180), 0, 0)
+            turned = _cost(base, make(frame(305).tobytes(), 320, 180), 0, 0)
+            with self.subTest(make=make.__name__):
+                if lighter:
+                    self.assertLess(brightened, turned / 2)
+                else:
+                    self.assertGreater(brightened, turned)
+
+
 class ShiftTests(unittest.TestCase):
     def test_a_shift_is_measured_both_ways(self) -> None:
         base = view(300, 120)

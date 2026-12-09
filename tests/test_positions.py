@@ -2705,6 +2705,35 @@ class ViewerPositionTests(unittest.TestCase):
             self.assertIsNot(self.viewer._picture, held)
             self.assertAlmostEqual(self._picture_x(), middle, delta=1.5)
 
+    def test_a_held_picture_reaches_the_browser_and_shows_when_the_lead_stops(self) -> None:
+        # The browser places no lead: it gets the camera's own picture while
+        # the window holds one back. Stopping the lead (Watch off, a Go)
+        # shows the camera's newest picture, not the one before its turn
+        # (#238 review).
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        before = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*before)
+        self.viewer.nudge(20, 0)
+        for now in (0.9, 0.97, 1.04):
+            self.clock = now
+            self.viewer._frame_at = now
+            self.viewer._show_rgb(*before)
+        shown = self.viewer._picture
+        self.camera.at = (310, 100)
+        self.clock = 1.2
+        self.viewer._frame_at = self.clock
+        self.viewer._web_at = -1e9
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertIs(self.viewer._picture, shown)
+        held = self.viewer._held
+        self.assertIsNotNone(held)
+        self.assertIs(self.viewer._web_raw, held)
+        self.viewer._lead_stop()
+        self.assertIs(self.viewer._picture, held)
+        self.assertIsNone(self.viewer._held)
+
     def test_a_press_tells_the_lead_when_it_was_sent(self) -> None:
         # The camera turns it once free; the lead folds at the send (#233).
         self._hand()
