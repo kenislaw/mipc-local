@@ -1031,6 +1031,10 @@ TURN_TICK_MS = 150
 # Then frames move it, and a slower tick only ends a lead never shown.
 LEAD_TICK_MS = 16
 LEAD_IDLE_MS = 100
+# While a camera request runs, the window draws this often: a press's
+# slide runs during its own send, and at 20 ms (31 ms on Windows' timer)
+# it was drawn in 2 or 3 hops (#253).
+CALL_DRAW_S = 0.005
 # Frames reach the PC unevenly, though the camera takes them evenly: at
 # rest about 55 ms apart, with a gap of 100 ms or more every few frames
 # (#245). Shown as they come, a turn speeds up and stalls. A frame is shown
@@ -2523,7 +2527,7 @@ class Viewer:
                         self.root.update()
                 except tk.TclError:
                     pump = False
-            thread.join(0.02)
+            thread.join(CALL_DRAW_S)
         if getattr(self, "_destroyed", False):
             # The window closed while the request ran. Callers draw the
             # answer next, and a destroyed window raises TclError.
@@ -6690,6 +6694,15 @@ class Viewer:
 
 
 def main():
+    import os
+
+    if os.name == "nt":
+        # Windows timers tick every 15.6 ms unless asked: a 16 ms tick of
+        # the lead fired every 31 ms and a press's slide was drawn in 2 or
+        # 3 hops; 1 ms lets timers fire on time (#253).
+        import ctypes
+
+        ctypes.windll.winmm.timeBeginPeriod(1)
     root = tk.Tk()
     view = Viewer(root)
     view.open_browser()
