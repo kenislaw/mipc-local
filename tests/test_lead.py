@@ -99,6 +99,61 @@ class LeadTests(unittest.TestCase):
         now += 0.067
         self.assertFalse(self.lead.look(self._noisy(view(305, 120)), now))
 
+    def test_a_turn_over_a_partly_plain_view_is_held_and_a_band_moving_is_not(self) -> None:
+        # Of the 3 by 3 grid, a turn must change 5 parts: one over a view
+        # with 4 plain parts still is held. Something moving across a
+        # whole row, 3 parts, is not (#240).
+        def plain(picture):
+            out = picture.copy()
+            out.paste(128, (0, 0, 32, 54))
+            out.paste(128, (32, 36, 64, 54))
+            return out
+
+        base = plain(self.base)
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), base)
+        now = 0.8
+        for _ in range(4):
+            now += 0.067
+            self.lead.look(base, now)
+        band = base.copy()
+        band.paste(255, (0, 0, 96, 18))
+        for frame in (band, base):
+            now += 0.067
+            self.assertTrue(self.lead.look(frame, now))
+        now += 0.067
+        self.assertFalse(self.lead.look(plain(view(310, 120)), now))
+
+    def test_nothing_is_held_once_the_picture_is_past_due(self) -> None:
+        # Later than PICTURE_LAG_S and a hold after the move ends, a
+        # picture that changes is the room, never held (#240).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        now = 0.8
+        while now < 0.1 + PICTURE_LAG_S + HOLD_MOST_S + 0.05:
+            now += 0.067
+            self.lead.look(self.base, now)
+        self.assertTrue(self.lead.leading())
+        self.assertTrue(self.lead.look(view(310, 120), now + 0.067))
+
+    def test_a_picture_later_than_any_logged_is_still_followed(self) -> None:
+        # The picture shows a third of the turn, then the rest 1.75 s
+        # after the motor ended, later than any first= logged (1.4 s):
+        # the press is not let go before it (#240).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        now = 0.8
+        for _ in range(3):
+            now += 0.067
+            self.lead.look(self.base, now)
+        third = view(310, 120)
+        while now < 0.1 + 1.75:
+            now += 0.067
+            self.lead.look(third, now)
+        self.assertTrue(self.lead.leading())
+        end = view(330, 120)
+        for _ in range(2):
+            now += 0.067
+            self.lead.look(end, now)
+        self.assertAlmostEqual(self.ahead_x(now), 0.0, delta=0.4)
+
     def test_nothing_is_held_before_the_picture_can_show_the_turn(self) -> None:
         # Before PICTURE_SOONEST_S the picture cannot show the press: a
         # picture that changes is the room, not the turn (#238 review).
