@@ -78,13 +78,20 @@ class ViewerAlertTests(unittest.TestCase):
 
     def test_ticking_again_rearms_the_alert(self) -> None:
         self.viewer.motion_alert.set(True)
-        with mock.patch.object(self.root, "bell") as bell:
-            self.frames()
-            self.viewer.motion_alert.set(False)
-            self.viewer._apply_alert()
-            self.viewer.motion_alert.set(True)
-            self.viewer._apply_alert()
-            self.viewer._show_rgb(DARK, WIDTH, HEIGHT)
+        # The meter holds motion for a second (PEAK_S). On a busy machine
+        # the two saves took longer than that and the test failed now and
+        # then, so the clock is the test's: the untick and tick take 0.2 s.
+        clock = [100.0]
+        with mock.patch("mipc_local.app.time.monotonic", lambda: clock[0]):
+            with mock.patch.object(self.root, "bell") as bell:
+                self.frames()
+                clock[0] += 0.1
+                self.viewer.motion_alert.set(False)
+                self.viewer._apply_alert()
+                self.viewer.motion_alert.set(True)
+                self.viewer._apply_alert()
+                clock[0] += 0.1
+                self.viewer._show_rgb(DARK, WIDTH, HEIGHT)
         self.assertEqual(bell.call_count, 2)
 
     def test_marker_survives_the_browser_title(self) -> None:
