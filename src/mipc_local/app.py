@@ -981,6 +981,12 @@ SETTLE_MIN_S = 3.0
 # A move the picture has shown waits SEEN_MIN_S at least (#193).
 SETTLE_STILL_S = 0.3
 SEEN_MIN_S = 1.0
+# The camera's picture shows a turn this long after the motor (moves.log
+# first=, median of 21 on 2026-12-08). A long move's least wait covers it:
+# once the pan speed is right, the motor time alone ends before the
+# picture does, and a plain view would be judged on a picture that still
+# turns (#221 review).
+PICTURE_LAG_S = 1.2
 # A small correction is done when the picture shows its shift to within
 # STEP_DONE_SHARE of it (STEP_DONE_PX at least), steady to STEP_STEADY_PX
 # between two looks (#207). One step is 1.2 thumbnail px on the owner's
@@ -1050,6 +1056,10 @@ SPEED_FROM_STEPS = 100
 SPEED_SEEN = 7
 SPEED_LEAST_SEEN = 3
 SPEED_RANGE = (20.0, 90.0)
+# Never above this, so waits keep erring long: one long move can read up
+# to 89 steps/s (the meter's hold is 0 to 1.5 s, not one second), and the
+# footage shows 71-75 (#221 review).
+PAN_MOST = 70.0
 # A painted frame younger than this means the picture is live.
 FRAME_FRESH_S = 1.0
 # A step moved the camera when this percent of the picture changed. The
@@ -3960,8 +3970,12 @@ class Viewer:
         self._settle(gen, self._now(), False, None)
 
     def _step_wait(self, step: tuple[int, int]) -> float:
-        """The least time a step takes: the motor's speed, once known."""
-        return max(SETTLE_MIN_S, self._step_time(step))
+        """The least time a step takes to show done in the picture: the
+        motor's time and the picture's lag, once the speed is known."""
+        if self._motor_seconds(step) is None:
+            # SETTLE_MIN_S already allows for the picture's lag.
+            return SETTLE_MIN_S
+        return max(SETTLE_MIN_S, self._step_time(step) + PICTURE_LAG_S)
 
     def _step_time(self, step: tuple[int, int]) -> float:
         """How long the motor turns for a step, without the picture lag."""
@@ -4168,7 +4182,7 @@ class Viewer:
         self._pan_seen = (self._pan_seen + [seen])[-SPEED_SEEN:]
         if len(self._pan_seen) < SPEED_LEAST_SEEN:
             return
-        pan = round(statistics.median(self._pan_seen), 1)
+        pan = min(round(statistics.median(self._pan_seen), 1), PAN_MOST)
         if abs(pan - self._speed[0]) <= 0.05 * self._speed[0]:
             return
         speed = (pan, self._speed[1])

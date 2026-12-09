@@ -1164,11 +1164,26 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.0 + span]})
         self.assertEqual(self.viewer._speed, (43.15, 28.62))
         self.viewer._learn_pan_speed({"step": (-255, 5), "motion": [1.0, 4.6]})
-        self.assertAlmostEqual(self.viewer._speed[0], 255 / 3.5, delta=0.1)
+        # The median, 255 / 3.5 = 72.9, stops at the cap (#221 review).
+        self.assertEqual(self.viewer._speed[0], 70.0)
         # Within 5 % of it: nothing to save.
         before = self.viewer._speed
-        self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 5.0]})
+        self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 4.7]})
         self.assertEqual(self.viewer._speed, before)
+
+    def test_a_learned_pan_speed_never_passes_the_cap(self) -> None:
+        from mipc_local.app import PAN_MOST
+
+        # One long move can read up to 89 steps/s; the camera turns 71-75
+        # (#221 review). Three at 85 stop at the cap.
+        self.viewer._speed = (43.15, 28.62)
+        for _ in range(3):
+            self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.5 + 255 / 85]})
+        self.assertEqual(self.viewer._speed[0], PAN_MOST)
+        # Over 90 is not a speed at all.
+        self.viewer._pan_seen = []
+        self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.5 + 255 / 95]})
+        self.assertEqual(self.viewer._pan_seen, [])
 
     def test_calibrate_counts_from_the_stops_without_the_picture(self) -> None:
         # The owner's measured values stay; only the count starts over (#209).
@@ -1523,14 +1538,17 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.camera.queued, 0)
 
     def test_a_step_waits_as_long_as_the_motor_needs(self) -> None:
-        from mipc_local.app import SETTLE_MIN_S
+        from mipc_local.app import PICTURE_LAG_S, SETTLE_MIN_S
 
         self.viewer._speed = None
         self.assertEqual(self.viewer._step_wait((150, 45)), SETTLE_MIN_S)
         self.viewer._speed = (10.0, 5.0)
-        self.assertAlmostEqual(self.viewer._step_wait((150, 0)), 15.5)
-        self.assertAlmostEqual(self.viewer._step_wait((0, 45)), 9.5)
-        self.assertEqual(self.viewer._step_wait((5, 5)), SETTLE_MIN_S)
+        # The motor's time, half a second, and the picture's lag (#221).
+        self.assertAlmostEqual(self.viewer._step_wait((150, 0)), 15.5 + PICTURE_LAG_S)
+        self.assertAlmostEqual(self.viewer._step_wait((0, 45)), 9.5 + PICTURE_LAG_S)
+        # A short step: the motor and the lag fit inside SETTLE_MIN_S.
+        self.assertEqual(self.viewer._step_wait((1, 1)), SETTLE_MIN_S)
+        self.assertAlmostEqual(self.viewer._step_wait((5, 5)), 50 ** 0.5 / 5 + 0.5 + PICTURE_LAG_S)
 
     def test_every_end_of_a_move_closes_its_window(self) -> None:
         closed = []
