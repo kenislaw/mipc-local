@@ -2121,6 +2121,65 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIsNone(self.viewer._hands)
         self.viewer._route = None
 
+    def test_a_tilt_beyond_the_search_or_no_speed_logs_nothing(self) -> None:
+        # 110 tilt steps are 22 thumbnail px: past the search's reach,
+        # though the pictures still overlap by more than half.
+        self._rested()
+        self.viewer._aim.at = (300, 50)
+        self.camera.at = (300, 50)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(0, 110)
+        self.drain()
+        self.assertEqual(self._hands_log(), [])
+        # No motor speed: nothing says when the camera is at rest.
+        self.clock += 20
+        self.viewer._frame_at = self.clock
+        self.viewer._speed = None
+        self.viewer.nudge(5, 0)
+        self.assertIsNone(self.viewer._hands)
+
+    def test_a_press_that_turned_nothing_is_logged(self) -> None:
+        import mipc_local.app as app
+
+        # The play took all of it: no shift, which is what the log is for.
+        self._rested()
+        with mock.patch.object(app, "measure_shift", lambda _a, _b: (0, 0, 5.0, 5.0)):
+            self.viewer.nudge(5, 0)
+            self.drain()
+        lines = self._hands_log()
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"turned=\([+-]0\.\d, [+-]0\.\d\) asked=\(5, 0\)")
+
+    def test_a_press_while_a_go_goes_out_turns_in_full(self) -> None:
+        # Stop and an arrow clicked while a Go's request is out: the Go's
+        # step goes first, so the press turns back from it (#217 re-review).
+        self._play()
+        self.clock = 10.0
+        self.viewer._last_way = [-1, 0]
+        self.camera.way = [-1, 0]
+        self.viewer._spots = {1: (400, 100)}
+        real = self.viewer._camera_call
+        clicked = []
+
+        def call(fn):
+            value = real(fn)
+            if self.viewer._route is not None and not clicked:
+                clicked.append(True)
+                self.viewer.stop_route()
+                self.viewer.nudge(-10, 0)
+            return value
+
+        self.viewer._camera_call = call
+        self.viewer.go_position(1)
+        self.drain()
+        self.clock += 10
+        self.viewer.nudge(-10, 0)
+        self.drain()
+        self.assertEqual(self.camera.calls, [("nudge", 100, 0), ("nudge", -12, 0), ("nudge", -10, 0)])
+        # The Go's own move lost the play (a Go's long move adds none);
+        # both presses then turned their 10.
+        self.assertEqual(self.camera.at, (378, 100))
+
     def test_a_failed_send_or_a_restart_forgets_the_way(self) -> None:
         self._play()
         self.clock = 10.0
@@ -2181,9 +2240,14 @@ class ViewerPositionTests(unittest.TestCase):
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertRegex(log, r"hands turned=\(\+25\.\d, [+-]0\.\d\) asked=\(25, 0\) sent=\(25, 0\) presses=2")
         # A Go between presses and the look: nothing is logged for them.
+        self.clock += 5
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
         self.viewer.nudge(5, 0)
+        self.assertIsNotNone(self.viewer._hands)
         self.viewer._spots = {1: (300, 100)}
         self.viewer.go_position(1)
+        self.assertIsNone(self.viewer._hands)
         self.drain()
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertEqual(log.count("hands turned="), 1)

@@ -3202,7 +3202,8 @@ class Viewer:
             self._hands_drop()
             return
         if self._hands is None:
-            if not settled:
+            # Without a motor speed nothing says when the camera is at rest.
+            if not settled or self._speed is None:
                 return
             before = self._live_thumb()
             if before is None:
@@ -4002,6 +4003,9 @@ class Viewer:
         # A correction of a step or two that turns back would go into the
         # gears' play and not move the view at all (#203: 22:51:35).
         send = self._with_slack(step) if phase == "fine" else step
+        # Before the send, as for a hand press: Stop and an arrow clicked
+        # while this goes out send after it (#217 re-review).
+        self._note_way(send)
         try:
             self._camera_call(lambda: session.nudge(*send))
         except Exception as exc:
@@ -4009,7 +4013,6 @@ class Viewer:
             if gen == self._route_gen:
                 self._route_end(route, exc)
             return
-        self._note_way(send)
         if gen != self._route_gen:
             return
         route["step"] = step
