@@ -1374,11 +1374,11 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertLessEqual(self.camera.busy_until - stopped, FEED_PIECE_S + FEED_AHEAD_S + 0.1)
         self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
 
-    def test_pieces_near_one_in_three_are_timed_by_their_own_slope(self) -> None:
-        # A line just flatter than 1 in 3 cuts into pieces of which half
-        # are steeper: the camera turns those at the tilt's speed. Each
-        # piece is timed at the slower of its share and its own line, so
-        # Stop leaves little and the count is never short (#234).
+    def test_stop_on_a_line_near_one_in_three_leaves_half_a_second(self) -> None:
+        # A line just flatter than 1 in 3 once cut into pieces of which
+        # half were steeper, which the camera turns at the tilt's speed:
+        # Stop left 0.9 s and the count ended a second early (#234). Its
+        # pieces are all flat now (#239 review).
         self._pieces_on()
         self._line_camera()
         self.viewer._spots = {1: (220, 139)}
@@ -1387,9 +1387,7 @@ class ViewerPositionTests(unittest.TestCase):
         stopped = self.clock
         self.viewer.stop_route()
         self.drain()
-        # The piece turning and one sent before it ends: one steep piece of
-        # (20, 7) is 0.7 s.
-        self.assertLessEqual(self.camera.busy_until - stopped, 0.7 + FEED_AHEAD_S + 0.1)
+        self.assertLessEqual(self.camera.busy_until - stopped, FEED_PIECE_S + FEED_AHEAD_S + 0.1)
         self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
 
     def test_a_long_move_is_never_counted_free_before_the_camera(self) -> None:
@@ -1441,6 +1439,78 @@ class ViewerPositionTests(unittest.TestCase):
         # pairs, at the same moment.
         times = [at for at, _busy, _ in sends]
         self.assertGreater(min(b - a for a, b in zip(times, times[1:])), 0.01)
+
+    def test_a_flat_line_goes_out_in_flat_pieces(self) -> None:
+        # A line just flatter than 1 in 3 is cut so that no piece is
+        # steeper than 1 in 3: the camera turns each at the pan's speed,
+        # and the whole move takes as long as it would sent whole (#239
+        # review).
+        self._pieces_on()
+        sends = self._line_camera()
+        self.viewer._spots = {1: (220, 139)}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        pieces = [send[2] for send in sends[:6]]
+        self.assertEqual((sum(x for x, _ in pieces), sum(y for _, y in pieces)), (120, 39))
+        self.assertTrue(all(abs(y) * 3 <= abs(x) for x, y in pieces))
+        self.assertTrue(all(at < busy for at, busy, _ in sends[1:6]))
+
+    def test_stop_while_the_first_piece_goes_out_counts_it(self) -> None:
+        # Stop clicked while the first piece's request is out: the camera
+        # turns it, so the window counts it busy for it (#239 review).
+        self._pieces_on()
+        self._line_camera()
+        real = self.viewer._camera_call
+
+        def call(fn: Callable[[], object]) -> object:
+            value = real(fn)
+            if len(self.camera.calls) == 1:
+                self.viewer.stop_route()
+            return value
+
+        self.viewer._camera_call = call
+        self.viewer._spots = {1: (400, 100)}
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(len(self.camera.calls), 1)
+        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
+        self.assertGreaterEqual(self.viewer._free_fast, self.camera.busy_until - 0.05)
+
+    def _go_without_a_break(self, before: Callable[[], None]) -> None:
+        # From cef0b5f's review (#239): whatever went before, a Go's
+        # pieces go out while the camera still turns the last.
+        self._pieces_on()
+        sends = self._line_camera()
+        self.viewer._speed = (43.15, 28.62)
+        before()
+        first = len(sends)
+        self.viewer._spots = {1: (600, self.camera.at[1])}
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        later = sends[first:]
+        self.assertGreater(len(later), 3)
+        self.assertTrue(all(at < busy for at, busy, _ in later[1:]))
+
+    def test_a_go_after_a_pan_press_goes_on_without_a_break(self) -> None:
+        self._go_without_a_break(lambda: self.viewer.nudge(80, 0))
+
+    def test_a_go_after_two_quick_presses_goes_on_without_a_break(self) -> None:
+        def presses() -> None:
+            self.viewer.nudge(80, 0)
+            self.viewer.nudge(80, 0)
+            self.drain(until=lambda: len(self.camera.calls) >= 2)
+
+        self._go_without_a_break(presses)
+
+    def test_a_go_after_stop_at_measure_range_speed_goes_on_without_a_break(self) -> None:
+        def go_and_stop() -> None:
+            self.viewer._spots = {1: (650, 100)}
+            self.viewer.go_position(1)
+            self.drain(until=lambda: self.clock >= 1.0)
+            self.viewer.stop_route()
+            self.viewer._aim.at = self.camera.at
+
+        self._go_without_a_break(go_and_stop)
 
     def test_a_go_after_stop_is_paced_from_what_was_sent(self) -> None:
         # Stop leaves the camera only what was sent: the next Go's pieces

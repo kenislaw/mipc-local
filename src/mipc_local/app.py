@@ -4106,6 +4106,20 @@ class Viewer:
         # Before the send, as for a hand press: Stop and an arrow clicked
         # while this goes out send after it (#217 re-review).
         self._note_way(send)
+        speed = HOME_SPEED if phase == "home" and self._speed is None else None
+        seconds = self._motor_seconds(send, speed)
+        fast = self._feed_seconds(send)
+        # Each piece takes its share of the whole line's time: a piece of a
+        # steep line can round to a flat one (#232 review), and a flat
+        # line's pieces are all flat (_pieces).
+        share = math.hypot(*pieces[0]) / math.hypot(*send)
+        # The first piece is counted before the send, as each later one is:
+        # Stop or a new Go clicked while it goes out leaves the camera
+        # turning it (#239 review).
+        counted = (self._free_at, self._free_fast)
+        if seconds is not None:
+            self._free_at = max(self._now(), self._free_at) + seconds * share
+        self._free_fast = max(self._now(), self._free_fast) + fast * share
         try:
             self._camera_call(lambda: session.nudge(*pieces[0]))
         except Exception as exc:
@@ -4115,34 +4129,29 @@ class Viewer:
             return
         if gen != self._route_gen:
             return
+        # Sent, and still this route's: the whole move is counted below.
+        self._free_at, self._free_fast = counted
         route["step"] = step
         # The camera queues moves: this one ends after whatever is still
         # turning, a stopped Go's move too (#210 review).
         ahead = self._turn_left()
         route["ahead"] = ahead
-        speed = HOME_SPEED if phase == "home" and self._speed is None else None
-        seconds = self._pieces_seconds(send, pieces, speed)
         ahead_fast = max(0.0, self._free_fast - self._now())
-        self._free_fast = (
-            self._now() + ahead_fast + (self._pieces_seconds(send, pieces, FEED_SPEED) or 0.0)
-        )
+        self._free_fast = self._now() + ahead_fast + fast
         if seconds is not None:
             self._free_at = self._now() + ahead + seconds
         if len(pieces) > 1:
             route["feed"] = pieces[1:]
             route["fed"] = pieces[0]
             route["fed_from"] = self._now() + ahead
-            route["feed_send"] = send
             route["feed_speed"] = speed
-            route["fed_s"] = self._piece_seconds(send, pieces[0], speed)
+            route["feed_rate"] = fast / math.hypot(*send)
             # Paced from when the camera may be free at the fastest: the
             # count's own wait errs long, and a piece sent late leaves the
             # camera waiting (#232 review). A queue end kept at that speed,
             # not the count's scaled by the pan's: a tilt queued before
             # would be cut as a pan is (#234).
-            route["fed_until"] = (
-                self._now() + ahead_fast + self._piece_seconds(send, pieces[0], FEED_SPEED)
-            )
+            route["fed_until"] = self._now() + ahead_fast + fast * share
             self._feed_later(gen)
         if phase == "home":
             route["home_wait"] = HOME_WAIT_SHARE * (ahead + (seconds or 0.0)) + HOME_WAIT_EXTRA_S
@@ -4171,38 +4180,25 @@ class Viewer:
         seconds = self._feed_seconds(send)
         if seconds <= FEED_LONGEST_S:
             return [send]
-        pieces = split(*send, math.ceil(seconds / FEED_PIECE_S))
+        count = math.ceil(seconds / FEED_PIECE_S)
+        x, y = send
+        if 0 < abs(y) * PAN_TILT_RATIO <= abs(x):
+            # A flat line in flat pieces: each piece's pan is at least
+            # PAN_TILT_RATIO times its tilt, so none rounds to a steep one,
+            # which the camera turns at the tilt's speed (#239 review).
+            tilts = split(0, y, count)
+            spare = split(abs(x) - PAN_TILT_RATIO * abs(y), 0, count)
+            way = 1 if x > 0 else -1
+            pieces = [
+                (way * (PAN_TILT_RATIO * abs(tilt) + more), tilt)
+                for (_, tilt), (more, _) in zip(tilts, spare)
+            ]
+        else:
+            pieces = split(x, y, count)
         return [piece for piece in pieces if piece != (0, 0)]
 
     def _feed_seconds(self, step: tuple[int, int]) -> float:
         return self._motor_seconds(step, FEED_SPEED) or 0.0
-
-    def _piece_seconds(
-        self,
-        send: tuple[int, int],
-        piece: tuple[int, int],
-        speed: tuple[float, float] | None,
-    ) -> float | None:
-        """How long a piece of the move ``send`` turns: its share of the
-        whole line's time, or longer when its own slope rounds to a steep
-        line, which the camera turns at the tilt's speed (#234)."""
-        whole = self._motor_seconds(send, speed)
-        own = self._motor_seconds(piece, speed)
-        if whole is None or own is None:
-            return None
-        return max(own, whole * math.hypot(*piece) / math.hypot(*send))
-
-    def _pieces_seconds(
-        self,
-        send: tuple[int, int],
-        pieces: list[tuple[int, int]],
-        speed: tuple[float, float] | None,
-    ) -> float | None:
-        """How long a move sent as these pieces turns."""
-        if len(pieces) == 1:
-            return self._motor_seconds(send, speed)
-        parts = [self._piece_seconds(send, piece, speed) for piece in pieces]
-        return None if None in parts else sum(parts)
 
     def _feed_later(self, gen: int) -> None:
         """Send the next piece while the camera still turns the last."""
@@ -4224,13 +4220,9 @@ class Viewer:
         piece = feed.pop(0)
         # Counted before the send: Stop clicked while it goes out keeps it.
         route["fed"] = (route["fed"][0] + piece[0], route["fed"][1] + piece[1])
-        send = route["feed_send"]
-        route["fed_until"] = max(route["fed_until"], self._now()) + self._piece_seconds(
-            send, piece, FEED_SPEED
+        route["fed_until"] = (
+            max(route["fed_until"], self._now()) + route["feed_rate"] * math.hypot(*piece)
         )
-        more = self._piece_seconds(send, piece, route["feed_speed"])
-        if route["fed_s"] is not None and more is not None:
-            route["fed_s"] += more
         try:
             self._camera_call(lambda: session.nudge(*piece))
         except Exception as exc:
@@ -4250,7 +4242,7 @@ class Viewer:
         if not unsent:
             return
         sent = route["fed"]
-        seconds = route["fed_s"]
+        seconds = self._motor_seconds(sent, route["feed_speed"])
         end = route["fed_until"]
         if seconds is not None:
             end = max(end, route["fed_from"] + seconds)
