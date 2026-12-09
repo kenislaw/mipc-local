@@ -4221,16 +4221,21 @@ class Viewer:
         shift = self._shift_from(route.get("before")) if judged else None
         if shift is not None:
             dx, dy, cost, still = shift
-            # Past the search's reach a match neither confirms nor overrules
-            # the meter: the two views do not overlap (#222).
-            trusted = cost < MATCH_TRUST * still and not self._past_reach(route["step"])
+            trusted = cost < MATCH_TRUST * still
+            # Past the search's reach the two views do not overlap: a match
+            # may still confirm a move the meter missed (a camera that did
+            # not move matches untrusted), but never deny one (#222). A
+            # seek's steps are sized to stay inside the reach, and its
+            # stop verdict needs the match (#223 review).
+            past = phase != "seek" and self._past_reach(route["step"])
             if trusted:
                 # The picture says more than the share: it also says how
                 # far. An untrusted match (a flat or noisy view) says
                 # nothing, so the share's verdict stands (#140).
                 step = route["step"]
                 along = dx if abs(step[0]) >= abs(step[1]) else dy
-                moved = abs(along) >= MIN_SHIFT_PX
+                seen = abs(along) >= MIN_SHIFT_PX
+                moved = (moved or seen) if past else seen
                 if phase == "seek" and moved:
                     route["shifts"].append(dx if axis == "x" else dy)
             elif (

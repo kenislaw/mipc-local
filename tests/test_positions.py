@@ -684,6 +684,36 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertNotIn("did not move", self.viewer.status.get())
         self.assertEqual(self.viewer._aim.at, (550, 100))
 
+    def test_a_long_go_the_meter_missed_is_confirmed_by_the_match(self) -> None:
+        # Past the search a match may still confirm a move the meter did
+        # not see (a plain ceiling, 20:01:28 on 2026-12-08); it only may
+        # not deny one (#223 review).
+        self.viewer._view_scale = (-0.3, 0.3)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._aim.far = (700, None)
+        self.viewer._aim.at = (300, 100)
+        self.camera.at = (300, 100)
+        self.viewer._spots = {1: (550, 100)}
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.camera.motion = lambda: 0
+        self.viewer._shift_from = lambda _before: (50, 0, 1.0, 10.0)
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertNotIn("did not move", self.viewer.status.get())
+        self.assertEqual(self.viewer._aim.at, (550, 100))
+
+    def test_a_seek_past_the_reach_still_counts_a_plain_view(self) -> None:
+        # A scale large enough to put the sweep's own steps past the reach
+        # must not take the plain-view rescue from Measure range (#223).
+        self._plain_below(60)
+        self.viewer._view_scale = (-1.5, 1.5)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.measure_range()
+        self.drain(limit=5000)
+        self._calibrated_right()
+
     def _stall_in_seek(self, seconds: float) -> None:
         self.viewer._frame_at = self.clock
         self.viewer._aim.far = (500, 150)
@@ -702,7 +732,7 @@ class ViewerPositionTests(unittest.TestCase):
         self._calibrated_right()
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         # No route end at all: the stall is waited out (#219 review).
-        self.assertNotIn("end RouteError", log)
+        self.assertNotRegex(log, r"\d end ")
 
     def _stall_at_the_right_stop(self, into: float, seconds: float) -> None:
         blocked: list[float] = []
