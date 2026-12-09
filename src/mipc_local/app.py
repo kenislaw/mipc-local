@@ -3399,6 +3399,11 @@ class Viewer:
     def _lead_tick(self) -> None:
         self._lead_job = None
         self._lead_place()
+        if self._held is not None and not self._lead.leading():
+            # The lead ended on its own while the stream was quiet: the
+            # camera's newest picture, not the one before its turn (#240).
+            held, self._held = self._held, None
+            self._present(held)
 
     def _lead_stop(self) -> None:
         """The shown picture goes back to where the camera's picture is."""
@@ -4169,6 +4174,11 @@ class Viewer:
             # would be cut as a pan is (#234).
             route["fed_until"] = self._now() + ahead_fast + fast * share
             self._feed_later(gen)
+            if self._hand_more != (0, 0):
+                # An arrow clicked while the first piece went out waits for
+                # the camera: it ends the Go, so no more of it goes out
+                # (#239 re-review).
+                self._feed_drop(route)
         if phase == "home":
             route["home_wait"] = HOME_WAIT_SHARE * (ahead + (seconds or 0.0)) + HOME_WAIT_EXTRA_S
         if self._aim.at is not None:

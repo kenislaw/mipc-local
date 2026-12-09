@@ -1383,7 +1383,8 @@ class ViewerPositionTests(unittest.TestCase):
         self._line_camera()
         self.viewer._spots = {1: (220, 139)}
         self.viewer.go_position(1)
-        self.drain(until=lambda: self.clock >= 2.0)
+        # The move takes 1.7 s: Stop part way.
+        self.drain(until=lambda: self.clock >= 1.0)
         stopped = self.clock
         self.viewer.stop_route()
         self.drain()
@@ -1445,13 +1446,20 @@ class ViewerPositionTests(unittest.TestCase):
         # steeper than 1 in 3: the camera turns each at the pan's speed,
         # and the whole move takes as long as it would sent whole (#239
         # review).
+        self._flat_pieces((220, 139), (120, 39))
+
+    def test_a_line_of_exactly_one_in_three_goes_out_in_flat_pieces(self) -> None:
+        # 1 in 3 itself is flat: none of its pieces may round steep.
+        self._flat_pieces((220, 140), (120, 40))
+
+    def _flat_pieces(self, target: tuple[int, int], move: tuple[int, int]) -> None:
         self._pieces_on()
         sends = self._line_camera()
-        self.viewer._spots = {1: (220, 139)}
+        self.viewer._spots = {1: target}
         self.viewer.go_position(1)
         self.drain(until=lambda: self.viewer._route is None)
         pieces = [send[2] for send in sends[:6]]
-        self.assertEqual((sum(x for x, _ in pieces), sum(y for _, y in pieces)), (120, 39))
+        self.assertEqual((sum(x for x, _ in pieces), sum(y for _, y in pieces)), move)
         self.assertTrue(all(abs(y) * 3 <= abs(x) for x, y in pieces))
         self.assertTrue(all(at < busy for at, busy, _ in sends[1:6]))
 
@@ -1473,8 +1481,32 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.go_position(1)
         self.drain()
         self.assertEqual(len(self.camera.calls), 1)
-        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
-        self.assertGreaterEqual(self.viewer._free_fast, self.camera.busy_until - 0.05)
+        # That piece, not the whole move.
+        busy = self.camera.busy_until
+        self.assertTrue(busy <= self.viewer._free_at <= busy + 0.1)
+        self.assertTrue(busy - 0.05 <= self.viewer._free_fast <= busy + 0.05)
+
+    def test_an_arrow_during_the_first_piece_sends_no_more_of_the_go(self) -> None:
+        # At Measure range's speed the first piece counts long enough that
+        # an arrow clicked while it goes out waits: the Go sends nothing
+        # more, and the arrow goes out next (#239 re-review).
+        self._pieces_on()
+        self._line_camera()
+        self.viewer._speed = (43.15, 28.62)
+        real = self.viewer._camera_call
+
+        def call(fn: Callable[[], object]) -> object:
+            value = real(fn)
+            if len(self.camera.calls) == 1:
+                self.viewer.nudge(-10, 0)
+            return value
+
+        self.viewer._camera_call = call
+        self.viewer._spots = {1: (400, 100)}
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(len(self.camera.calls), 2)
+        self.assertEqual(self.camera.calls[-1], ("nudge", -10, 0))
 
     def _go_without_a_break(self, before: Callable[[], None]) -> None:
         # From cef0b5f's review (#239): whatever went before, a Go's
@@ -2942,6 +2974,32 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIsNotNone(held)
         self.assertIs(self.viewer._web_raw, held)
         self.viewer._lead_stop()
+        self.assertIs(self.viewer._picture, held)
+        self.assertIsNone(self.viewer._held)
+
+    def test_a_held_picture_shows_when_the_lead_ends_on_its_own(self) -> None:
+        # The stream goes quiet with a picture held back: when the lead
+        # ends on its own, the window shows that newest picture, not the
+        # one from before the turn (#240).
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        before = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*before)
+        self.viewer.nudge(20, 0)
+        for now in (0.9, 0.97, 1.04):
+            self.clock = now
+            self.viewer._frame_at = now
+            self.viewer._show_rgb(*before)
+        self.camera.at = (310, 100)
+        self.clock = 1.2
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        held = self.viewer._held
+        self.assertIsNotNone(held)
+        self.clock = 10.0
+        self.viewer._lead_tick()
+        self.assertFalse(self.viewer._lead.leading())
         self.assertIs(self.viewer._picture, held)
         self.assertIsNone(self.viewer._held)
 

@@ -88,11 +88,12 @@ HOLD_MOST_S = 0.45
 HOLD_SHARE = 5
 # A press's picture shows its turn no sooner than this after the press
 # starts, and no later than PICTURE_LAG_S after it ends (moves.log first=
-# 1.0 to 1.4 s, so 1.6 has a margin). Pictures that change outside that
-# are the room, not the turn, and are never held (#238 review); by the
-# end a press that turned short has shown all it will (#235).
+# 1.0 to 1.4 s; a lag of 1.8 s cut presses early at 1.6, #240). Pictures
+# that change outside that are the room, not the turn, and are never held
+# (#238 review); by the end a press that turned short has shown all it
+# will (#235).
 PICTURE_SOONEST_S = 0.8
-PICTURE_LAG_S = 1.6
+PICTURE_LAG_S = 1.85
 
 Shift = tuple[float, float]
 
