@@ -123,6 +123,16 @@ class LeadTests(unittest.TestCase):
         self.lead.look(short, 1.0 + SEEN_HOLD_S)
         self.assertFalse(self.lead.active())
 
+    def test_a_turn_shown_less_than_half_way_keeps_its_lead(self) -> None:
+        # A long turn's first frames may match nothing for a moment: a
+        # picture that stopped a third of the way is not taken as the end
+        # (#212 final review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        third = view(310, 120)
+        self.lead.look(third, 1.0)
+        self.lead.look(third, 1.0 + SEEN_HOLD_S + 0.1)
+        self.assertTrue(self.lead.active())
+
 
 if __name__ == "__main__":
     unittest.main()
