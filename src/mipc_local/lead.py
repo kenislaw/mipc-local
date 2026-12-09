@@ -50,8 +50,10 @@ REACH_PX = 40.0
 # one frame: the camera's picture rarely lands exactly where the press
 # said (#230).
 GLIDE_S = 0.35
-# How far past the path's end the picture is looked for: a part of the
-# path, and at least this many thumbnail pixels.
+# How far past the path's end the picture is looked for: a part of all
+# that was pressed since the lead began, and at least this many
+# thumbnail pixels. A match there must be as clear as leaving the start:
+# on a plain view, noise alone matches a little better further on.
 PAST_PART = 0.4
 PAST_LEAST = 1.5
 # A picture at the end must stay there this long before the lead ends:
@@ -113,6 +115,8 @@ class Lead:
         self.seen_at = 0.0
         # How far past the path's end the picture is, along the last move.
         self.past = 0.0
+        # All that was pressed since the lead began, in thumbnail pixels.
+        self.pressed = 0.0
 
     def active(self) -> bool:
         """Whether the shown picture is moved: leading or gliding."""
@@ -179,7 +183,10 @@ class Lead:
             self.anchor = live
             self.live = live
             self.seen = 0.0
+            self.past = 0.0
+            self.pressed = 0.0
         self.moves.append(_Move(start, max(seconds, 1e-3), shift[0], shift[1]))
+        self.pressed += math.hypot(*shift)
 
     def _total(self) -> float:
         return sum(move.left for move in self.moves)
@@ -253,9 +260,9 @@ class Lead:
         total = self._total()
         here = self._beyond(self.seen + self.past)
         still = _cost(self.anchor, live, round(here[0]), round(here[1]))
-        best: tuple[float, tuple[int, int]] | None = None
+        best: tuple[float, tuple[int, int], float] | None = None
         tried: set[tuple[int, int]] = set()
-        reach = total + max(PAST_LEAST, PAST_PART * total)
+        reach = total + max(PAST_LEAST, PAST_PART * self.pressed)
         count = int((reach - self.seen) / LOOK_STEP) + 1
         for length in [self.seen + LOOK_STEP * i for i in range(count)] + [reach]:
             point = self._beyond(length)
@@ -265,11 +272,13 @@ class Lead:
             tried.add(key)
             cost = _cost(self.anchor, live, *key)
             if cost is not None and (best is None or cost < best[0]):
-                best = (cost, key)
+                best = (cost, key, length)
         # Leaving the start takes a clear match: noise on a still picture
         # must not end the lead. Once the turn shows, a pixel further
         # along on a plain view is only a little better (#211 replay).
-        need = still * LOOK_BETTER if self.seen <= 0 else still
+        # Past the end it takes a clear match again (#233 review).
+        clear = self.seen <= 0 or (best is not None and best[2] > total + 1e-9)
+        need = still * LOOK_BETTER if clear else still
         if best is not None and still is not None and best[0] <= need:
             fine = subpixel(self.anchor, live, *best[1]) or best[1]
             # Only forward: the camera does not turn back along the path.
@@ -287,22 +296,26 @@ class Lead:
                 self.past = past
                 self.seen_at = now
         first = self.moves[0]
+        sent = self._sent(now)
         stopped = (
             # Half the move at least: a picture that has only begun to
             # show a long turn may match nothing for a moment.
             self.seen >= 0.5 * first.left
-            and not self.turning(now)
+            and sent >= total - 1e-9
             and now - self.seen_at >= SEEN_HOLD_S
         )
+        # The picture shows the whole path: it ends as one move does, not
+        # by the rebase that drops every move (#233 review).
+        last = len(self.moves) == 1 or (self.seen >= total - DONE_PX and sent >= total - 1e-9)
         if stopped:
             # The camera turned less than sent: the picture is where it is.
-            if len(self.moves) == 1:
+            if last:
                 self._end(now)
                 return
             self.seen = max(self.seen, first.left)
             self._rebase(live)
-        elif self.seen >= first.left - DONE_PX and self._sent(now) >= first.left - 1e-9:
-            if len(self.moves) == 1:
+        elif self.seen >= first.left - DONE_PX and sent >= first.left - 1e-9:
+            if last:
                 if now - self.seen_at >= DONE_HOLD_S:
                     self._end(now)
                 return

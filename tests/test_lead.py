@@ -169,6 +169,59 @@ class LeadTests(unittest.TestCase):
         self.assertEqual(steps, sorted(steps, reverse=True))
         self.assertFalse(self.lead.active())
 
+    def test_queued_presses_shown_at_once_past_their_end_glide(self) -> None:
+        # Two queued presses, and the first frame that shows the turn shows
+        # both, 1.2 times as far: the lead holds and glides as for one
+        # press, not dropped by a rebase (#233 review).
+        self.lead.press(0.0, 0.05, (-3.0, 0.0), self.base)
+        self.lead.press(0.05, 0.05, (-3.0, 0.0), None)
+        far = view(336, 120)
+        self.lead.look(far, 1.0)
+        self.assertTrue(self.lead.leading())
+        self.assertAlmostEqual(self.ahead_x(1.0), 1.2, delta=0.4)
+        self.lead.look(far, 1.0 + HOLD)
+        self.assertFalse(self.lead.leading())
+        self.assertAlmostEqual(self.ahead_x(1.0 + HOLD), 1.2, delta=0.4)
+        self.assertTrue(self.lead.turning(1.0 + HOLD + GLIDE_S / 2))
+        self.assertEqual(self.lead.ahead(1.0 + HOLD + GLIDE_S), (0.0, 0.0))
+
+    def test_past_the_end_is_a_part_of_all_that_was_pressed(self) -> None:
+        # Two 6 px presses that turned 15.6 in all: once the first is shown
+        # and matched from a newer picture, 6 px are left on the path, but
+        # the picture is still looked for 40 % of the 12 pressed past it.
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        self.lead.press(0.1, 0.1, (-6.0, 0.0), None)
+        self.lead.look(view(330, 120), 1.0)
+        self.assertAlmostEqual(self.ahead_x(1.0), -6.0, delta=0.4)
+        self.lead.look(view(378, 120), 1.1)
+        self.assertAlmostEqual(self.ahead_x(1.1), 3.6, delta=0.4)
+
+    def test_past_the_end_takes_a_clear_match(self) -> None:
+        from unittest import mock
+
+        import mipc_local.lead as lead_module
+
+        # Costs: `end` at the path's end (-6, 0), `beyond` further on.
+        def costs(end: float, beyond: float):
+            def cost(_a, _b, dx, dy):
+                return end if dx == -6 else beyond if dx < -6 else 20.0
+
+            return cost
+
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        with mock.patch.object(lead_module, "subpixel", lambda _a, _b, dx, dy: (dx, dy)):
+            with mock.patch.object(lead_module, "_cost", costs(10.0, 11.0)):
+                self.lead.look(self.base, 1.0)
+            self.assertEqual((self.lead.seen, self.lead.past), (6.0, 0.0))
+            # 5 % better past the end is noise on a plain view (#233 review).
+            with mock.patch.object(lead_module, "_cost", costs(10.0, 9.5)):
+                self.lead.look(self.base, 1.05)
+            self.assertEqual(self.lead.past, 0.0)
+            # 20 % better is the camera turning on past its guess.
+            with mock.patch.object(lead_module, "_cost", costs(10.0, 8.0)):
+                self.lead.look(self.base, 1.1)
+            self.assertGreater(self.lead.past, 0.0)
+
     def test_clear_drops_a_glide_at_once(self) -> None:
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
         self.lead.ahead(0.1 + LEAD_MAX_S + 0.01)
