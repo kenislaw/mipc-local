@@ -2517,9 +2517,17 @@ class ViewerPositionTests(unittest.TestCase):
         shown = self.viewer._lead_scale[0] * 20 * 0.2
         self.assertAlmostEqual(self._picture_x(), middle - shown, delta=1.5)
         self.assertGreater(shown, 5)
-        # The camera's picture shows the turn: the lead is taken back.
-        self.clock = 1.2
-        self.viewer._frame_at = self.clock
+        # The camera's picture shows the turn: the lead is taken back, and
+        # ends once the picture stays there (#230).
+        from mipc_local.lead import DONE_HOLD_S, GLIDE_S
+
+        for now in (1.2, 1.21 + DONE_HOLD_S):
+            self.clock = now
+            self.viewer._frame_at = self.clock
+            self.viewer._show_rgb(*self.camera.frame())
+            self.assertAlmostEqual(self._picture_x(), middle, delta=1.5)
+        self.assertFalse(self.viewer._lead.leading())
+        self.clock += GLIDE_S
         self.viewer._show_rgb(*self.camera.frame())
         self.assertFalse(self.viewer._lead.active())
         self.assertEqual(self._picture_x(), middle)
