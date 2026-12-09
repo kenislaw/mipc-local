@@ -76,7 +76,15 @@ from mipc_local.night import PROBE_LOOK_S, NightKeeper, SwitchSettle, levels_fro
 from mipc_local.session import Session
 from mipc_local.lead import Lead
 from mipc_local.tips import HoverTip
-from mipc_local.vision import MAX_DX, MAX_DY, THUMB, measure_shift, subpixel, thumb
+from mipc_local.vision import (
+    MAX_DX,
+    MAX_DY,
+    THUMB,
+    lead_thumb,
+    measure_shift,
+    subpixel,
+    thumb,
+)
 
 _T = TypeVar("_T")
 
@@ -3347,7 +3355,7 @@ class Viewer:
             start,
             seconds,
             (moved[0] * scale[0], moved[1] * scale[1]),
-            self._live_thumb(),
+            self._live_thumb(lead_thumb),
             self._now(),
         )
         self._lead_place()
@@ -3653,11 +3661,13 @@ class Viewer:
     def _snap_path(self, slot: int) -> Path:
         return Path(self.config_file).parent / "positions" / f"{slot}.png"
 
-    def _live_thumb(self) -> "Image.Image | None":
+    def _live_thumb(
+        self, make: "Callable[[bytes, int, int], Image.Image]" = thumb
+    ) -> "Image.Image | None":
         if self._last_frame is None or not self._live():
             return None
         try:
-            return thumb(*self._last_frame)
+            return make(*self._last_frame)
         except ValueError:
             return None
 
@@ -5775,9 +5785,12 @@ class Viewer:
             self._route_pct = self._route_meter.read(
                 data, time.monotonic(), width, height
             )
+        shown = True
         if self._lead.leading():
-            # How far the camera's own picture shows the pressed turn.
-            self._lead.look(thumb(data, width, height), self._now())
+            # How far the camera's own picture shows the pressed turn. A
+            # picture still turning is not shown: the last still one stays,
+            # where the lead puts it (#237).
+            shown = self._lead.look(lead_thumb(data, width, height), self._now())
         self._motion_box = self._motion.box
         now = time.monotonic()
         self._motion_log.feed(
@@ -5801,7 +5814,8 @@ class Viewer:
         ):
             self._on_motion()
         self._frame_size = (width, height)
-        self._present(picture)
+        if shown:
+            self._present(picture)
 
     def _watch_error(self, exc: BaseException, gen: int) -> None:
         if gen != self._watch_gen:

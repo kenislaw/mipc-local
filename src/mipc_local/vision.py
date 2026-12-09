@@ -8,7 +8,7 @@ is coarse, then fine.
 
 from operator import mul
 
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 THUMB = (96, 54)
 # Shifts searched, in thumbnail pixels: up to 58 % of the width, so a
@@ -29,6 +29,16 @@ def thumb(frame: bytes, width: int, height: int) -> Image.Image:
     picture = Image.frombytes("RGB", (width, height), frame)
     small = picture.convert("L").resize(THUMB, Image.BILINEAR)
     return ImageOps.autocontrast(small, cutoff=1)
+
+
+def lead_thumb(frame: bytes, width: int, height: int) -> Image.Image:
+    """The thumbnail with its slow brightness changes taken out: a bright
+    area turning into view changes the camera's exposure, and the plain
+    thumbnail then matched a turn up to 5 pixels short (#237)."""
+    picture = Image.frombytes("RGB", (width, height), frame)
+    small = picture.convert("L").resize(THUMB, Image.BILINEAR)
+    flat = ImageChops.subtract(small, small.filter(ImageFilter.BoxBlur(3)), 1.0, 128)
+    return ImageOps.autocontrast(flat, cutoff=1)
 
 
 def _cost(a: Image.Image, b: Image.Image, dx: int, dy: int) -> float | None:

@@ -16,6 +16,11 @@ A press turns 0.8 to 1.3 times its guess, so the picture is also looked
 for past the path's end. When the lead ends, what is left between the
 shown picture and the camera's, short of the end or past it, is glided
 out over ``GLIDE_S`` or longer, not jumped (#230).
+
+While the camera's picture shows the turn, its frames are blurred and
+match a few pixels off, which shook the shown picture. Those frames are
+not shown: the window keeps the last still picture where the lead puts
+it, and the next still one lands in the same place (#237).
 """
 
 from __future__ import annotations
@@ -66,6 +71,18 @@ PAST_MOST = 8.0
 # A picture at the end must stay there this long before the lead ends:
 # the first frame that shows the turn is often blurred part way (#230).
 DONE_HOLD_S = 0.15
+# A picture that differs from the one before by more than HOLD_COST times
+# what still pictures do, plus HOLD_FLOOR, is still turning: it is blurred
+# and matches up to 5 thumbnail pixels off, so it is not shown. The window
+# keeps the last still picture, placed exactly, for at most HOLD_MOST_S: a
+# 20-step turn shows in 4 to 6 frames (#237).
+HOLD_COST = 2.0
+HOLD_FLOOR = 1.0
+HOLD_MOST_S = 0.45
+# A press's picture shows this long after its motor ends, at the latest
+# (moves.log first= 1.0 to 1.4 s): by then a press that turned short has
+# shown all it will (#235).
+PICTURE_LAG_S = 1.4
 
 Shift = tuple[float, float]
 
@@ -126,6 +143,15 @@ class Lead:
         self.past = 0.0
         # All that was pressed since the lead began, in thumbnail pixels.
         self.pressed = 0.0
+        # Whether the picture has shown any of the turn since the lead began.
+        self.shown = False
+        # The last picture, how much one still picture differs from the
+        # next, since when turning pictures are held back, and whether this
+        # turn outlasted the hold (#237).
+        self._prev: Image.Image | None = None
+        self._calm: float | None = None
+        self._held_from: float | None = None
+        self._held_out = False
 
     def active(self) -> bool:
         """Whether the shown picture is moved: leading or gliding."""
@@ -196,15 +222,18 @@ class Lead:
         ``start`` is later."""
         if math.hypot(*shift) <= 0:
             return
+        if self._held_from is not None or live is None:
+            # The newest picture is one held back while it turns: the path
+            # is measured from the last one shown (#237).
+            live = self.live
         if self.moves and self.past > 0:
             at = start if now is None else now
             last = self.moves[-1]
-            if self._sent(at) >= self._total() - 1e-9 and self.live is not None:
+            if self._sent(at) >= self._total() - 1e-9 and live is not None:
                 # The motor is done and the picture is past the end: this
                 # press starts from it, and what the last turned past its
                 # guess is glided out, not dropped or carried along another
                 # way (#233 review).
-                live = live if live is not None else self.live
                 self._rebase(live, at, self._total())
             elif abs(last.dx * shift[1] - last.dy * shift[0]) <= 1e-6 * last.size * math.hypot(
                 *shift
@@ -215,6 +244,14 @@ class Lead:
                 total = self._total()
                 self.seen = min(total + math.hypot(*shift), total + self.past)
                 self.past = total + self.past - self.seen
+            else:
+                # Another way while the motor still turns: what is past the
+                # end lies off this press's path. It is glided out, and the
+                # path is kept (#236).
+                before = self._lead_now(at)
+                self.past = 0.0
+                after = self._lead_now(at)
+                self._fold(at, (before[0] - after[0], before[1] - after[1]))
         if not self.moves:
             if live is None:
                 return
@@ -295,11 +332,35 @@ class Lead:
         glide = self._glide_now(now)
         return (lead[0] + glide[0], lead[1] + glide[1])
 
-    def look(self, live: Image.Image, now: float) -> None:
-        """Measure how far along the path the camera's picture is."""
-        self.live = live
+    def look(self, live: Image.Image, now: float) -> bool:
+        """Measure how far along the path the camera's picture is. False
+        while the camera's own picture is still turning: such a picture is
+        blurred and cannot be placed to a pixel, so the window keeps the
+        last still one, which the lead places exactly."""
         if not self.moves or self.anchor is None:
-            return
+            self.live = live
+            return True
+        change = _cost(self._prev, live, 0, 0) if self._prev is not None else None
+        self._prev = live
+        moving = (
+            change is not None
+            and self._calm is not None
+            and change > HOLD_COST * self._calm + HOLD_FLOOR
+        )
+        if not moving:
+            self._held_out = False
+            if change is not None:
+                self._calm = change if self._calm is None else 0.8 * self._calm + 0.2 * change
+        elif not self._held_out:
+            if self._held_from is None:
+                self._held_from = now
+            if now - self._held_from < HOLD_MOST_S:
+                return False
+            # Turning for longer than a hold: shown as it comes, not one
+            # picture each HOLD_MOST_S.
+            self._held_out = True
+        self._held_from = None
+        self.live = live
         total = self._total()
         here = self._beyond(self.seen + self.past)
         still = _cost(self.anchor, live, round(here[0]), round(here[1]))
@@ -347,16 +408,25 @@ class Lead:
                 self.seen = further
                 self.past = past
                 self.seen_at = now
+                self.shown = True
         first = self.moves[0]
         sent = self._sent(now)
+        newest = self.moves[-1]
+        # Every press's picture is due: a picture that showed the turn and
+        # went no further shows all of it, however little of the move now
+        # being shown that is (#235).
+        due = self.shown and now >= newest.start + newest.seconds + PICTURE_LAG_S
         stopped = (
             # Half the move at least: a picture that has only begun to
             # show a long turn may match nothing for a moment. Of the move
             # being shown, not of all pressed: a queued press's picture
             # comes about 1.2 s after its motor is done.
-            self.seen >= 0.5 * first.left
+            (self.seen >= 0.5 * first.left or due)
             and sent >= total - 1e-9
             and now - self.seen_at >= SEEN_HOLD_S
+            # Past the search's reach, a picture still turning matches
+            # nothing further: it has not stopped (#236).
+            and not moving
         )
         # The picture shows the whole path: it ends as one move does, not
         # by the rebase that drops every move (#233 review).
@@ -366,14 +436,15 @@ class Lead:
             # A press queued behind shows later: its lead stays.
             if len(self.moves) == 1:
                 self._end(now)
-                return
+                return True
             self._rebase(live, now, first.left)
         elif self.seen >= first.left - DONE_PX and sent >= first.left - 1e-9:
             if last:
-                if now - self.seen_at >= DONE_HOLD_S:
+                if now - self.seen_at >= DONE_HOLD_S and not moving:
                     self._end(now)
-                return
+                return True
             self._rebase(live, now, first.left)
         elif self.seen >= REACH_PX / 4 and math.hypot(*self._point(total)) > REACH_PX:
             # A long path: match the rest from here, while it overlaps.
             self._rebase(live, now)
+        return True
