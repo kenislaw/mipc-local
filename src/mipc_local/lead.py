@@ -185,8 +185,11 @@ class Lead:
         seconds: float,
         shift: Shift,
         live: Image.Image | None,
+        now: float | None = None,
     ) -> None:
-        """A move was sent: it turns from ``start`` for ``seconds``."""
+        """A move was sent: it turns from ``start`` for ``seconds``. The
+        camera may still be busy: ``now`` is the time it was sent, when
+        ``start`` is later."""
         if math.hypot(*shift) <= 0:
             return
         if self.moves and self.past > 0 and self.live is not None:
@@ -194,7 +197,7 @@ class Lead:
             # it, and what the last turned past its guess is glided out,
             # not dropped or carried along this one (#233 review).
             live = live if live is not None else self.live
-            self._rebase(live, start, self._total())
+            self._rebase(live, start if now is None else now, self._total())
         if not self.moves:
             if live is None:
                 return

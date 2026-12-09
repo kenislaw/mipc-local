@@ -258,6 +258,18 @@ class LeadTests(unittest.TestCase):
                 self.assertAlmostEqual(x, expect[0], delta=0.4)
                 self.assertAlmostEqual(y, expect[1], delta=0.4)
 
+    def test_a_press_queued_behind_a_busy_camera_glides_from_now(self) -> None:
+        # Presses sent now that turn later, while the camera's picture
+        # still runs on past the guess: what changes is glided from now,
+        # not from when the press will turn (#233 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        self.lead.look(view(340, 120), 1.0)
+        self.lead.press(1.4, 0.25, (-6.0, 0.0), None, now=1.0)
+        self.lead.look(view(375, 120), 1.1)
+        before = self.ahead_x(1.15)
+        self.lead.press(1.65, 0.25, (-6.0, 0.0), None, now=1.15)
+        self.assertAlmostEqual(self.ahead_x(1.15), before, delta=0.3)
+
     def test_a_rebase_does_not_move_the_shown_picture(self) -> None:
         # Two queued presses; the picture stops two thirds into the first.
         # Going on to the second leaves the shown picture where it was

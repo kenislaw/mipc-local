@@ -3331,6 +3331,7 @@ class Viewer:
             seconds,
             (moved[0] * scale[0], moved[1] * scale[1]),
             self._live_thumb(),
+            self._now(),
         )
         self._lead_place()
 
