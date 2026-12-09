@@ -1045,6 +1045,12 @@ LEAD_MOST = 0.4
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
 HAND_POLL_MS = 50
+# After about a minute without a request the camera takes 0.77 to 0.85 s
+# to answer the next one, against 0.11 s: a press then starts the camera
+# that much later (idle 45 s was still quick, 64.6 s slow). The ping
+# thread sends a small read once no request has gone out for this long
+# (#252).
+KEEP_AWAKE_S = 30.0
 # A press that turns an axis back the other way first takes up play in
 # the gears. Footage of the owner's presses (2026-12-08) lost 0 to 4
 # steps on such a press, median 2.3 pan and 3.0 tilt (twice a diagonal's
@@ -1228,6 +1234,8 @@ class Viewer:
         self._watch_gen = 0
         self._watch_stop = threading.Event()
         self._camera = threading.Lock()
+        # When the camera was last sent a request (#252).
+        self._asked_at = time.monotonic()
         self._pace = Pace()
         self._motion = MotionMeter()
         self._motion_pct = 0
@@ -2492,6 +2500,7 @@ class Viewer:
         runs on a worker and the window keeps drawing and taking input.
         The worker never touches Tk: read every variable before calling.
         """
+        self._asked_at = time.monotonic()
         if threading.current_thread() is not threading.main_thread():
             with self._camera:
                 return fn()
@@ -5521,16 +5530,16 @@ class Viewer:
     def _start_ping(self) -> None:
         self._ping_gen += 1
         gen = self._ping_gen
-        host = self.session.host
+        session = self.session
         thread = threading.Thread(
             target=self._ping_loop,
-            args=(gen, host),
+            args=(gen, session.host, session),
             name="mipc-ping",
             daemon=True,
         )
         thread.start()
 
-    def _ping_loop(self, gen: int, host: str) -> None:
+    def _ping_loop(self, gen: int, host: str, session: object = None) -> None:
         while gen == self._ping_gen:
             try:
                 ms = ping_once(host)
@@ -5540,7 +5549,27 @@ class Viewer:
                 return
             self._ping_ms = ms
             self._ping_known = True
+            if session is not None:
+                self._keep_awake(session)
             time.sleep(2)
+
+    def _keep_awake(self, session: object) -> None:
+        """A small read when the camera has had no request for
+        KEEP_AWAKE_S, so the next press is answered at once (#252). Never
+        while another request holds the camera, and never on the window's
+        thread."""
+        if session is not self.session or time.monotonic() - self._asked_at < KEEP_AWAKE_S:
+            return
+        if not self._camera.acquire(blocking=False):
+            return
+        try:
+            self._asked_at = time.monotonic()
+            session.keep_awake()
+        except Exception:
+            # The next real request says what is wrong, where it matters.
+            pass
+        finally:
+            self._camera.release()
 
     def _toggle_watch(self) -> None:
         if self.watch.get():
