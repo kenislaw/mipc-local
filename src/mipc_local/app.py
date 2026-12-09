@@ -736,6 +736,9 @@ MIN_SHIFT_PX = 2
 # A loose match still counts as a seek step when it costs under this share
 # of no shift and agrees with the sweep (#192, #205).
 SEEK_LOOSE = 0.9
+# The tilt scale is learned on the way down from at least this many full
+# steps, the first after a turn the other way left out (#206 review).
+DOWN_SCALE_STEPS = 3
 # After Go, small moves until the view matches the one stored: each at
 # most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
@@ -3144,13 +3147,14 @@ class Viewer:
         ball camera has no top stop to halve a range from; halfway up
         what it reached looked at a plain ceiling, where both pan steps
         read as no move and Calibrate failed (#205). The stored positions
-        are where the owner looks at the room: their middle tilt, when
-        there are any.
+        are where the owner looks at the room: the highest of them, when
+        there are any. Not lower: the first step up from the bottom stop
+        turns only part of a step, and low down is the desk, where a pan
+        does not show either (#135, #206 review).
         """
-        tilts = sorted(spot[1] for spot in self._spots.values())
-        if not tilts:
+        if not self._spots:
             return otherwise
-        return tilts[len(tilts) // 2]
+        return max(spot[1] for spot in self._spots.values())
 
     def _keep_matched(self, route: dict) -> str:
         """Keep where the corrections matched as the stored position.
@@ -3473,10 +3477,16 @@ class Viewer:
         self._log_move(f"  stop {item} after {route['count']} moving steps")
         if item == "seek_down":
             # The tilt's picture scale, from the way down: there is no top
-            # to sweep up to (#205). Down steps shift the picture up.
-            k = self._sweep_scale([-n for n in route["shifts"]], size, MAX_DY)
-            if k is not None:
-                route["k_y"] = k
+            # to sweep up to (#205). Down steps shift the picture up. The
+            # first step turns only part of a step after the camera last
+            # went the other way, so it does not count, and fewer than
+            # DOWN_SCALE_STEPS others keep the scale already learned
+            # (#206 review: 0.80 against 1.2 from a short sweep).
+            down = [-n for n in route["shifts"]][1:]
+            if len(down) >= DOWN_SCALE_STEPS:
+                k = self._sweep_scale(down, size, MAX_DY)
+                if k is not None:
+                    route["k_y"] = k
         if item in ("seek_down", "seek_left"):
             route["pos"][index] = 0
             if None not in route["pos"]:
@@ -3513,8 +3523,12 @@ class Viewer:
         self._aim.far = far
         self._aim.at = (route["pos"][0], route["pos"][1])
         scale = None
-        if route.get("k_x") and route.get("k_y"):
-            scale = (route["k_x"], route["k_y"])
+        known = self._view_scale or (None, None)
+        k_x = route.get("k_x") or known[0]
+        k_y = route.get("k_y") or known[1]
+        if k_x and k_y:
+            # One learned now and one from before: neither is dropped.
+            scale = (k_x, k_y)
             self._view_scale = scale
         speed = self._measured_speed(route)
         if speed is not None:

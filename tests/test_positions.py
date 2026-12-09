@@ -699,6 +699,22 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer.restart_camera()
         self.assertIn("Restart sent", self.viewer.status.get())
 
+    def test_a_short_way_down_keeps_the_tilt_scale(self) -> None:
+        # Starting low, the way down is two steps, the first a part step:
+        # too few to size a tilt step (#206 review: 0.80 against 1.2). The
+        # scale learned before stays, and the new pan scale is kept.
+        self.camera = Camera(at=(420, 25))
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.5, 0.25)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain()
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        kx, ky = self.viewer._view_scale
+        self.assertAlmostEqual(kx, -0.2, delta=0.04)
+        self.assertEqual(ky, 0.25)
+
     def test_calibrate_learns_how_far_a_step_moves_the_picture(self) -> None:
         self.viewer._last_frame = self.camera.frame()
         self.viewer._frame_at = self.clock
@@ -1653,9 +1669,10 @@ class ViewerPositionTests(unittest.TestCase):
         self._calibrated_right()
         self.assertLessEqual(abs(self.viewer._aim.far[0] - 700), 20)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
-        self.assertIn("seek_left step=(-40, 0) aim=None pos=[None, 40]", log)
+        # The highest of them: low down is the desk (#206 review).
+        self.assertIn("seek_left step=(-40, 0) aim=None pos=[None, 45]", log)
         # Home is at the same height.
-        self.assertEqual(self.camera.at[1], 40)
+        self.assertEqual(self.camera.at[1], 45)
 
     def test_find_corner_raises_to_where_the_positions_look(self) -> None:
         from mipc_local.aim import HOME_RAISE
