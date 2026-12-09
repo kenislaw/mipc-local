@@ -2532,6 +2532,27 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertFalse(self.viewer._lead.active())
         self.assertEqual(self._picture_x(), middle)
 
+    def test_a_press_tells_the_lead_when_it_was_sent(self) -> None:
+        # The camera turns it once free; the lead folds at the send (#233).
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 5.0
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._free_at = 5.3
+        calls = []
+        real = self.viewer._lead.press
+
+        def press(*args, **kwargs):
+            calls.append((args, kwargs))
+            return real(*args, **kwargs)
+
+        self.viewer._lead.press = press
+        self.viewer.nudge(20, 0)
+        args, kwargs = calls[0]
+        self.assertEqual(args[0], 5.3)
+        self.assertEqual(args[4] if len(args) > 4 else kwargs.get("now"), 5.0)
+
     def test_a_press_is_not_led_without_a_scale_or_a_picture(self) -> None:
         self._hand()
         self.viewer._view_scale = None

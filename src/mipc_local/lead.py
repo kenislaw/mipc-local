@@ -59,6 +59,10 @@ GLIDE_RATE = 15.0
 # on a plain view, noise alone matches a little better further on.
 PAST_PART = 0.4
 PAST_LEAST = 1.5
+# Never further than this: past it the shown picture moves on with the
+# camera's own, so a long held arrow that turned on is not held back far
+# behind it and then glided for seconds (#233 review).
+PAST_MOST = 8.0
 # A picture at the end must stay there this long before the lead ends:
 # the first frame that shows the turn is often blurred part way (#230).
 DONE_HOLD_S = 0.15
@@ -192,12 +196,25 @@ class Lead:
         ``start`` is later."""
         if math.hypot(*shift) <= 0:
             return
-        if self.moves and self.past > 0 and self.live is not None:
-            # The picture is past the end already: this press starts from
-            # it, and what the last turned past its guess is glided out,
-            # not dropped or carried along this one (#233 review).
-            live = live if live is not None else self.live
-            self._rebase(live, start if now is None else now, self._total())
+        if self.moves and self.past > 0:
+            at = start if now is None else now
+            last = self.moves[-1]
+            if self._sent(at) >= self._total() - 1e-9 and self.live is not None:
+                # The motor is done and the picture is past the end: this
+                # press starts from it, and what the last turned past its
+                # guess is glided out, not dropped or carried along another
+                # way (#233 review).
+                live = live if live is not None else self.live
+                self._rebase(live, at, self._total())
+            elif abs(last.dx * shift[1] - last.dy * shift[0]) <= 1e-6 * last.size * math.hypot(
+                *shift
+            ) and last.dx * shift[0] + last.dy * shift[1] > 0:
+                # A held arrow, presses still queued: the picture past the
+                # end is on this press's path already, so it counts as seen
+                # there. A rebase would cut the queued presses (#233 review).
+                total = self._total()
+                self.seen = min(total + math.hypot(*shift), total + self.past)
+                self.past = total + self.past - self.seen
         if not self.moves:
             if live is None:
                 return
@@ -289,7 +306,7 @@ class Lead:
         best: tuple[float, tuple[int, int], float] | None = None
         out: tuple[float, tuple[int, int], float] | None = None
         tried: set[tuple[int, int]] = set()
-        reach = total + max(PAST_LEAST, PAST_PART * self.pressed)
+        reach = total + min(PAST_MOST, max(PAST_LEAST, PAST_PART * self.pressed))
         count = int((reach - self.seen) / LOOK_STEP) + 1
         for length in [self.seen + LOOK_STEP * i for i in range(count)] + [reach]:
             point = self._beyond(length)

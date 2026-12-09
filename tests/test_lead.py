@@ -1,6 +1,6 @@
 import unittest
 
-from mipc_local.lead import DONE_HOLD_S, GLIDE_RATE, GLIDE_S, LEAD_MAX_S, SEEN_HOLD_S, Lead
+from mipc_local.lead import DONE_HOLD_S, GLIDE_RATE, GLIDE_S, LEAD_MAX_S, PAST_MOST, SEEN_HOLD_S, Lead
 
 from test_vision import view
 
@@ -269,6 +269,28 @@ class LeadTests(unittest.TestCase):
         before = self.ahead_x(1.15)
         self.lead.press(1.65, 0.25, (-6.0, 0.0), None, now=1.15)
         self.assertAlmostEqual(self.ahead_x(1.15), before, delta=0.3)
+
+    def test_a_press_the_same_way_counts_the_overshoot_as_seen(self) -> None:
+        # A held arrow, the motor still turning: the picture past the end
+        # lies on the next press's path, so it is seen there. Nothing is
+        # glided, and no queued press is cut (#233 review).
+        self.lead.press(0.0, 2.0, (-6.0, 0.0), self.base)
+        self.lead.look(view(345, 120), 1.0)
+        self.assertGreater(self.lead.past, 0.0)
+        before = self.ahead_x(1.0)
+        self.lead.press(2.0, 0.1, (-6.0, 0.0), None, now=1.0)
+        self.assertAlmostEqual(self.ahead_x(1.0), before, delta=0.1)
+        self.assertEqual(self.lead.glide_from, (0.0, 0.0))
+        self.assertEqual(len(self.lead.moves), 2)
+        self.assertEqual(self.lead.past, 0.0)
+
+    def test_past_the_end_holds_back_no_more_than_its_most(self) -> None:
+        # The camera turned 40 for a guess of 30: the shown picture is held
+        # back PAST_MOST at most, and past that moves on with the camera's.
+        self.lead.press(0.0, 0.5, (-30.0, 0.0), self.base)
+        self.lead.look(view(500, 120), 1.0)
+        self.assertAlmostEqual(self.lead.past, PAST_MOST, delta=0.5)
+        self.assertAlmostEqual(self.ahead_x(1.0), PAST_MOST, delta=0.5)
 
     def test_a_rebase_does_not_move_the_shown_picture(self) -> None:
         # Two queued presses; the picture stops two thirds into the first.
