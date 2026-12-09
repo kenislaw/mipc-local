@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import hmac
 import io
+import math
 import re
 import threading
 import time
@@ -15,6 +16,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from mipc_local.archive import FOOTAGE
 from mipc_local.config import (
+    brighten,
     browser_lan,
     config_path,
     copy_enabled,
@@ -582,6 +584,86 @@ LOOK_CHECK_S = 0.25
 SWITCH_SAMPLE_S = 0.1
 
 
+def picture_levels(image: "Image.Image") -> tuple[int, int]:
+    """The darkest and lightest levels, the outer half percent let go:
+    the camera's white date line does not count."""
+    shades = image.reduce(8).convert("L").histogram()
+    cut = sum(shades) * BRIGHTEN_CUT
+    low, seen = 0, 0
+    while low < 255 and seen + shades[low] <= cut:
+        seen += shades[low]
+        low += 1
+    high, seen = 255, 0
+    while high > low and seen + shades[high] <= cut:
+        seen += shades[high]
+        high -= 1
+    return low, high
+
+
+def stretch_levels(image: "Image.Image", low: float, high: float) -> "Image.Image":
+    """The picture with low..high spread toward 0..255, for the screen (#201).
+
+    No level is shown darker than the camera sent it. The stretch is at
+    most BRIGHTEN_MAX times (more lifts the noise), keeps the levels where
+    they sit in the range when capped (black stays dark, a bright picture
+    bright), and fades in: from nothing at BRIGHTEN_FROM times or a span
+    of BRIGHTEN_MIN_SPAN, to full at BRIGHTEN_FULL or twice that span, so
+    a small change in the picture never switches it on at once (#202 review).
+    """
+    span = high - low
+    if span <= BRIGHTEN_MIN_SPAN or span >= 255:
+        return image
+    full = 255 / span
+    weight = min(
+        1.0,
+        max(0.0, (full - BRIGHTEN_FROM) / (BRIGHTEN_FULL - BRIGHTEN_FROM)),
+        (span - BRIGHTEN_MIN_SPAN) / BRIGHTEN_MIN_SPAN,
+    )
+    gain = 1 + (min(BRIGHTEN_MAX, full) - 1) * weight
+    if gain <= 1.001:
+        return image
+    offset = (255 - span * gain) * low / (255 - span)
+    table = [
+        min(255, max(value, round((value - low) * gain + offset)))
+        for value in range(256)
+    ]
+    return image.point(table * 3)
+
+
+def brighten_picture(image: "Image.Image") -> "Image.Image":
+    """One picture brightened on its own levels."""
+    return stretch_levels(image, *picture_levels(image))
+
+
+class Brightener:
+    """Brighten for a stream of frames: the levels follow the pictures
+    smoothly, so a bright thing coming into view does not pump the rest
+    of the picture up and down from frame to frame (#202 review)."""
+
+    def __init__(self) -> None:
+        self.low: float | None = None
+        self.high: float | None = None
+        self.at = 0.0
+
+    def reset(self) -> None:
+        """The next picture's own levels: the scene changed at once."""
+        self.low = self.high = None
+
+    def apply(self, image: "Image.Image", now: float) -> "Image.Image":
+        low, high = picture_levels(image)
+        if self.low is None or self.high is None:
+            self.low, self.high = float(low), float(high)
+        else:
+            # Timed, not counted in frames: after a pause (a snapshot,
+            # Watch again, a new camera) the new picture's levels count
+            # at once (#202 review).
+            share = 1 - math.exp(-max(0.0, now - self.at) / BRIGHTEN_FOLLOW_S)
+            self.low += (low - self.low) * share
+            self.high += (high - self.high) * share
+        self.at = now
+        return stretch_levels(image, self.low, self.high)
+
+
 def picture_brightness(data: bytes, width: int, height: int) -> float | None:
     """Mean brightness 0 to 255 of a frame, from a small copy of it, or
     None for a frame that cannot be read."""
@@ -593,6 +675,18 @@ def picture_brightness(data: bytes, width: int, height: int) -> float | None:
         return None
     return float(ImageStat.Stat(small).mean[0])
 
+
+# Brighten (#201): half a percent let go at each end, at most 3 times the
+# contrast, nothing for a view under 8 levels or one already near full.
+BRIGHTEN_CUT = 0.005
+BRIGHTEN_MAX = 3.0
+BRIGHTEN_MIN_SPAN = 8
+BRIGHTEN_FROM = 1.1
+BRIGHTEN_FULL = 1.5
+# The levels follow the picture with this time constant: nine tenths of a
+# change in 1.5 s, a tenth a frame at 15 fps, so a bright thing coming
+# into view moves the rest of the picture a few levels a frame.
+BRIGHTEN_FOLLOW_S = 0.65
 
 # A message other than the Watch line stays this long while Watch runs.
 NOTICE_S = 8.0
@@ -841,6 +935,9 @@ class Viewer:
         self.copy_pc = tk.BooleanVar(value=copy_enabled(stored))
         self.browser_lan = tk.BooleanVar(value=browser_lan(stored))
         self.picture_only = tk.BooleanVar(value=picture_only(stored))
+        self.brighten = tk.BooleanVar(value=brighten(stored))
+        self._brightener = Brightener()
+        self._source: "Image.Image | None" = None
         self.motion_alert = tk.BooleanVar(value=motion_alert(stored))
         self._alert = MotionAlert()
         # Motion seen while Watch runs, kept for Footage's orange (#172).
@@ -1051,6 +1148,12 @@ class Viewer:
             variable=self.edit_zones,
             command=self._apply_zone_edit,
         ).grid(row=0, column=3, sticky="e", padx=(10, 0))
+        ttk.Checkbutton(
+            line,
+            text="Brighten",
+            variable=self.brighten,
+            command=self._apply_brighten,
+        ).grid(row=0, column=4, sticky="e", padx=(10, 0))
         self._panels = (controls, bottom)
         self.stage.bind("<Double-Button-1>", self._toggle_view)
         self.stage.bind("<MouseWheel>", self._wheel)
@@ -1625,6 +1728,8 @@ class Viewer:
         settled, NIGHT_QUIET_S at most (#195)."""
         self._night_quiet_until = now + NIGHT_QUIET_S
         self._switch_settle = SwitchSettle(now, self._frame_brightness())
+        # A new picture altogether: Brighten starts from its own levels.
+        self._brightener.reset()
 
     def _frame_brightness(self) -> float | None:
         """The live picture's brightness now, or None without one."""
@@ -3568,6 +3673,11 @@ class Viewer:
         self._present(image)
 
     def _present(self, image: "Image.Image") -> None:
+        self._source = image
+        if self.brighten.get():
+            # The screen and the browser only: motion, snapshots and the
+            # copies keep the camera's own picture (#201).
+            image = self._brightener.apply(image, time.monotonic())
         self._picture = image
         self._draw()
         self._note_browser(image)
@@ -3615,7 +3725,14 @@ class Viewer:
         base = min(width / source_w, height / source_h)
         size = (max(1, int(source_w * base)), max(1, int(source_h * base)))
         upscale = base * self._zoom
-        method = Image.NEAREST if pixel_doubling(upscale) else Image.BILINEAR
+        # Larger than the camera's picture: bicubic keeps edges sharper
+        # than bilinear, for about 5 ms more a frame at 1.7 times (#201).
+        if pixel_doubling(upscale):
+            method = Image.NEAREST
+        elif upscale > 1:
+            method = Image.BICUBIC
+        else:
+            method = Image.BILINEAR
         if self._zoom > 1:
             crop = zoom_box(
                 source_w, source_h, self._zoom, *self._focus
@@ -3996,6 +4113,18 @@ class Viewer:
         self._set_title(self._title)
         with contextlib.suppress(tk.TclError):
             self.root.bell()
+
+    def _apply_brighten(self) -> None:
+        self._brightener = Brightener()
+        if self._source is not None:
+            # A still picture (a snapshot) shows the change at once.
+            self._present(self._source)
+        if not self._save_setting(bright=bool(self.brighten.get())):
+            return
+        self.status.set(
+            "Dark pictures are brightened on screen" if self.brighten.get()
+            else "The picture is shown as the camera sends it"
+        )
 
     def _apply_alert(self) -> None:
         if not self.motion_alert.get():
