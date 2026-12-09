@@ -4040,7 +4040,8 @@ class Viewer:
                         RouteError("the picture is gone. Tick Watch and try again"),
                     )
                     return
-            elif waited >= max(BLIND_WAIT_S, least):
+            # No picture to wait for: the motor's time, without its lag.
+            elif waited >= max(BLIND_WAIT_S, max(SETTLE_MIN_S, self._step_time(route["step"])) + ahead):
                 route["took"] = waited
                 self._settled(gen, True, judged=False)
                 return
@@ -4158,6 +4159,14 @@ class Viewer:
             return False
         dx, dy, cost, still = shift
         step = route["step"]
+        scale = self._view_scale
+        if scale is not None and (
+            abs(step[0] * scale[0]) > MAX_DX - 4 or abs(step[1] * scale[1]) > MAX_DY - 2
+        ):
+            # Further than the search reaches: a match would be between
+            # two views that do not overlap, so it shows nothing (#221
+            # re-review). Such a step waits its full time.
+            return False
         along = dx if abs(step[0]) >= abs(step[1]) else dy
         return cost < MATCH_TRUST * still and abs(along) >= MIN_SHIFT_PX
 

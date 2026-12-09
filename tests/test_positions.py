@@ -1,5 +1,6 @@
 import contextlib
 import json
+import re
 import tempfile
 import tkinter as tk
 import unittest
@@ -1170,6 +1171,39 @@ class ViewerPositionTests(unittest.TestCase):
         before = self.viewer._speed
         self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 4.7]})
         self.assertEqual(self.viewer._speed, before)
+
+    def test_the_learned_pan_speed_is_the_median(self) -> None:
+        self.viewer._speed = (43.15, 28.62)
+        for seen in (50.0, 66.0, 60.0):
+            self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.5 + 255 / seen]})
+        self.assertAlmostEqual(self.viewer._speed[0], 60.0, delta=0.1)
+
+    def test_a_step_past_the_search_never_ends_early_on_a_match(self) -> None:
+        # 300 steps are 60 thumbnail px: past the 52 the search trusts, so
+        # a match there is between two views that do not overlap (#221).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        before = self.viewer._live_thumb()
+        self.camera.at = (self.camera.at[0] + 40, self.camera.at[1])
+        self.viewer._last_frame = self.camera.frame()
+        self.assertTrue(self.viewer._shows_step({"before": before, "step": (40, 0)}))
+        self.assertFalse(self.viewer._shows_step({"before": before, "step": (300, 0)}))
+
+    def test_a_move_with_no_picture_waits_the_motor_alone(self) -> None:
+        # No picture to wait for: the lag is not added (#221 re-review).
+        self.viewer._aim.far = (700, None)
+        self.viewer._aim.at = (300, 100)
+        self.camera.at = (300, 100)
+        self.viewer._speed = (43.15, 28.62)
+        self.viewer._spots = {1: (50, 100)}
+        self.live = False
+        self.viewer._frame_at = -100.0
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        took = float(re.search(r"settled moved=True .*took=([0-9.]+)s", log).group(1))
+        self.assertLess(took, 250 / 43.15 + 0.5 + 0.3)
 
     def test_a_learned_pan_speed_never_passes_the_cap(self) -> None:
         from mipc_local.app import PAN_MOST
