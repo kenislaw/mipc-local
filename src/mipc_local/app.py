@@ -1045,6 +1045,11 @@ LEAD_MOST = 0.4
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
 HAND_POLL_MS = 50
+# A move button held down keeps moving, as a held arrow key does: after
+# HOLD_START_MS, a step every HOLD_EVERY_MS until it is let go. Presses wait
+# behind HAND_AHEAD_S of turning, so the camera stops soon after.
+HOLD_START_MS = 400
+HOLD_EVERY_MS = 80
 # A press that turns an axis back the other way first takes up play in
 # the gears. Footage of the owner's presses (2026-12-08) lost 0 to 4
 # steps on such a press, median 2.3 pan and 3.0 tilt (twice a diagonal's
@@ -1350,6 +1355,8 @@ class Viewer:
         self._even_at: float | None = None
         # A move button's mouse press moved: its release must not again.
         self._pressed_move = False
+        # The next step of a move button held down.
+        self._hold_job: str | None = None
         # Shown pixels per thumbnail pixel, from the last frame drawn.
         self._lead_scale: tuple[float, float] | None = None
         self._patrol_job: str | None = None
@@ -1769,6 +1776,31 @@ class Viewer:
         # runs the event loop, and a release handled before that press
         # would leave the button drawn pressed (#212 re-review).
         self.root.after_idle(lambda: self.step(x, y))
+        # A press again soon after a release: one chain of steps, not two.
+        self._hold_stop()
+        button = event.widget
+        self._hold_job = self.root.after(
+            HOLD_START_MS, lambda: self._hold_step(button, x, y)
+        )
+
+    def _hold_step(self, button: ttk.Button, x: int, y: int) -> None:
+        """One more step while the button is held down."""
+        self._hold_job = None
+        # Tk draws a button pressed only while the mouse is down on it: a
+        # release lost to another window, or the pointer moved off, stops.
+        if not self._pressed_move or not button.instate(["pressed"]):
+            return
+        # Before the step: its send takes about 0.11 s, and the steps due
+        # meanwhile wait to go out with the next (#193).
+        self._hold_job = self.root.after(
+            HOLD_EVERY_MS, lambda: self._hold_step(button, x, y)
+        )
+        self.step(x, y)
+
+    def _hold_stop(self) -> None:
+        if self._hold_job is not None:
+            self.root.after_cancel(self._hold_job)
+            self._hold_job = None
 
     def _release_move(self, _event: tk.Event) -> None:
         # Tk's own release runs the command after this, when the pointer
