@@ -161,7 +161,7 @@ class BrightenTests(unittest.TestCase):
             return sum(image.crop((0, 0, 500, 720)).convert("L").tobytes()) / (500 * 720)
 
         smooth = Brightener()
-        steady = [rest_mean(smooth.apply(f)) for f in frames]
+        steady = [rest_mean(smooth.apply(f, n / 15)) for n, f in enumerate(frames)]
         jumpy = [rest_mean(brighten_picture(f)) for f in frames]
         biggest = max(abs(a - b) for a, b in zip(steady, steady[1:]))
         self.assertLess(biggest, max(abs(a - b) for a, b in zip(jumpy, jumpy[1:])) / 2)
@@ -187,6 +187,32 @@ class BrightenViewerTests(FrameDrawTests):
         self.viewer.brighten.set(False)
         self.viewer._present(dark)
         self.assertIs(self.viewer._picture, dark)
+
+    def test_after_a_pause_or_a_switch_the_new_levels_count_at_once(self) -> None:
+        from mipc_local.app import Brightener
+
+        dim = Image.linear_gradient("L").resize((640, 360)).point(
+            lambda v: 20 + v * 60 // 255
+        ).convert("RGB")
+        day = Image.linear_gradient("L").resize((640, 360)).convert("RGB")
+        smooth = Brightener()
+        for n in range(30):
+            smooth.apply(dim, n / 15)
+        # A snapshot ten seconds later: its own levels, not the stream's.
+        self.assertIs(smooth.apply(day, 12.0), day)
+        for n in range(30):
+            smooth.apply(dim, 20 + n / 15)
+        smooth.reset()
+        self.assertIs(smooth.apply(day, 22.1), day)
+
+    def test_a_night_switch_starts_brighten_afresh(self) -> None:
+        dim = Image.linear_gradient("L").resize((1280, 720)).point(
+            lambda v: 20 + v * 60 // 255
+        ).convert("RGB")
+        self.viewer._present(dim)
+        self.assertIsNotNone(self.viewer._brightener.low)
+        self.viewer._switch_quiet(1000.0)
+        self.assertIsNone(self.viewer._brightener.low)
 
     def test_turning_it_off_shows_the_still_picture_at_once(self) -> None:
         dark = Image.linear_gradient("L").resize((1280, 720)).point(

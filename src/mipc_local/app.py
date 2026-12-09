@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import hmac
 import io
+import math
 import re
 import threading
 import time
@@ -642,14 +643,24 @@ class Brightener:
     def __init__(self) -> None:
         self.low: float | None = None
         self.high: float | None = None
+        self.at = 0.0
 
-    def apply(self, image: "Image.Image") -> "Image.Image":
+    def reset(self) -> None:
+        """The next picture's own levels: the scene changed at once."""
+        self.low = self.high = None
+
+    def apply(self, image: "Image.Image", now: float) -> "Image.Image":
         low, high = picture_levels(image)
         if self.low is None or self.high is None:
             self.low, self.high = float(low), float(high)
         else:
-            self.low += (low - self.low) * BRIGHTEN_FOLLOW
-            self.high += (high - self.high) * BRIGHTEN_FOLLOW
+            # Timed, not counted in frames: after a pause (a snapshot,
+            # Watch again, a new camera) the new picture's levels count
+            # at once (#202 review).
+            share = 1 - math.exp(-max(0.0, now - self.at) / BRIGHTEN_FOLLOW_S)
+            self.low += (low - self.low) * share
+            self.high += (high - self.high) * share
+        self.at = now
         return stretch_levels(image, self.low, self.high)
 
 
@@ -672,10 +683,10 @@ BRIGHTEN_MAX = 3.0
 BRIGHTEN_MIN_SPAN = 8
 BRIGHTEN_FROM = 1.1
 BRIGHTEN_FULL = 1.5
-# Each frame moves the levels this share of the way to the new picture's:
-# at 15 fps nine tenths of a change in about 1.5 s, and a bright thing
-# coming into view moves the rest of the picture a few levels a frame.
-BRIGHTEN_FOLLOW = 0.1
+# The levels follow the picture with this time constant: nine tenths of a
+# change in 1.5 s, a tenth a frame at 15 fps, so a bright thing coming
+# into view moves the rest of the picture a few levels a frame.
+BRIGHTEN_FOLLOW_S = 0.65
 
 # A message other than the Watch line stays this long while Watch runs.
 NOTICE_S = 8.0
@@ -1717,6 +1728,8 @@ class Viewer:
         settled, NIGHT_QUIET_S at most (#195)."""
         self._night_quiet_until = now + NIGHT_QUIET_S
         self._switch_settle = SwitchSettle(now, self._frame_brightness())
+        # A new picture altogether: Brighten starts from its own levels.
+        self._brightener.reset()
 
     def _frame_brightness(self) -> float | None:
         """The live picture's brightness now, or None without one."""
@@ -3664,7 +3677,7 @@ class Viewer:
         if self.brighten.get():
             # The screen and the browser only: motion, snapshots and the
             # copies keep the camera's own picture (#201).
-            image = self._brightener.apply(image)
+            image = self._brightener.apply(image, time.monotonic())
         self._picture = image
         self._draw()
         self._note_browser(image)
