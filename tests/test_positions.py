@@ -326,12 +326,14 @@ class ViewerPositionTests(unittest.TestCase):
     def _pieces_on(self) -> None:
         self._feed_patch.stop()
 
-    def _line_camera(self) -> list[tuple[float, float, tuple[int, int]]]:
+    def _line_camera(
+        self, far: tuple[int, int] = (700, 200)
+    ) -> list[tuple[float, float, tuple[int, int]]]:
         """The owner's camera from (100, 100); each send with its time and
         when the camera was due to be free."""
-        self.camera = LineCamera(at=(100, 100), far=(700, 200))
+        self.camera = LineCamera(at=(100, 100), far=far)
         self.viewer.session = self.camera
-        self.viewer._aim.far = (700, None)
+        self.viewer._aim.far = (far[0], None)
         self.viewer._aim.at = (100, 100)
         self.viewer._speed = (70.0, 30.0)
         self.viewer._frame_at = self.clock
@@ -1281,9 +1283,10 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.viewer.status.get(), "At position 1")
 
     def test_stop_ends_a_long_move_within_half_a_second(self) -> None:
-        # Find corner's move into the stops runs about 20 s (#231).
+        # Find corner's move into the stops runs about 20 s (#231). With
+        # the owner's range it is a steep line (#232 review).
         self._pieces_on()
-        self._line_camera()
+        self._line_camera(far=(465, 200))
         self.viewer.find_corner()
         self.drain(until=lambda: self.clock >= 2.0)
         sent = len(self.camera.calls)
@@ -1295,10 +1298,48 @@ class ViewerPositionTests(unittest.TestCase):
         left = self.camera.busy_until - stopped
         self.assertLessEqual(left, FEED_PIECE_S + FEED_AHEAD_S + 0.1)
         # The window counts it busy that long, never less.
-        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until - 0.05)
+        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
         self.assertLess(self.viewer._free_at - stopped, 1.0)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertRegex(log, r"cancelled unsent=\(-\d+, -\d+\)")
+
+    def test_stop_while_a_piece_goes_out_counts_that_piece(self) -> None:
+        # Stop clicked while a piece's request is out: the camera turns
+        # it, so the window counts it busy for it (#232 review). A flat
+        # line: the fake turns each of its pieces at the line's speed.
+        self._pieces_on()
+        self._line_camera()
+        real = self.viewer._camera_call
+        sent: list[bool] = []
+
+        def call(fn: Callable[[], object]) -> object:
+            value = real(fn)
+            sent.append(True)
+            if len(sent) == 4:
+                self.viewer.stop_route()
+            return value
+
+        self.viewer._camera_call = call
+        self.viewer.find_corner()
+        self.drain()
+        self.assertEqual(len(self.camera.calls), 4)
+        self.assertGreaterEqual(self.viewer._free_at, self.camera.busy_until)
+
+    def test_a_step_is_judged_once_all_its_pieces_are_out(self) -> None:
+        # A tilt speed learned too high times the move into the stops
+        # shorter than its pieces take: the next phase still waits for the
+        # last piece, and every piece goes out (#232 review).
+        self._pieces_on()
+        self._line_camera(far=(465, 200))
+        self.viewer._speed = (70.0, 60.0)
+        self.viewer.find_corner()
+        self.drain()
+        tilts = [call[2] for call in self.camera.calls]
+        downs = [i for i, y in enumerate(tilts) if y < 0]
+        ups = [i for i, y in enumerate(tilts) if y > 0]
+        self.assertEqual(sum(y for y in tilts if y < 0), -220)
+        self.assertTrue(ups)
+        self.assertLess(max(downs), min(ups))
 
     def test_a_press_ends_a_long_move_and_waits_only_for_what_was_sent(self) -> None:
         self._pieces_on()

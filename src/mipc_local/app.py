@@ -4123,8 +4123,19 @@ class Viewer:
             route["feed"] = pieces[1:]
             route["fed"] = pieces[0]
             route["fed_from"] = self._now() + ahead
-            route["fed_until"] = route["fed_from"] + self._feed_seconds(pieces[0])
             route["feed_speed"] = speed
+            # Each piece takes its share of the whole line's time: a piece
+            # of a steep line can round to a flat one (#232 review).
+            route["feed_rate"] = self._feed_seconds(send) / math.hypot(*send)
+            # Paced from when the camera may be free at the fastest: the
+            # count's own wait errs long, and a piece sent late leaves the
+            # camera waiting (#232 review).
+            pan = (self._speed or FEED_SPEED)[0]
+            route["fed_until"] = (
+                self._now()
+                + ahead * min(1.0, pan / FEED_SPEED[0])
+                + route["feed_rate"] * math.hypot(*pieces[0])
+            )
             self._feed_later(gen)
         if phase == "home":
             route["home_wait"] = HOME_WAIT_SHARE * (ahead + (seconds or 0.0)) + HOME_WAIT_EXTRA_S
@@ -4175,10 +4186,13 @@ class Viewer:
             # The camera this move was for is gone.
             self._route_end(route)
             return
-        piece = route["feed"].pop(0)
+        feed = route["feed"]
+        piece = feed.pop(0)
         # Counted before the send: Stop clicked while it goes out keeps it.
         route["fed"] = (route["fed"][0] + piece[0], route["fed"][1] + piece[1])
-        route["fed_until"] = max(route["fed_until"], self._now()) + self._feed_seconds(piece)
+        route["fed_until"] = (
+            max(route["fed_until"], self._now()) + route["feed_rate"] * math.hypot(*piece)
+        )
         try:
             self._camera_call(lambda: session.nudge(*piece))
         except Exception as exc:
@@ -4186,7 +4200,9 @@ class Viewer:
             if gen == self._route_gen:
                 self._route_end(route, exc)
             return
-        if gen == self._route_gen and route.get("feed"):
+        # The same move still going out: a step that settled while this
+        # piece was out may have started a feed of its own (#232 review).
+        if gen == self._route_gen and route.get("feed") is feed and feed:
             self._feed_later(gen)
 
     def _feed_drop(self, route: dict) -> None:
