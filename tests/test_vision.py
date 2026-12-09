@@ -26,6 +26,33 @@ class ShiftTests(unittest.TestCase):
             if expect != (0, 0):
                 self.assertLess(cost, 0.7 * still)
 
+    def test_a_shift_is_measured_to_a_fraction_of_a_pixel(self) -> None:
+        from mipc_local.vision import subpixel
+
+        base = view(300, 120)
+        # One world px is 0.2 thumbnail px: under a pixel, the whole-pixel
+        # search says 0 or 1, the fraction says how far (#199).
+        for k in range(0, 11):
+            moved = view(300 + k, 120)
+            dx, dy, _cost, _still = measure_shift(base, moved)
+            fx, fy = subpixel(base, moved, dx, dy)
+            self.assertAlmostEqual(fx, -0.2 * k, delta=0.1)
+            self.assertAlmostEqual(fy, 0.0, delta=0.1)
+        for k in (2, 3, 7):
+            moved = view(300, 120 + k)
+            dx, dy, _cost, _still = measure_shift(base, moved)
+            self.assertAlmostEqual(subpixel(base, moved, dx, dy)[1], -0.2 * k, delta=0.1)
+
+    def test_a_flat_view_has_no_fraction(self) -> None:
+        from PIL import Image
+
+        from mipc_local.vision import subpixel
+
+        flat = Image.new("L", THUMB, 120)
+        self.assertEqual(subpixel(flat, flat, 0, 0), (0.0, 0.0))
+        # At the edge of the picture there is nothing to compare.
+        self.assertIsNone(subpixel(flat, flat, THUMB[0], 0))
+
     def test_the_search_reaches_as_far_up_as_down(self) -> None:
         from test_positions import Camera
 
