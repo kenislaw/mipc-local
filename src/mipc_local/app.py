@@ -4095,10 +4095,14 @@ class Viewer:
     def _step_wait(self, step: tuple[int, int]) -> float:
         """The least time a step takes to show done in the picture: the
         motor's time and the picture's lag, once the speed is known."""
-        if self._motor_seconds(step) is None:
+        if self._motor_seconds(step) is None or self._speed is None:
             # SETTLE_MIN_S already allows for the picture's lag.
             return SETTLE_MIN_S
-        return max(SETTLE_MIN_S, self._step_time(step) + PICTURE_LAG_S)
+        # The lag goes on the motor's time at the cap: a speed that still
+        # errs low (Measure range's 43) already waits past the picture, so
+        # nothing waits longer than before the speed is learned (#221).
+        capped = self._motor_seconds(step, (PAN_MOST, self._speed[1])) or 0.0
+        return max(SETTLE_MIN_S, self._step_time(step), capped + 0.5 + PICTURE_LAG_S)
 
     def _step_time(self, step: tuple[int, int]) -> float:
         """How long the motor turns for a step, without the picture lag."""

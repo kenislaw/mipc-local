@@ -1206,6 +1206,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._last_frame = self.camera.frame()
         self.assertTrue(self.viewer._shows_step({"before": before, "step": (40, 0)}))
         self.assertFalse(self.viewer._shows_step({"before": before, "step": (300, 0)}))
+        # 120 tilt steps are 24 px, past the 20 the search trusts.
+        self.assertFalse(self.viewer._shows_step({"before": before, "step": (0, 120)}))
 
     def test_a_move_with_no_picture_waits_the_motor_alone(self) -> None:
         # No picture to wait for: the lag is not added (#221 re-review).
@@ -1594,12 +1596,20 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._speed = None
         self.assertEqual(self.viewer._step_wait((150, 45)), SETTLE_MIN_S)
         self.viewer._speed = (10.0, 5.0)
-        # The motor's time, half a second, and the picture's lag (#221).
-        self.assertAlmostEqual(self.viewer._step_wait((150, 0)), 15.5 + PICTURE_LAG_S)
-        self.assertAlmostEqual(self.viewer._step_wait((0, 45)), 9.5 + PICTURE_LAG_S)
+        # The motor's time and half a second; the picture's lag goes on
+        # the time at the capped pan speed (#221), here far shorter.
+        self.assertAlmostEqual(self.viewer._step_wait((150, 0)), 15.5)
+        # A steep line runs at the tilt's speed either way: the lag shows.
+        self.assertAlmostEqual(self.viewer._step_wait((0, 45)), 9.0 + 0.5 + PICTURE_LAG_S)
         # A short step: the motor and the lag fit inside SETTLE_MIN_S.
         self.assertEqual(self.viewer._step_wait((1, 1)), SETTLE_MIN_S)
         self.assertAlmostEqual(self.viewer._step_wait((5, 5)), 50 ** 0.5 / 5 + 0.5 + PICTURE_LAG_S)
+        # The owner's measured speed: a 255-step Go waits as before (6.41
+        # s); at the learned cap, the motor, half a second and the lag.
+        self.viewer._speed = (43.15, 28.62)
+        self.assertAlmostEqual(self.viewer._step_wait((255, 0)), 255 / 43.15 + 0.5)
+        self.viewer._speed = (70.0, 28.62)
+        self.assertAlmostEqual(self.viewer._step_wait((255, 0)), 255 / 70 + 0.5 + PICTURE_LAG_S)
 
     def test_every_end_of_a_move_closes_its_window(self) -> None:
         closed = []
