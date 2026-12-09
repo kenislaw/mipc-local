@@ -1217,8 +1217,9 @@ class ViewerPositionTests(unittest.TestCase):
         self.root.withdraw()
 
     def _store_then_slip(self, slip: int) -> None:
-        """Position 1 stored at (200, 60), then Find corner, with the
-        motor ``slip`` steps further on than the count says."""
+        """Position 1 stored at (200, 60), then Find corner and a hand
+        step (a place the picture did not confirm), with the motor
+        ``slip`` steps further on than the count says."""
         self.viewer._view_scale = (-0.2, 0.2)
         self.corner()
         for _ in range(10):
@@ -1229,8 +1230,10 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.store_position(1)
         self.assertEqual(self.viewer._spots[1], (200, 60))
         self.corner()
-        # The count says the corner; the motor really stopped further on.
-        self.camera.at = (slip, 60)
+        self.viewer.nudge(10, 0)
+        self.drain()
+        # The count says 10; the motor really stopped further on.
+        self.camera.at = (10 + slip, 60)
         self.viewer._last_frame = self.camera.frame()
 
     def test_a_step_or_two_off_is_corrected_and_the_count_set(self) -> None:
@@ -1239,10 +1242,10 @@ class ViewerPositionTests(unittest.TestCase):
         status = self._go()
         self.assertEqual(self.camera.at, (200, 60), status)
         self.assertTrue(status.startswith("At position 1"), status)
-        # The view is the stored one: the count is the stored position,
-        # and the place counts as confirmed.
+        # The view is the stored one: the count is the stored position.
+        # Set from a stored number, it is not a confirmed place.
         self.assertEqual(self.viewer._aim.at, (200, 60))
-        self.assertEqual(self.viewer._verified_at, (200, 60))
+        self.assertIsNone(self.viewer._verified_at)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("fine rest (-3.", log)
         self.assertIn("count set to the stored position (200, 60), was (197, 60)", log)
@@ -1271,7 +1274,47 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain(until=lambda: self.viewer._route is None)
         self.assertIsNone(self.viewer._route)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
-        self.assertEqual(log.count("fine rest"), 1)
+        self.assertEqual(log.count("fine step"), 1)
+
+    def test_a_small_offset_from_a_confirmed_place_is_learned(self) -> None:
+        # The view is at 200 but was stored as 198 (#200 review): from the
+        # corner the count is right, so it stays, and the position learns.
+        self._stored_at_200(198)
+        status = self._go()
+        self.assertEqual(self.camera.at, (200, 60), status)
+        self.assertEqual(self.viewer._aim.at, (200, 60))
+        self.assertEqual(self.viewer._spots[1], (198, 60))
+        self.corner()
+        self.assertIn("kept", self._go())
+        self.assertEqual(self.viewer._spots[1], (200, 60))
+        self.corner()
+        log = self.file.parent / "moves.log"
+        seen = len(log.read_text(encoding="utf-8"))
+        self.assertEqual(self._go(), "At position 1")
+        self.assertNotIn("fine step", log.read_text(encoding="utf-8")[seen:])
+
+    def test_small_fixes_far_apart_are_not_kept(self) -> None:
+        # Within 6 steps would let any two motor errors move a position.
+        self._stored_at_200(198)
+        self.viewer._pending_keep[1] = (0, 0)
+        self._go()
+        self.assertEqual(self.viewer._spots[1], (198, 60))
+
+    def test_a_tweak_that_overshoots_is_not_a_match(self) -> None:
+        self._store_then_slip(3)
+        turn = self.camera.nudge
+
+        def overshoot(x, y):
+            if 0 < max(abs(x), abs(y)) < 4:
+                return turn(3 * x, 3 * y)
+            return turn(x, y)
+
+        self.camera.nudge = overshoot
+        status = self._go()
+        self.assertIn("view not matched (the last correction did not bring it closer)", status)
+        self.assertIsNone(self.viewer._verified_at)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertNotIn("count set to", log)
 
     def test_less_than_a_step_off_is_left_alone(self) -> None:
         # Half a step: no move could make it better.

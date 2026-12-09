@@ -659,10 +659,13 @@ KEEP_AGREE = 6
 # corrected once, by at most SUB_MAX steps (#199).
 SUB_STEP = 0.6
 SUB_MAX = 3
-# A matched Go that needed this many steps or fewer was the motor's own
-# error, a step or two either way, not a stored position off: the count
-# is set to the stored position, so the errors do not add up (#199).
+# A matched Go from a place the picture never confirmed, that needed this
+# many steps or fewer, sets the count to the stored position: the motor's
+# own error, a step or two each move, does not add up (#199). From a
+# confirmed place such a fix is the stored position's, and two of them
+# within KEEP_AGREE_SMALL steps are kept (#200 review).
 ANCHOR_STEPS = 3
+KEEP_AGREE_SMALL = 1
 # Picture changes the camera makes itself are not motion in the room
 # (#172): after a restart it turns through its range, and a new image
 # setting changes the whole picture.
@@ -3051,7 +3054,9 @@ class Viewer:
         seen = self._pending_keep.get(slot)
         self._pending_keep[slot] = fix
         self._log_move(f"  position {slot} needed {fix}")
-        if seen is None or max(abs(seen[0] - fix[0]), abs(seen[1] - fix[1])) > KEEP_AGREE:
+        # A small fix must agree within a step: any two within 6 would do.
+        agree = KEEP_AGREE_SMALL if max(abs(fix[0]), abs(fix[1])) <= ANCHOR_STEPS else KEEP_AGREE
+        if seen is None or max(abs(seen[0] - fix[0]), abs(seen[1] - fix[1])) > agree:
             return ""
         old = self._spots.get(slot)
         self._spots[slot] = at
@@ -3101,26 +3106,26 @@ class Viewer:
                 "The camera may still be busy; try again in a minute"
             )
             self._aim.lose()
-        anchored = False
         at, aimed = self._aim.at, route.get("aimed")
         if at is not None and aimed is not None and route.get("matched"):
             off = (at[0] - aimed[0], at[1] - aimed[1])
-            if max(abs(off[0]), abs(off[1])) <= ANCHOR_STEPS:
-                # The view is the stored one: the camera is where it was
-                # stored, whatever the motor's step or two said (#199).
-                anchored = True
-                if off != (0, 0):
-                    self._aim.at = aimed
-                    self._log_move(f"  count set to the stored position {aimed}, was {at}")
+            trusted = route.get("from_verified") or route.get("from_stops")
+            if not trusted and off != (0, 0) and max(abs(off[0]), abs(off[1])) <= ANCHOR_STEPS:
+                # From a place the picture never confirmed, the count holds
+                # the motor's own error of a step or two: the stored view
+                # says better where the camera is (#199). From a confirmed
+                # place the count is right and the stored position may be
+                # off, which the keep logic learns (#200 review).
+                self._aim.at = aimed
+                self._log_move(f"  count set to the stored position {aimed}, was {at}")
             elif route.get("tries"):
                 there += self._keep_matched(route)
-        # A match that needed no correction, or only the motor's own step
-        # or two, confirms where the camera is. A larger one may mean the
-        # count is off, so it confirms nothing (#173 review): only a stored
-        # position off by the same amount from confirmed places, twice, is
-        # kept.
+        # A match that needed no correction confirms the count; one that
+        # did may mean the count is off, so it confirms nothing (#173
+        # review): only a stored position off by the same amount from
+        # confirmed places, twice, is kept.
         confirmed = (
-            route.get("matched") and (not route.get("tries") or anchored)
+            route.get("matched") and not route.get("tries")
         ) or route.get("from_stops")
         self._verified_at = self._aim.at if confirmed else None
         self._log_move(f"done {there!r} aim={self._aim.at}")
@@ -3436,11 +3441,23 @@ class Viewer:
         if error <= 1 or (error <= MATCH_NEAR_PX and route["tries"]):
             # A thumbnail pixel is most of a step: the fraction says
             # whether a whole step is still to go, once (#199).
-            tweak = None if route.get("tweaked") else self._sub_step(route, dx, dy)
+            rest = self._rest(route, dx, dy)
+            left = max(abs(rest[0]), abs(rest[1])) if rest is not None else 0.0
+            if route.get("tweaked"):
+                # The tweak must have helped: a motor that overshoots small
+                # moves would otherwise be called matched (#200 review).
+                if error > 1 or left > route["rest_before"]:
+                    self._log_move("  fine: the last step did not bring it closer")
+                    route["fine_why"] = "the last correction did not bring it closer"
+                    return None
+                route["matched"] = True
+                return None
+            tweak = self._tweak(rest)
             if tweak is None:
                 route["matched"] = True
                 return None
             route["tweaked"] = True
+            route["rest_before"] = left
             route["tries"] += 1
             return tweak
         if cost >= MATCH_TRUST * still:
@@ -3465,9 +3482,9 @@ class Viewer:
         route["tries"] += 1
         return step
 
-    def _sub_step(self, route: dict, dx: int, dy: int) -> tuple[int, int] | None:
-        """A step of one or two toward the stored view from the shift
-        measured to a fraction of a pixel, or None when under SUB_STEP."""
+    def _rest(self, route: dict, dx: int, dy: int) -> tuple[float, float] | None:
+        """How many steps are left to the stored view, measured to a
+        fraction of a pixel, or None without a picture to measure."""
         live = self._live_thumb()
         scale = self._view_scale
         if live is None or scale is None:
@@ -3477,8 +3494,15 @@ class Viewer:
             return None
         rest = (-found[0] / scale[0], -found[1] / scale[1])
         self._log_move(f"  fine rest ({rest[0]:+.2f}, {rest[1]:+.2f}) steps")
+        return rest
+
+    @staticmethod
+    def _tweak(rest: tuple[float, float] | None) -> tuple[int, int] | None:
+        """Whole steps for what is left, or None when under SUB_STEP."""
+        if rest is None:
+            return None
         step = tuple(
-            0 if abs(part) < SUB_STEP else max(-SUB_MAX, min(SUB_MAX, round(part) or (1 if part > 0 else -1)))
+            0 if abs(part) < SUB_STEP else max(-SUB_MAX, min(SUB_MAX, round(part)))
             for part in rest
         )
         return None if step == (0, 0) else (step[0], step[1])
