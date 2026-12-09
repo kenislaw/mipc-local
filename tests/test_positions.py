@@ -1418,6 +1418,91 @@ class ViewerPositionTests(unittest.TestCase):
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertNotIn("count set to", log)
 
+    def _short_camera(self, short: int = 2) -> None:
+        """The owner's camera (#203): a long move to the right lands
+        ``short`` steps before where a press to the left stored the view;
+        hand presses and moves to the left land where sent."""
+        turn = self.camera.nudge
+
+        def uneven(x, y):
+            self.camera.calls.append(("nudge", x, y))
+            calls = len(self.camera.calls)
+            turn(x - short if x >= 10 else x, y)
+            del self.camera.calls[calls:]
+
+        self.camera.nudge = uneven
+
+    def _arrive_from_the_left(self) -> tuple[str, int]:
+        """Back to 100 by hand (moving left), then Go 1 (moving right)."""
+        self.viewer.nudge(-100, 0)
+        self.drain()
+        self.clock += 2.0
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        log = self.file.parent / "moves.log"
+        seen = len(log.read_text(encoding="utf-8"))
+        status = self._go()
+        return status, log.read_text(encoding="utf-8")[seen:].count("fine step")
+
+    def test_a_side_that_falls_short_is_learned(self) -> None:
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.corner()
+        # Calibrated: a Go is one move.
+        self.viewer._aim.far = (700, 200)
+        self.viewer._speed = (54.0, 28.7)
+        for move in ((60, 0), (60, 0), (60, 0), (60, 0), (-40, 0)):
+            self.viewer.nudge(*move)
+            self.drain()
+        self.clock += 2.0  # the last turn ends
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.assertEqual(self.viewer._spots[1], (200, 60))
+        self.assertEqual(self.camera.at, (200, 60))
+        self._short_camera(2)
+        status, corrections = self._arrive_from_the_left()
+        self.assertEqual(self.camera.at, (200, 60), status)
+        self.assertEqual(corrections, 1)
+        self.assertGreater(self.viewer._bias["x+"], 0.5)
+        for _ in range(4):
+            status, corrections = self._arrive_from_the_left()
+        # Learned: one move, no correction, the view where it was stored.
+        self.assertEqual(corrections, 0, status)
+        self.assertEqual(status, "At position 1")
+        self.assertEqual(self.camera.at, (200, 60))
+        self.assertEqual(self.viewer._aim.at, (200, 60))
+        self.assertAlmostEqual(self.viewer._bias["x+"], 2.0, delta=0.6)
+        self.assertEqual(self.viewer._bias["x-"], 0.0)
+        saved = json.loads(self.file.read_text(encoding="utf-8"))["arrival_bias"]
+        self.assertAlmostEqual(saved["x+"], self.viewer._bias["x+"], places=2)
+
+    def test_the_bias_is_kept_and_checked(self) -> None:
+        from mipc_local.config import arrival_bias, load_config, save_config
+
+        save_config(self.file, "h", "u", bias={"x+": 1.25, "x-": 0.0, "y+": -0.5, "y-": 0.0})
+        self.assertEqual(arrival_bias(load_config(self.file)), {"x+": 1.25, "x-": 0.0, "y+": -0.5, "y-": 0.0})
+        # Another save keeps it; none at all is not written.
+        save_config(self.file, "h", "u", alert=True)
+        self.assertEqual(arrival_bias(load_config(self.file))["x+"], 1.25)
+        save_config(self.file, "h", "u", bias={"x+": 0.0})
+        self.assertNotIn("arrival_bias", json.loads(self.file.read_text(encoding="utf-8")))
+        bad = {"arrival_bias": {"x+": 9.0, "x-": True, "y+": "1", "y-": -3.0, "z": 1}}
+        self.assertEqual(arrival_bias(bad), {"x+": 0.0, "x-": 0.0, "y+": 0.0, "y-": -3.0})
+        self.assertEqual(arrival_bias({"arrival_bias": [1, 2]})["x+"], 0.0)
+
+    def test_short_moves_and_large_misses_teach_nothing(self) -> None:
+        # A 5-step move has no side; a 20-step miss is a stored position off.
+        self._stored_at_200(180)
+        self.viewer._aim.far = (700, 200)
+        self.viewer._speed = (54.0, 28.7)
+        self._go()
+        self.assertEqual(self.viewer._bias, {"x+": 0.0, "x-": 0.0, "y+": 0.0, "y-": 0.0})
+        self.viewer._spots[1] = (203, 60)
+        self.viewer._aim.at = (200, 60)
+        self.camera.at = (200, 60)
+        self._go()
+        self.assertEqual(self.viewer._bias["x+"], 0.0)
+
     def test_web_position(self) -> None:
         self.viewer._spots = {4: (20, 0)}
         self.viewer._web_action("position", {"value": "4"})

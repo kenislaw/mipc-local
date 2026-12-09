@@ -16,6 +16,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from mipc_local.archive import FOOTAGE
 from mipc_local.config import (
+    BIAS_MAX,
+    arrival_bias,
     brighten,
     browser_lan,
     config_path,
@@ -756,6 +758,11 @@ SUB_MAX = 3
 # The view's own jitter, in steps, frame to frame on a still camera (the
 # owner's footage: about 0.05): changes under this are no move at all.
 SUB_SLACK = 0.25
+# A Go's arrival bias (#203): only a move of BIAS_MIN_MOVE steps or more
+# on an axis has a side; each matched Go moves that side's bias this
+# share of the way toward what it still missed.
+BIAS_MIN_MOVE = 10
+BIAS_LEARN = 0.5
 # A matched Go from a place the picture never confirmed, that needed this
 # many steps or fewer, sets the count to the stored position: the motor's
 # own error, a step or two each move, does not add up (#199). From a
@@ -930,6 +937,7 @@ class Viewer:
         self._last_frame: tuple[bytes, int, int] | None = None
         self._view_scale = view_scale(stored)
         self._speed = motor_speed(stored)
+        self._bias = arrival_bias(stored)
         self._route_note = ""
         self._route_busy: object | None = None
         # Windows kept in the middle of this one, wherever it moves.
@@ -3132,11 +3140,56 @@ class Viewer:
                     # One smooth move (#167): the range bounds it, and the
                     # wait grows with it at the measured speed.
                     route["steps"] = [(dx, dy)] if (dx, dy) != (0, 0) else []
+                    # The side it arrives from, and what that side has
+                    # been missing by, sent with the move but not counted:
+                    # the gears take it up (#203).
+                    sides = tuple(
+                        (1 if d > 0 else -1) if abs(d) >= BIAS_MIN_MOVE else 0
+                        for d in (dx, dy)
+                    )
+                    route["sides"] = sides
+                    route["extra"] = tuple(
+                        round(self._bias[f"{axis}{'+' if side > 0 else '-'}"]) if side else 0
+                        for axis, side in zip("xy", sides)
+                    )
                 else:
                     route["steps"] = steps_to(dx, dy)
                 self._route_say(going)
         self._log_move(f"phase {item}")
         self._route_next(gen)
+
+    def _learn_bias(
+        self, route: dict, at: tuple[int, int], aimed: tuple[int, int]
+    ) -> None:
+        """What a matched Go still missed by, on each axis it arrived on
+        from one side, moves that side's bias part of the way (#203)."""
+        sides = route.get("sides")
+        if not sides or not any(sides):
+            return
+        rest = route.get("rest_final") or (0.0, 0.0)
+        missed = (at[0] - aimed[0] + rest[0], at[1] - aimed[1] + rest[1])
+        if max(abs(missed[0]), abs(missed[1])) > ANCHOR_STEPS + 1:
+            # A position stored off, not the gears: the keep logic's.
+            return
+        learned = []
+        for index, (axis, side) in enumerate(zip("xy", sides)):
+            if not side:
+                continue
+            key = f"{axis}{'+' if side > 0 else '-'}"
+            value = self._bias[key] + BIAS_LEARN * missed[index]
+            self._bias[key] = max(-BIAS_MAX, min(BIAS_MAX, value))
+            learned.append(f"{key} {self._bias[key]:+.2f}")
+        self._log_move(f"  arrival bias now {', '.join(learned)} (missed {missed[0]:+.2f}, {missed[1]:+.2f})")
+        try:
+            save_config(
+                self.config_file,
+                self.host.get().strip(),
+                self.username.get().strip(),
+                bias=self._bias,
+            )
+        except (OSError, ValueError):
+            # Learned again on the next Go.
+            pass
 
     def _keep_matched(self, route: dict) -> str:
         """Keep where the corrections matched as the stored position.
@@ -3219,6 +3272,8 @@ class Viewer:
             self._aim.lose()
         at, aimed = self._aim.at, route.get("aimed")
         if at is not None and aimed is not None and route.get("matched"):
+            self._learn_bias(route, at, aimed)
+        if at is not None and aimed is not None and route.get("matched"):
             off = (at[0] - aimed[0], at[1] - aimed[1])
             trusted = route.get("from_verified") or route.get("from_stops")
             if not trusted and off != (0, 0) and max(abs(off[0]), abs(off[1])) <= ANCHOR_STEPS:
@@ -3276,14 +3331,19 @@ class Viewer:
         route["before"] = self._live_thumb()
         session = route["session"]
         try:
-            self._camera_call(lambda: session.nudge(*step))
+            # Only the target step carries one; it is sent once.
+            extra = route.pop("extra", (0, 0))
+            sent = (step[0] + extra[0], step[1] + extra[1])
+            if extra != (0, 0):
+                self._log_move(f"  arrival bias {extra}")
+            self._camera_call(lambda: session.nudge(*sent))
         except Exception as exc:
             if gen == self._route_gen:
                 self._route_end(route, exc)
             return
         if gen != self._route_gen:
             return
-        route["step"] = step
+        route["step"] = sent
         if self._aim.at is not None:
             self._aim.add(*step)
         else:
@@ -3579,10 +3639,12 @@ class Viewer:
                     route["fine_why"] = "the last correction did not bring it closer"
                     return None
                 route["matched"] = True
+                route["rest_final"] = rest
                 return None
             tweak = self._tweak(rest)
             if tweak is None:
                 route["matched"] = True
+                route["rest_final"] = rest
                 return None
             route["tweaked"] = True
             route["tweak"] = tweak

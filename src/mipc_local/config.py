@@ -264,6 +264,24 @@ def night_by_pc(data: dict) -> bool:
     return data.get("night_pc") is True
 
 
+# How far a Go misses its stored view on each axis, by the side it arrives
+# from, learned from the fine-tune (#203): "x+" is a pan arriving moving
+# right. At most BIAS_MAX steps.
+BIAS_KEYS = ("x+", "x-", "y+", "y-")
+BIAS_MAX = 3.0
+
+
+def arrival_bias(data: dict) -> dict[str, float]:
+    value = data.get("arrival_bias")
+    found = {key: 0.0 for key in BIAS_KEYS}
+    if isinstance(value, dict):
+        for key in BIAS_KEYS:
+            n = value.get(key)
+            if isinstance(n, (int, float)) and not isinstance(n, bool) and abs(n) <= BIAS_MAX:
+                found[key] = float(n)
+    return found
+
+
 def night_levels(data: dict) -> tuple[int, int] | None:
     """The night vision on and off levels from Set dark level, if set."""
     value = data.get("night_levels")
@@ -326,6 +344,8 @@ def load_config(path) -> dict:
         loaded["frame_rate_first"] = frame_rate_first(data)
     if night_levels(data) is not None:
         loaded["night_levels"] = list(night_levels(data))
+    if any(arrival_bias(data).values()):
+        loaded["arrival_bias"] = arrival_bias(data)
     choice = data.get("segment_minutes")
     if choice in SEGMENT_MINUTES and not isinstance(choice, bool):
         loaded["segment_minutes"] = choice
@@ -364,6 +384,7 @@ def save_config(
     night_pc: bool | None = None,
     frame_rate: bool | None = None,
     levels: tuple[int, int] | None = None,
+    bias: dict[str, float] | None = None,
     bright: bool | None = None,
 ) -> None:
     file = Path(path)
@@ -457,6 +478,12 @@ def save_config(
         frame_rate = frame_rate_first(previous)
     if frame_rate is not None:
         payload["frame_rate_first"] = frame_rate
+    if bias is None:
+        bias = arrival_bias(previous)
+    else:
+        bias = arrival_bias({"arrival_bias": bias})
+    if any(bias.values()):
+        payload["arrival_bias"] = {key: round(n, 3) for key, n in bias.items()}
     if levels is None:
         levels = night_levels(previous)
     if levels is not None:
