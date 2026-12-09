@@ -1228,7 +1228,13 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._last_frame = self.camera.frame()
         self.assertTrue(self.viewer._shows_step({"before": before, "step": (40, 0)}))
         self.assertFalse(self.viewer._shows_step({"before": before, "step": (300, 0)}))
-        # 120 tilt steps are 24 px, past the 20 the search trusts.
+        # Tilt: 15 steps show; 120 steps are 24 px, past the 20 the search
+        # trusts, so even a real tilt shift does not count.
+        self.viewer._last_frame = self.camera.frame()
+        before = self.viewer._live_thumb()
+        self.camera.at = (self.camera.at[0], self.camera.at[1] + 15)
+        self.viewer._last_frame = self.camera.frame()
+        self.assertTrue(self.viewer._shows_step({"before": before, "step": (0, 15)}))
         self.assertFalse(self.viewer._shows_step({"before": before, "step": (0, 120)}))
 
     def test_a_move_with_no_picture_waits_the_motor_alone(self) -> None:
@@ -1236,7 +1242,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.far = (700, None)
         self.viewer._aim.at = (300, 100)
         self.camera.at = (300, 100)
-        self.viewer._speed = (43.15, 28.62)
+        # At the cap, where the least wait with a picture adds the lag.
+        self.viewer._speed = (70.0, 28.62)
         self.viewer._spots = {1: (50, 100)}
         self.live = False
         self.viewer._frame_at = -100.0
@@ -1244,7 +1251,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain(until=lambda: self.viewer._route is None)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         took = float(re.search(r"settled moved=True .*took=([0-9.]+)s", log).group(1))
-        self.assertLess(took, 250 / 43.15 + 0.5 + 0.3)
+        self.assertLess(took, 250 / 70 + 0.5 + 0.3)
 
     def test_a_learned_pan_speed_never_passes_the_cap(self) -> None:
         from mipc_local.app import PAN_MOST
