@@ -1874,6 +1874,76 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.viewer._aim.at, (300, 130))
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("hand step=(0, 10) aim=(300, 130)", log)
+        # The send time, so the camera's part of the lag can be split off.
+        self.assertRegex(log, r"hand step=\(0, 10\) aim=\(300, 110\) sent=\d+ms")
+
+    def _picture_x(self) -> float:
+        return self.viewer.stage.coords("picture")[0]
+
+    def test_a_hand_press_moves_the_picture_at_once(self) -> None:
+        self._hand()
+        # One world px a step: a fifth of a thumbnail px; a pan right
+        # moves the picture left (#211).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        before = self.camera.frame()
+        self.viewer._show_rgb(*before)
+        middle = self._picture_x()
+        self.viewer.nudge(20, 0)
+        # The camera's own picture shows nothing yet; the shown one moves.
+        self.clock = 0.5
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*before)
+        shown = self.viewer._lead_scale[0] * 20 * 0.2
+        self.assertAlmostEqual(self._picture_x(), middle - shown, delta=1.5)
+        self.assertGreater(shown, 5)
+        # The camera's picture shows the turn: the lead is taken back.
+        self.clock = 1.2
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertFalse(self.viewer._lead.active())
+        self.assertEqual(self._picture_x(), middle)
+
+    def test_a_press_is_not_led_without_a_scale_or_a_picture(self) -> None:
+        self._hand()
+        self.viewer._view_scale = None
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(20, 0)
+        self.assertFalse(self.viewer._lead.active())
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = -100.0
+        self.viewer.nudge(20, 0)
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_a_go_ends_the_lead(self) -> None:
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(20, 0)
+        self.assertTrue(self.viewer._lead.active())
+        self.viewer._spots = {1: (300, 100)}
+        self.viewer.go_position(1)
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_a_move_button_moves_on_press(self) -> None:
+        from types import SimpleNamespace
+
+        self._hand()
+        button = ttk.Button(self.root)
+        self.assertEqual(
+            self.viewer._press_move(SimpleNamespace(widget=button), 1, 0), "break"
+        )
+        self.assertEqual(self.nudges(), 1)
+        self.assertTrue(button.instate(["pressed"]))
+        # Letting go moves nothing more.
+        self.assertEqual(self.viewer._release_move(SimpleNamespace(widget=button)), "break")
+        self.assertEqual(self.nudges(), 1)
+        self.assertFalse(button.instate(["pressed"]))
+        button.state(["disabled"])
+        self.viewer._press_move(SimpleNamespace(widget=button), 1, 0)
+        self.assertEqual(self.nudges(), 1)
 
     def test_a_held_key_stops_soon_after_release(self) -> None:
         self._hand()
