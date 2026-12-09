@@ -66,3 +66,13 @@ Each row says what is missing before the part can be added. Save camera details,
 ## Resolution and frame rate
 
 The definition has no encoder settings that a client can set. `ccm_media_set` holds only ports and the protocol. The main stream is 1280x720 at about 15 frames per second, and the second stream is smaller. The viewer offers both.
+
+## Measured motion
+
+Recorded on 2026-12-08 from the PC copies of the footage and from moves.log. The numbers are for the owner's camera; the issues hold the method.
+
+- **Picture lag.** A move first shows in the live picture 1.0 to 1.4 s after it is sent (`first=` in moves.log, median 1.2 s). The PC adds about 0.2 s of that (#119); the rest is the camera's request, motor start, encoder and Wi-Fi. The window moves the picture at once on a press and lets the camera's picture take over (#211, #212).
+- **Pan speed.** Long flat pans turn 71 to 75 steps a second (255 steps in 3.4 to 3.5 s). Measure range reads about 43, because a 40-step sweep step is short next to the meter's hold; long flat Go and Calibrate moves teach a speed, capped at 70 (#220, #221).
+- **Gear play.** A move the same way as the last one turns in full. One that turns an axis back loses 0 to about 4 steps first, median 2.3 pan and 3.0 tilt (21 reversals); twice an up-right diagonal after a down move turned no tilt at all. Hand presses and Go corrections add 2 pan or 3 tilt steps on such an axis (#203, #217).
+- **Step size.** Pan is about 8.3 px a step on a 640-wide frame, which agrees with Measure range's scale (1.225 thumbnail px, about 8.2 px). Tilt from a few presses in the footage is about 7.0 px, against about 8.0 px from Measure range's 1.2 (#203). moves.log's `hands turned=` lines record it from real presses (#217).
+- **Stream stalls.** In six PC copies, about 2.5 hours, one gap between frames was over 0.5 s: 1.8 s. A Measure range seek step waits up to 3 s for the picture to return (#218, #219).
