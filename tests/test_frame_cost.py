@@ -82,7 +82,8 @@ class BrightenTests(unittest.TestCase):
         ).convert("RGB")
         out = brighten_picture(image).convert("L")
         low, high = out.getextrema()
-        self.assertLessEqual(low, 5)
+        # Spread up to white; nothing shown darker than it was.
+        self.assertEqual(low, 20)
         self.assertGreaterEqual(high, 250)
 
     def test_the_white_timestamp_does_not_stop_it(self) -> None:
@@ -108,9 +109,63 @@ class BrightenTests(unittest.TestCase):
         ).convert("RGB")
         out = brighten_picture(image).convert("L")
         low, high = out.getextrema()
-        self.assertAlmostEqual(high - low, 20 * BRIGHTEN_MAX, delta=4)
-        # In the middle of the range, not pushed to black.
-        self.assertAlmostEqual((low + high) / 2, 127.5, delta=4)
+        # 20 levels three times over, starting where 20 sits in 0..235:
+        # a dark picture stays dark, not grey (#202 review).
+        self.assertEqual(low, 20)
+        self.assertAlmostEqual(high, (255 - 20 * BRIGHTEN_MAX) * 20 / 235 + 20 * BRIGHTEN_MAX, delta=3)
+        self.assertLess(high, 128)
+
+    def test_no_level_is_shown_darker(self) -> None:
+        from mipc_local.app import brighten_picture
+
+        # The day picture: levels 28 to 231 (#202 review: 78 % darker).
+        day = Image.linear_gradient("L").resize((320, 180)).point(
+            lambda v: 28 + v * 203 // 255
+        )
+        out = brighten_picture(day.convert("RGB")).convert("L")
+        darker = sum(a < b for a, b in zip(out.tobytes(), day.tobytes()))
+        self.assertEqual(darker, 0)
+        # A bright, flat picture (fog) stays bright.
+        fog = Image.linear_gradient("L").resize((320, 180)).point(lambda v: 150 + v * 50 // 255)
+        self.assertGreaterEqual(min(brighten_picture(fog.convert("RGB")).convert("L").getextrema()), 150)
+
+    def test_no_cliff_at_the_gates(self) -> None:
+        from mipc_local.app import stretch_levels
+
+        def shown(low, high):
+            ramp = Image.linear_gradient("L").resize((256, 64)).point(
+                lambda v: low + v * (high - low) // 255
+            ).convert("RGB")
+            return stretch_levels(ramp, low, high).convert("L").getextrema()[1]
+
+        # One level more span, or a stretch just past the gain gate, moves
+        # the picture by a few levels, not dozens.
+        self.assertLessEqual(abs(shown(20, 29) - shown(20, 28)), 4)
+        self.assertLessEqual(abs(shown(12, 244) - shown(12, 243)), 2)
+
+    def test_a_bright_thing_coming_in_does_not_pump_the_picture(self) -> None:
+        from PIL import ImageDraw
+
+        from mipc_local.app import Brightener, brighten_picture
+
+        base = Image.linear_gradient("L").resize((1280, 720)).point(
+            lambda v: 20 + v * 60 // 255
+        ).convert("RGB")
+        frames = []
+        for n in range(8):
+            frame = base.copy()
+            ImageDraw.Draw(frame).rectangle((600, 300, 600 + 12 * n, 300 + 12 * n), fill=(255, 255, 255))
+            frames.append(frame)
+
+        def rest_mean(image):
+            return sum(image.crop((0, 0, 500, 720)).convert("L").tobytes()) / (500 * 720)
+
+        smooth = Brightener()
+        steady = [rest_mean(smooth.apply(f)) for f in frames]
+        jumpy = [rest_mean(brighten_picture(f)) for f in frames]
+        biggest = max(abs(a - b) for a, b in zip(steady, steady[1:]))
+        self.assertLess(biggest, max(abs(a - b) for a, b in zip(jumpy, jumpy[1:])) / 2)
+        self.assertLess(biggest, 12)
 
     def test_full_and_plain_pictures_are_left_alone(self) -> None:
         from mipc_local.app import brighten_picture
@@ -131,6 +186,16 @@ class BrightenViewerTests(FrameDrawTests):
         self.assertIs(self.viewer._web_raw, self.viewer._picture)
         self.viewer.brighten.set(False)
         self.viewer._present(dark)
+        self.assertIs(self.viewer._picture, dark)
+
+    def test_turning_it_off_shows_the_still_picture_at_once(self) -> None:
+        dark = Image.linear_gradient("L").resize((1280, 720)).point(
+            lambda v: 20 + v * 100 // 255
+        ).convert("RGB")
+        self.viewer._present(dark)
+        self.assertIsNot(self.viewer._picture, dark)
+        self.viewer.brighten.set(False)
+        self.viewer._apply_brighten()
         self.assertIs(self.viewer._picture, dark)
 
     def test_the_choice_is_kept(self) -> None:
