@@ -1586,8 +1586,16 @@ class FootageWindow:
         self.day_box.bind("<<ComboboxSelected>>", self._on_day)
         newer = ttk.Button(find, text=">", width=3, command=lambda: self._step_day(1))
         newer.grid(row=0, column=2)
-        self._tips.append(HoverTip(older, "The day before, with footage."))
-        self._tips.append(HoverTip(newer, "The day after, with footage."))
+        self._tips.append(HoverTip(
+            older,
+            "The day before, with footage: days with no copy on this PC are "
+            "skipped. When nothing plays, the mark goes to its first recording.",
+        ))
+        self._tips.append(HoverTip(
+            newer,
+            "The day after, with footage: days with no copy on this PC are "
+            "skipped. When nothing plays, the mark goes to its first recording.",
+        ))
         self._tips.append(HoverTip(
             self.day_box,
             "Days with footage on this PC, newest first: how much of each "
@@ -1596,8 +1604,8 @@ class FootageWindow:
         for column, (text, command, tip) in enumerate(
             (
                 ("Zoom in", lambda: self._zoom(0.5), "Half as much time across the bar. The mouse wheel on the bar zooms too."),
-                ("Zoom out", lambda: self._zoom(2.0), "Twice as much time across the bar."),
-                ("Whole day", self._whole_day, "The whole day across the bar."),
+                ("Zoom out", lambda: self._zoom(2.0), "Twice as much time across the bar, up to the whole day."),
+                ("Whole day", self._whole_day, "The whole day across the bar again, after Zoom in or the mouse wheel."),
             ),
             start=3,
         ):
@@ -1629,16 +1637,33 @@ class FootageWindow:
             controls, text="-10 s", width=6, command=lambda: self._skip(-SKIP_S)
         )
         back.grid(row=0, column=0, sticky="w")
-        ttk.Button(
+        transport = ttk.Button(
             controls,
             textvariable=self.transport,
             command=self._toggle,
             width=8,
-        ).grid(row=0, column=1, sticky="w", padx=(4, 0))
+        )
+        transport.grid(row=0, column=1, sticky="w", padx=(4, 0))
         ahead = ttk.Button(
             controls, text="+10 s", width=6, command=lambda: self._skip(SKIP_S)
         )
         ahead.grid(row=0, column=2, sticky="w", padx=(4, 0))
+        self._tips.append(HoverTip(
+            back,
+            "Moves the play mark 10 seconds back. While a recording plays "
+            "or is paused, it plays on from there.",
+        ))
+        self._tips.append(HoverTip(
+            transport,
+            "Start plays the copies on this PC from the mark on the bar; in a "
+            "gap, from the next recording. While it plays this is Pause, which "
+            "holds the picture; Start then goes on from there.",
+        ))
+        self._tips.append(HoverTip(
+            ahead,
+            "Moves the play mark 10 seconds ahead. While a recording plays "
+            "or is paused, it plays on from there.",
+        ))
         ttk.Label(controls, textvariable=self.when).grid(
             row=0, column=3, sticky="w", padx=(8, 0)
         )

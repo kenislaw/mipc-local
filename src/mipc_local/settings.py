@@ -20,11 +20,60 @@ from mipc_local.device import (
     offset_text,
 )
 from mipc_local.hardware import HardwareError
+from mipc_local.tips import HoverTip
 
 RESTART_NOTE = (
     "Restart sent. The picture stops for about a minute. "
     "Press Connect when the camera is back."
 )
+# Shown while the pointer rests on each control (#213).
+_SAVE_FIRST = (
+    " Sent to the camera only by Save on the Label line. Greyed when the "
+    "camera's picture text could not be read."
+)
+TIPS = {
+    "Set camera clock from this PC": (
+        "Sends this PC's time to the camera now. The camera has no internet "
+        "route, so it cannot set its own clock. Card times and the time on "
+        "the picture follow it. The camera keeps its own time zone. Needs "
+        "Connect."
+    ),
+    "Date": "The camera draws the date on its picture." + _SAVE_FIRST,
+    "Time": "The camera draws the time on its picture." + _SAVE_FIRST,
+    "12-hour": (
+        "The time on the picture in 12-hour form, not 24-hour." + _SAVE_FIRST
+    ),
+    "Weekday": "The camera draws the day of the week on its picture." + _SAVE_FIRST,
+    "Label": (
+        f"The camera draws the text in the box beside it on its picture, up "
+        f"to {OVERLAY_TEXT_MAX} characters." + _SAVE_FIRST
+    ),
+    "Save picture text": (
+        "Sends Date, Time, 12-hour, Weekday and Label, with the label text, "
+        "to the camera. The date format stays as the camera has it. Needs "
+        "the picture text read from the camera first: Read again."
+    ),
+    "Save name": (
+        f"Renames the camera on the camera itself, up to {NAME_MAX} "
+        "characters. Needs Connect."
+    ),
+    "Read again": (
+        "Reads the device facts, the clock and the picture text from the "
+        "camera again. Choices not yet saved here are replaced by the "
+        "camera's values when it answers."
+    ),
+    "Restart camera": (
+        "Restarts the camera after you confirm. The picture and recording "
+        "stop for about a minute. The main window forgets where the camera "
+        "points: press Connect when it is back, then Find corner."
+    ),
+    "Save camera details": (
+        "Writes the camera's answers to its read calls to a JSON file you "
+        "choose, without the serial, addresses, network names or passwords. "
+        "Read the file before you share it. Nothing changes on the camera. "
+        "Needs Connect."
+    ),
+}
 
 
 class Host(Protocol):
@@ -67,6 +116,7 @@ class SettingsWindow:
         self.name = tk.StringVar(value="")
         self.status = tk.StringVar(value="")
         self._overlay_widgets: list[ttk.Widget] = []
+        self._tips: list[HoverTip] = []
         self._build()
 
     def _build(self) -> None:
@@ -83,11 +133,13 @@ class SettingsWindow:
         ttk.Label(clock, textvariable=self.clock, wraplength=380).grid(
             row=0, column=0, sticky="w"
         )
-        ttk.Button(
+        button = ttk.Button(
             clock,
             text="Set camera clock from this PC",
             command=self.set_clock,
-        ).grid(row=0, column=1, sticky="e", padx=(8, 0))
+        )
+        button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self._tip(button, TIPS["Set camera clock from this PC"])
         ttk.Label(
             clock,
             text=(
@@ -113,13 +165,16 @@ class SettingsWindow:
         ):
             box = ttk.Checkbutton(checks, text=label, variable=variable)
             box.grid(row=0, column=column, sticky="w", padx=(0, 10))
+            self._tip(box, TIPS[label])
             self._overlay_widgets.append(box)
         shown = ttk.Checkbutton(text, text="Label", variable=self.text_on)
         shown.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self._tip(shown, TIPS["Label"])
         entry = ttk.Entry(text, textvariable=self.text)
         entry.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=(4, 0))
         save = ttk.Button(text, text="Save", command=self.save_overlay)
         save.grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(4, 0))
+        self._tip(save, TIPS["Save picture text"])
         self._overlay_widgets.extend((shown, entry, save))
         ttk.Label(text, textvariable=self.overlay_note).grid(
             row=2, column=0, columnspan=3, sticky="w", pady=(4, 0)
@@ -131,25 +186,30 @@ class SettingsWindow:
         ttk.Entry(name, textvariable=self.name).grid(
             row=0, column=0, sticky="ew"
         )
-        ttk.Button(name, text="Save", command=self.save_name).grid(
-            row=0, column=1, sticky="e", padx=(8, 0)
-        )
+        button = ttk.Button(name, text="Save", command=self.save_name)
+        button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self._tip(button, TIPS["Save name"])
 
         bottom = ttk.Frame(self.window, padding=(10, 8))
         bottom.grid(row=4, column=0, sticky="ew")
         bottom.columnconfigure(1, weight=1)
-        ttk.Button(bottom, text="Read again", command=self.refresh).grid(
-            row=0, column=0, sticky="w"
-        )
+        button = ttk.Button(bottom, text="Read again", command=self.refresh)
+        button.grid(row=0, column=0, sticky="w")
+        self._tip(button, TIPS["Read again"])
         ttk.Label(bottom, textvariable=self.status, wraplength=320).grid(
             row=0, column=1, sticky="w", padx=8
         )
-        ttk.Button(bottom, text="Restart camera", command=self.restart).grid(
-            row=0, column=3, sticky="e"
-        )
-        ttk.Button(
+        button = ttk.Button(bottom, text="Restart camera", command=self.restart)
+        button.grid(row=0, column=3, sticky="e")
+        self._tip(button, TIPS["Restart camera"])
+        button = ttk.Button(
             bottom, text="Save camera details", command=self.save_details
-        ).grid(row=0, column=2, sticky="e", padx=(0, 8))
+        )
+        button.grid(row=0, column=2, sticky="e", padx=(0, 8))
+        self._tip(button, TIPS["Save camera details"])
+
+    def _tip(self, widget: tk.Misc, text: str) -> None:
+        self._tips.append(HoverTip(widget, text))
 
     def _call(self, name: str, *args: object) -> object:
         session = self.host.session

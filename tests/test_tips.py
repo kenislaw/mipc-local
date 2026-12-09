@@ -1,8 +1,30 @@
+import tempfile
 import tkinter as tk
 import unittest
+from collections.abc import Iterator
+from pathlib import Path
 from tkinter import ttk
+from unittest import mock
 
-from mipc_local.tips import HoverTip
+from mipc_local.tips import HoverTip, tip_of
+
+# What a person presses or ticks: each one says what it does (#213).
+CONTROLS = (
+    ttk.Button,
+    ttk.Checkbutton,
+    ttk.Radiobutton,
+    tk.Button,
+    tk.Checkbutton,
+    tk.Radiobutton,
+)
+TIP_MIN = 40
+
+
+def controls(widget: tk.Misc) -> Iterator[tk.Misc]:
+    for child in widget.winfo_children():
+        if isinstance(child, CONTROLS):
+            yield child
+        yield from controls(child)
 
 
 class HoverTipTests(unittest.TestCase):
@@ -48,6 +70,57 @@ class HoverTipTests(unittest.TestCase):
         # No room under the bottom button: the tip shows above it.
         self.assertLess(tip.window.winfo_y(), button.winfo_rooty())
         tip.hide()
+
+
+class EveryControlTipTests(unittest.TestCase):
+    """Every button and box the viewer shows has a tip (#213)."""
+
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        self.root.withdraw()
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.addCleanup(self.root.destroy)
+
+    def untipped(self, where: str, found: list[tk.Misc], least: int) -> list[str]:
+        # Not a scan of an empty window.
+        self.assertGreaterEqual(len(found), least, where)
+        return [
+            f"{where}: {control.cget('text') or control.cget('textvariable')}"
+            for control in found
+            if tip_of(control) is None or len(tip_of(control).text) < TIP_MIN
+        ]
+
+    def test_every_window_control_has_a_tip(self) -> None:
+        from mipc_local.app import BusyNotice, Viewer
+
+        viewer = Viewer(self.root, config_file=Path(self.folder.name) / "config.json")
+        viewer.footage_dir.set(self.folder.name)
+        # Settings opens once a session exists; a session that can do
+        # nothing leaves every part empty, with no camera.
+        viewer.session = object()
+        # Not shown: the window is built the same way off screen.
+        with mock.patch("mipc_local.app.center_window"):
+            viewer._open_settings()
+        settings = viewer._settings.window
+        settings.withdraw()
+        viewer._open_footage()
+        footage = viewer._footage.window
+        missing = self.untipped("Settings", list(controls(settings)), 11)
+        missing += self.untipped("Footage", list(controls(footage)), 10)
+        main = [c for c in controls(self.root) if c.winfo_toplevel() is self.root]
+        missing += self.untipped("Main", main, 49)
+        # The small move window's Stop, built without showing it.
+        with mock.patch.object(tk.Toplevel, "deiconify"):
+            busy = BusyNotice(self.root, "Camera", "Going", on_stop=lambda: None)
+        missing += self.untipped("Move", list(controls(busy.window)), 1)
+        busy.close()
+        self.assertEqual(missing, [])
+        # The step slider says what it does too.
+        self.assertGreaterEqual(len(tip_of(viewer._step_slider).text), TIP_MIN)
 
 
 if __name__ == "__main__":

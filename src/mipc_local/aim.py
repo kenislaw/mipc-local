@@ -21,8 +21,9 @@ LIMIT = 100_000
 CAL_STEP = (40, 15)
 # A sweep longer than this many steps found no stop: give up.
 CAL_MAX_STEPS = 60
-# Arrow moves the owner can pick, in steps (the vendor app sends 12 or 24).
-MOVE_STEPS = (5, 10, 20, 40, 80)
+# Arrow moves the owner can pick, in steps: 5 to 80 in fives (the vendor
+# app sends 12 or 24).
+MOVE_STEPS = range(5, 81, 5)
 DEFAULT_MOVE_STEP = 20
 
 

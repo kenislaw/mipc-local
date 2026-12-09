@@ -212,9 +212,10 @@ def move_step(data: dict) -> int:
     from mipc_local.aim import DEFAULT_MOVE_STEP, MOVE_STEPS
 
     value = data.get("move_step")
-    if isinstance(value, bool) or value not in MOVE_STEPS:
+    # A whole number in MOVE_STEPS: 20.0 or True is not one.
+    if not isinstance(value, int) or isinstance(value, bool) or value not in MOVE_STEPS:
         return DEFAULT_MOVE_STEP
-    return int(value)
+    return value
 
 
 def pan_range(data: dict) -> tuple[int, None] | None:

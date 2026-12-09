@@ -213,6 +213,12 @@ class AimTests(unittest.TestCase):
         self.assertEqual(move_step({}), 20)
         self.assertEqual(move_step({"move_step": 40}), 40)
         self.assertEqual(move_step({"move_step": True}), 20)
+        # Any five from 5 to 80 (#213); anything else is the default.
+        self.assertEqual(move_step({"move_step": 5}), 5)
+        self.assertEqual(move_step({"move_step": 35}), 35)
+        self.assertEqual(move_step({"move_step": 80}), 80)
+        for bad in (7, 0, -5, 85, 35.0, "35", None, False):
+            self.assertEqual(move_step({"move_step": bad}), 20, bad)
         self.assertEqual(pan_range({"pan_range": [700, 200]}), (700, None))
         self.assertEqual(pan_range({"pan_range": [700]}), (700, None))
         from mipc_local.config import view_scale
@@ -548,6 +554,57 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.move_step.set("Step 7")
         self.viewer._apply_step()
         self.assertEqual(self.viewer.move_step.get(), "Step 20")
+        self.assertEqual(self.viewer._step_slider.get(), 3)
+
+    def test_step_slider_snaps_to_fives_and_saves_on_release(self) -> None:
+        slider = self.viewer._step_slider
+        self.assertEqual(str(slider.cget("takefocus")), "0")
+        self.assertEqual(self.viewer.move_step.get(), "Step 20")
+        # A drag stops between places: the slider snaps to the nearest five.
+        slider.set(6.4)
+        self.assertEqual(slider.get(), 6)
+        self.assertEqual(self.viewer.move_step.get(), "Step 35")
+        slider.set(99)
+        self.assertEqual(self.viewer.move_step.get(), "Step 80")
+        slider.set(-3)
+        self.assertEqual(self.viewer.move_step.get(), "Step 5")
+        # A click in the trough moves one place, as Tk does it: 5 steps.
+        for _ in range(7):
+            self.root.tk.call("ttk::scale::Increment", str(slider), 1)
+        self.assertEqual(self.viewer.move_step.get(), "Step 40")
+        # Nothing is saved while it moves, only when it is let go.
+        self.assertFalse(self.file.exists())
+        with mock.patch.object(self.viewer.stage, "focus_set") as focus:
+            slider.event_generate("<ButtonRelease-1>")
+        focus.assert_called_once()
+        self.assertEqual(json.loads(self.file.read_text(encoding="utf-8"))["move_step"], 40)
+        self.assertEqual(self.viewer.status.get(), "Arrows move 40 steps")
+        # The keys went back to the picture: an arrow moves the camera.
+        stage = mock.Mock(widget=self.viewer.stage)
+        self.assertEqual(self.viewer._arrow(stage, (1, 0)), "break")
+        self.assertEqual(self.camera.calls, [("nudge", 40, 0)])
+        self.assertEqual(slider.get(), 7)
+        # Given the keys some other way, it hands them straight back.
+        with mock.patch.object(self.viewer.stage, "focus_set") as focus:
+            slider.event_generate("<FocusIn>")
+        focus.assert_called_once()
+
+    def test_saved_step_is_read_back_and_a_bad_one_gives_the_default(self) -> None:
+        save_config(self.file, "h", "u", step=35)
+        self.assertEqual(load_config(self.file)["move_step"], 35)
+        for saved, shown, place in ((35, "Step 35", 6), (33, "Step 20", 3), (35.5, "Step 20", 3)):
+            with self.subTest(saved=saved):
+                data = json.loads(self.file.read_text(encoding="utf-8"))
+                data["move_step"] = saved
+                self.file.write_text(json.dumps(data), encoding="utf-8")
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    viewer = Viewer(root, config_file=self.file)
+                    self.assertEqual(viewer.move_step.get(), shown)
+                    self.assertEqual(viewer._step_slider.get(), place)
+                finally:
+                    root.destroy()
 
     def test_calibrate_finds_every_stop_and_goes_to_the_middle(self) -> None:
         self.viewer._frame_at = self.clock
@@ -1245,7 +1302,8 @@ class ViewerPositionTests(unittest.TestCase):
 
     def test_buttons_for_corner_calibrate_home_restart(self) -> None:
         spots = self.viewer._store_button.master
-        texts = {w.cget("text") for w in spots.winfo_children()}
+        # The step slider's frame shares the grid and has no text (#213).
+        texts = {w.cget("text") for w in spots.winfo_children() if "text" in w.keys()}
         self.assertTrue({"Find corner", "Calibrate", "Home", "Restart"} <= texts)
 
     def test_small_actions_say_what_they_did(self) -> None:
