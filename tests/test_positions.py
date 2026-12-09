@@ -50,6 +50,7 @@ class Camera:
         nadir=0,
         gain=1.0,
         speed=10_000.0,
+        play=(0, 0),
     ) -> None:
         # Steps per second. A move runs for its whole length, against a
         # stop too, and a move sent while one runs waits behind it.
@@ -59,6 +60,10 @@ class Camera:
         self.windows: list[tuple[float, float]] = []
         # A motor that turns this share of each step it is sent.
         self.gain = gain
+        # Gear play: a step that turns an axis back loses this many steps
+        # on it first, as the owner's camera does (#203).
+        self.play = play
+        self.way = [0, 0]
         # Below this tilt the camera looks down at a desk: a pan there
         # barely changes the picture, as on the owner's camera (#135).
         self.nadir = nadir
@@ -80,7 +85,14 @@ class Camera:
             self.queued += 1
         start = max(self.clock, self.busy_until)
         self.busy_until = start + max(abs(x), abs(y)) / self.speed
-        x, y = round(x * self.gain), round(y * self.gain)
+        turn = [x, y]
+        for axis in (0, 1):
+            way = (turn[axis] > 0) - (turn[axis] < 0)
+            if way and self.way[axis] == -way:
+                turn[axis] = way * max(0, abs(turn[axis]) - self.play[axis])
+            if way:
+                self.way[axis] = way
+        x, y = round(turn[0] * self.gain), round(turn[1] * self.gain)
         new = (
             min(max(self.at[0] + x, 0), self.far[0]),
             min(max(self.at[1] + y, 0), self.far[1]),
@@ -289,6 +301,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer = Viewer(self.root, config_file=self.file)
         self.camera = Camera()
         self.viewer.session = self.camera
+        # The fake camera has no gear play unless a test gives it some.
+        self.viewer._slack = (0, 0)
         # A clock and a queue for the window's timers, run by hand.
         self.clock = 0.0
         self.live = True
@@ -1939,6 +1953,78 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIn("hand step=(0, 10) aim=(300, 130)", log)
         # The send time, so the camera's part of the lag can be split off.
         self.assertRegex(log, r"hand step=\(0, 10\) aim=\(300, 110\) sent=\d+ms")
+
+    def _play(self) -> None:
+        """A camera with the owner's gear play, and the viewer's slack on."""
+        from mipc_local.app import SLACK_STEPS
+
+        self.camera = Camera(at=(300, 100), play=SLACK_STEPS)
+        self.viewer.session = self.camera
+        self.viewer._slack = SLACK_STEPS
+        self._hand()
+
+    def test_a_hand_press_that_turns_back_adds_the_play(self) -> None:
+        self._play()
+        self.viewer.nudge(10, 5)
+        self.drain()
+        self.viewer.nudge(-10, -5)
+        self.drain()
+        # Two and three steps more on the axes that turned back (#203).
+        self.assertEqual(self.camera.calls[-1], ("nudge", -12, -8))
+        self.assertEqual(self.camera.at, (300, 100))
+        self.assertEqual(self.viewer._aim.at, (300, 100))
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertRegex(log, r"hand step=\(-10, -5\) aim=\(300, 100\) sent=\d+ms slack=\(-2, -3\)")
+
+    def test_a_press_the_same_way_or_a_first_press_adds_nothing(self) -> None:
+        self._play()
+        # Which way the gears were last turned is not known yet.
+        self.viewer.nudge(-10, 0)
+        self.drain()
+        self.viewer.nudge(-10, 0)
+        self.drain()
+        self.assertEqual(self.camera.calls, [("nudge", -10, 0), ("nudge", -10, 0)])
+        # Only the axis that turns back takes the play.
+        self.viewer.nudge(5, -5)
+        self.drain()
+        self.assertEqual(self.camera.calls[-1], ("nudge", 7, -5))
+
+    def test_without_the_slack_a_press_back_falls_short(self) -> None:
+        # The camera the slack is for: a press back turns less than sent.
+        self._play()
+        self.viewer._slack = (0, 0)
+        self.viewer.nudge(10, 0)
+        self.drain()
+        self.viewer.nudge(-10, 0)
+        self.drain()
+        self.assertEqual(self.camera.at, (302, 100))
+
+    def test_a_go_sets_which_way_the_gears_were_turned(self) -> None:
+        self._play()
+        self.viewer._view_scale = (-0.2, 0.2)
+        # Find corner ends turned down and left, then raises the view.
+        self.corner()
+        self.viewer.nudge(5, 5)
+        self.drain()
+        self.assertEqual(self.camera.calls[-1], ("nudge", 7, 5))
+
+    def test_hand_presses_log_how_far_they_turned(self) -> None:
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.nudge(20, 0)
+        self.viewer.nudge(5, 0)
+        self.drain()
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertRegex(log, r"hands turned=\(\+25\.\d, [+-]0\.\d\) asked=\(25, 0\) sent=\(25, 0\) presses=2")
+        # A Go between presses and the look: nothing is logged for them.
+        self.viewer.nudge(5, 0)
+        self.viewer._spots = {1: (300, 100)}
+        self.viewer.go_position(1)
+        self.drain()
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertEqual(log.count("hands turned="), 1)
 
     def _picture_x(self) -> float:
         return self.viewer.stage.coords("picture")[0]

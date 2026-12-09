@@ -987,6 +987,15 @@ LEAD_MOST = 0.4
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
 HAND_POLL_MS = 50
+# A press that turns an axis back the other way first takes up play in
+# the gears. Footage of the owner's presses (2026-12-08) lost 0 to 3.7
+# steps on such a press, median 2.3 pan and 3.0 tilt; a press the same
+# way as the last move turned in full (#203). A hand press that reverses
+# an axis adds this many steps on it, so it turns about what was asked.
+SLACK_STEPS = (2, 3)
+# After the last hand press stops turning, its picture shows by then:
+# the camera's picture runs 1.0 to 1.4 s behind (moves.log first=).
+HANDS_SETTLE_S = 2.0
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
 # Out steps this large together must show in the picture, or the
@@ -1247,6 +1256,14 @@ class Viewer:
         self._patrol_next = 1
         self._patrol_gen = 0
         self._nudging = False
+        # Which way each axis was last sent (+1, -1), 0 when not known:
+        # turning back takes up the gears' play first (#203).
+        self._last_way = [0, 0]
+        self._slack = SLACK_STEPS
+        # Hand presses since the picture last stood still, to log how far
+        # they turned against how far they were asked to (#203).
+        self._hands: dict | None = None
+        self._hands_job: str | None = None
         # Arrow presses waiting for the camera to take them (#193).
         self._hand_more = (0, 0)
         self._hand_job: str | None = None
@@ -2866,6 +2883,7 @@ class Viewer:
         # The camera's address too, whatever form an error writes it in.
         hide_in_status(host.strip())
         self.session = session
+        self._last_way = [0, 0]
         self._zoom = 1.0
         self._focus = (0.5, 0.5)
         self._signed_password = password
@@ -3020,21 +3038,25 @@ class Viewer:
         # The picture moves at once; the camera's own shows it about
         # 1.2 s later (#211). The send may take a moment: lead first.
         self._lead_press(max(now, self._free_at), (tilt_x, tilt_y))
+        send = self._with_slack((tilt_x, tilt_y))
         sending = time.perf_counter()
         try:
-            self._camera_call(lambda: session.nudge(tilt_x, tilt_y))
+            self._camera_call(lambda: session.nudge(*send))
         except Exception as exc:
             # It may have moved, or not: the count is no longer sure.
             self._lose_aim()
+            self._last_way = [0, 0]
             self._hand_drop()
             self._lead_stop()
+            self._hands_drop()
             self.status.set(_status_text(exc))
             return
         finally:
             self._nudging = False
             # Sent or not, the camera may be turning for a while yet.
-            self._quiet_for(self._step_wait((tilt_x, tilt_y)))
-        turn = self._motor_seconds((tilt_x, tilt_y))
+            self._quiet_for(self._step_wait(send))
+        self._note_way(send)
+        turn = self._motor_seconds(send)
         if turn is not None:
             # The camera queues moves: this one starts when the last ends.
             self._free_at = max(self._now(), self._free_at) + turn
@@ -3043,9 +3065,12 @@ class Viewer:
         self._aim.add(tilt_x, tilt_y)
         self._note_turn(shown, (tilt_x, tilt_y))
         sent_ms = round((time.perf_counter() - sending) * 1000)
+        slack = (send[0] - tilt_x, send[1] - tilt_y)
         self._log_move(
             f"hand step=({tilt_x}, {tilt_y}) aim={self._aim.at} sent={sent_ms}ms"
+            + (f" slack={slack}" if slack != (0, 0) else "")
         )
+        self._hands_note((tilt_x, tilt_y), send)
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
     def _note_turn(
@@ -3142,6 +3167,69 @@ class Viewer:
         if self._hand_job is not None:
             self.root.after_cancel(self._hand_job)
             self._hand_job = None
+
+    def _with_slack(self, step: tuple[int, int]) -> tuple[int, int]:
+        """A hand step as sent: plus the gears' play on an axis it turns
+        back the other way (#203)."""
+        send = list(step)
+        for axis in (0, 1):
+            way = (step[axis] > 0) - (step[axis] < 0)
+            if way and self._last_way[axis] == -way:
+                send[axis] += way * self._slack[axis]
+        return send[0], send[1]
+
+    def _note_way(self, step: tuple[int, int]) -> None:
+        for axis in (0, 1):
+            if step[axis]:
+                self._last_way[axis] = 1 if step[axis] > 0 else -1
+
+    def _hands_note(self, step: tuple[int, int], send: tuple[int, int]) -> None:
+        """Count a hand press, and look again once the picture stands
+        still after the last one (#203)."""
+        if self._view_scale is None:
+            return
+        if self._hands is None:
+            before = self._live_thumb()
+            if before is None:
+                return
+            self._hands = {"before": before, "asked": (0, 0), "sent": (0, 0), "presses": 0}
+        hands = self._hands
+        hands["asked"] = (hands["asked"][0] + step[0], hands["asked"][1] + step[1])
+        hands["sent"] = (hands["sent"][0] + send[0], hands["sent"][1] + send[1])
+        hands["presses"] += 1
+        if self._hands_job is not None:
+            self.root.after_cancel(self._hands_job)
+        wait = self._turn_left() + HANDS_SETTLE_S
+        self._hands_job = self.root.after(int(wait * 1000), self._hands_done)
+
+    def _hands_drop(self) -> None:
+        self._hands = None
+        if self._hands_job is not None:
+            self.root.after_cancel(self._hands_job)
+            self._hands_job = None
+
+    def _hands_done(self) -> None:
+        """Log how far the hand presses turned the picture, in steps."""
+        self._hands_job = None
+        hands, self._hands = self._hands, None
+        scale = self._view_scale
+        live = self._live_thumb()
+        if hands is None or scale is None or live is None or self._route is not None:
+            return
+        asked = hands["asked"]
+        # Further than the search reaches would read as its edge.
+        if abs(asked[0] * scale[0]) > MAX_DX - 4 or abs(asked[1] * scale[1]) > MAX_DY - 2:
+            return
+        found = measure_shift(hands["before"], live)
+        if found is None:
+            return
+        fine = subpixel(hands["before"], live, found[0], found[1]) or found[:2]
+        turned = (fine[0] / scale[0], fine[1] / scale[1])
+        self._log_move(
+            f"  hands turned=({turned[0]:+.1f}, {turned[1]:+.1f}) asked={asked} "
+            f"sent={hands['sent']} presses={hands['presses']} "
+            f"cost={found[2]:.1f}/{found[3]:.1f}"
+        )
 
     def _lead_press(self, start: float, step: tuple[int, int]) -> None:
         """Lead the shown picture by a hand step sent now (#211)."""
@@ -3346,6 +3434,7 @@ class Viewer:
     def camera_restarted(self) -> None:
         """After a restart was sent: where it points is no longer known."""
         self._lose_aim()
+        self._last_way = [0, 0]
         # On start it turns through its whole range.
         self._quiet_for(RESTART_QUIET_S)
         self._log_move("restart sent")
@@ -3512,6 +3601,7 @@ class Viewer:
         self._hand_drop()
         # A Go is not led: its picture is judged as it comes (#211).
         self._lead_stop()
+        self._hands_drop()
         if plan is None:
             plan = ["target"] if self._aim.at is not None else list(CORNER_PLAN) + ["target"]
         if any(item.startswith("seek") for item in plan) and not self._live():
@@ -3891,9 +3981,11 @@ class Viewer:
         try:
             self._camera_call(lambda: session.nudge(*step))
         except Exception as exc:
+            self._last_way = [0, 0]
             if gen == self._route_gen:
                 self._route_end(route, exc)
             return
+        self._note_way(step)
         if gen != self._route_gen:
             return
         route["step"] = step
