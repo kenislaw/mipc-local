@@ -1415,7 +1415,10 @@ class Viewer:
         if event.num != 1 or event.widget.instate(["disabled"]):
             return
         self._pressed_move = True
-        self.step(x, y)
+        # After Tk's own press has drawn the button pressed: the send
+        # runs the event loop, and a release handled before that press
+        # would leave the button drawn pressed (#212 re-review).
+        self.root.after_idle(lambda: self.step(x, y))
 
     def _release_move(self, _event: tk.Event) -> None:
         # Tk's own release runs the command after this, when the pointer

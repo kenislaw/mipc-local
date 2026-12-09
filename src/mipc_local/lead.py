@@ -207,7 +207,9 @@ class Lead:
                 self.seen_at = now
         first = self.moves[0]
         stopped = (
-            self.seen > 0
+            # Half the move at least: a picture that has only begun to
+            # show a long turn may match nothing for a moment.
+            self.seen >= 0.5 * first.left
             and not self.turning(now)
             and now - self.seen_at >= SEEN_HOLD_S
         )

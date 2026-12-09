@@ -1936,6 +1936,9 @@ class ViewerPositionTests(unittest.TestCase):
         button = ttk.Button(self.root)
         press = SimpleNamespace(num=1, widget=button)
         self.viewer._press_move(press, 1, 0)
+        # The move goes out once Tk's own press is done.
+        self.assertEqual(self.nudges(), 0)
+        self.drain()
         self.assertEqual(self.nudges(), 1)
         # Tk's release then runs the command: that press moved already.
         self.viewer._release_move(press)
@@ -1952,6 +1955,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._press_move(press, 1, 0)
         self.viewer._release_move(press)
         self.drain()
+        self.assertEqual(self.nudges(), 3)
         self.clock += 5
         self.viewer._move_command(1, 0)
         self.assertEqual(self.nudges(), 4)
@@ -2010,6 +2014,22 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._destroyed = True
         self.root.destroy()
         self.viewer._lead_stop()
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_no_motion_box_while_leading_and_zones_end_the_lead(self) -> None:
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer._motion_box = (0, 0, 100, 100)
+        self.viewer._draw()
+        self.assertTrue(self.viewer.stage.find_withtag("pic"))
+        self.viewer.nudge(20, 0)
+        self.viewer._draw()
+        # The box would sit where the camera's picture is, not the shown one.
+        self.assertFalse(self.viewer.stage.find_withtag("pic"))
+        self.viewer.edit_zones.set(True)
+        self.viewer._apply_zone_edit()
         self.assertFalse(self.viewer._lead.active())
 
     def test_stopping_watch_ends_the_lead(self) -> None:
