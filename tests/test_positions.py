@@ -2015,6 +2015,9 @@ class ViewerPositionTests(unittest.TestCase):
         move ends 10 steps past the view, and the correction turns back."""
         self._play()
         self.viewer._slack = slack
+        self._timed = []
+        real = self.viewer._motor_seconds
+        self.viewer._motor_seconds = lambda step, speed=None: (self._timed.append(tuple(step)), real(step, speed))[1]
         self.viewer._view_scale = (-0.2, 0.2)
         self.viewer._last_frame = self.camera.frame()
         self.viewer._frame_at = self.clock
@@ -2036,6 +2039,7 @@ class ViewerPositionTests(unittest.TestCase):
         # (#203).
         self.assertIn("fine step=(10, 0) aim=(310, 100) pos=[None, None] slack=(2, 0)", log)
         self.assertEqual(log.count("fine step="), 1, log)
+        self.assertIn((12, 0), self._timed)
 
     def test_without_the_slack_a_correction_back_falls_short(self) -> None:
         _status, log = self._go_back_short((0, 0))
@@ -2043,8 +2047,131 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIn("fine step=(10, 0)", log)
         self.assertEqual(log.count("fine step="), 2, log)
 
+    def _rested(self) -> None:
+        self._hand()
+        self.clock = 10.0
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+
+    def _hands_log(self) -> list[str]:
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        return [line for line in log.splitlines() if "hands turned=" in line]
+
+    def test_a_batch_opens_only_from_a_camera_at_rest(self) -> None:
+        # A stopped Go's end still shows in the picture (#217 review).
+        self._rested()
+        # Done turning a second ago: free to send, but its picture may
+        # still be on the way.
+        self.viewer._free_at = self.clock - 1.0
+        self.viewer.nudge(5, 0)
+        self.assertEqual(self.nudges(), 1)
+        self.assertIsNone(self.viewer._hands)
+        self.clock = 20.0
+        self.viewer._frame_at = self.clock
+        self.viewer.nudge(5, 0)
+        self.assertIsNotNone(self.viewer._hands)
+        # It looks again at least HANDS_SETTLE_S after the turn.
+        from mipc_local.app import HANDS_SETTLE_S
+
+        done = [when for when, _id, fn in self.queue if getattr(fn, "__name__", "") == "_hands_done"]
+        self.assertEqual(len(done), 1)
+        self.assertGreaterEqual(done[0], self.clock + HANDS_SETTLE_S)
+
+    def test_asked_counts_what_the_stops_let_through(self) -> None:
+        self._rested()
+        self.viewer._aim.at = (3, 100)
+        self.camera.at = (3, 100)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(-20, 0)
+        self.drain()
+        lines = self._hands_log()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("asked=(-3, 0)", lines[0])
+        self.assertRegex(lines[0], r"turned=\(-3\.\d, [+-]0\.\d\)")
+
+    def test_no_log_when_the_pictures_barely_overlap_or_the_room_changed(self) -> None:
+        import mipc_local.app as app
+
+        # 40 thumbnail px across and 16 down: under half of each picture
+        # is left to compare (#217 review).
+        self._rested()
+        self.viewer.nudge(200, 80)
+        self.drain()
+        self.assertEqual(self._hands_log(), [])
+        # A shift that matches no better than the room as it was.
+        self.clock += 20
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        with mock.patch.object(app, "measure_shift", lambda _a, _b: (3, 0, 9.0, 10.0)):
+            self.viewer.nudge(5, 0)
+            self.drain()
+        self.assertEqual(self._hands_log(), [])
+
+    def test_the_way_is_kept_before_the_send_and_no_batch_while_a_go_runs(self) -> None:
+        self._rested()
+        seen = []
+        turn = self.camera.nudge
+        self.camera.nudge = lambda x, y: (seen.append(tuple(self.viewer._last_way)), turn(x, y))
+        self.viewer.nudge(-5, 5)
+        # A Go clicked while this goes out sends after it: its way wins.
+        self.assertEqual(seen, [(-1, 1)])
+        self.viewer._route = {"going": "Going to position 1"}
+        self.viewer._hands_note((5, 0), (5, 0), True)
+        self.assertIsNone(self.viewer._hands)
+        self.viewer._route = None
+
+    def test_a_failed_send_or_a_restart_forgets_the_way(self) -> None:
+        self._play()
+        self.clock = 10.0
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.nudge(10, 0)
+        self.assertIsNotNone(self.viewer._hands)
+        self.clock += 1.0
+        self.viewer._frame_at = self.clock
+        self.camera.fail = True
+        self.viewer.nudge(-10, 0)
+        self.assertEqual(self.viewer._last_way, [0, 0])
+        # Its batch is dropped with it.
+        self.assertIsNone(self.viewer._hands)
+        self.drain()
+        self.camera.fail = False
+        self.viewer._aim.at = self.camera.at
+        self.clock += 5
+        self.viewer.nudge(-10, 0)
+        # Not known which way the gears were left: no play added.
+        self.assertEqual(self.camera.calls[-1], ("nudge", -10, 0))
+        self.viewer._last_way = [1, 1]
+        self.viewer.camera_restarted()
+        self.assertEqual(self.viewer._last_way, [0, 0])
+        # A Go whose send fails forgets it too.
+        self.viewer._last_way = [1, 1]
+        self.viewer._aim.at = self.camera.at
+        self.viewer._spots = {1: (100, 100)}
+        self.camera.fail = True
+        self.viewer.go_position(1)
+        self.drain()
+        self.assertEqual(self.viewer._last_way, [0, 0])
+
+    def test_the_motor_time_is_for_the_step_sent(self) -> None:
+        self._play()
+        timed = []
+        real = self.viewer._motor_seconds
+        self.viewer._motor_seconds = lambda step, speed=None: (timed.append(tuple(step)), real(step, speed))[1]
+        self.viewer.nudge(10, 0)
+        self.drain()
+        self.clock += 5
+        self.viewer.nudge(-10, 0)
+        # The camera is free after the 12 steps sent, not the 10 asked.
+        self.assertAlmostEqual(self.viewer._free_at - self.clock, 12 / 54.0, delta=0.005)
+        self.assertIn((-12, 0), timed)
+
     def test_hand_presses_log_how_far_they_turned(self) -> None:
         self._hand()
+        # The camera at rest for a while: the picture shows where it is.
+        self.clock = 10.0
         self.viewer._view_scale = (-0.2, 0.2)
         self.viewer._last_frame = self.camera.frame()
         self.viewer._frame_at = self.clock
