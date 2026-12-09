@@ -4221,7 +4221,9 @@ class Viewer:
         shift = self._shift_from(route.get("before")) if judged else None
         if shift is not None:
             dx, dy, cost, still = shift
-            trusted = cost < MATCH_TRUST * still
+            # Past the search's reach a match neither confirms nor overrules
+            # the meter: the two views do not overlap (#222).
+            trusted = cost < MATCH_TRUST * still and not self._past_reach(route["step"])
             if trusted:
                 # The picture says more than the share: it also says how
                 # far. An untrusted match (a flat or noisy view) says
@@ -4286,16 +4288,21 @@ class Viewer:
             return False
         dx, dy, cost, still = shift
         step = route["step"]
-        scale = self._view_scale
-        if scale is not None and (
-            abs(step[0] * scale[0]) > MAX_DX - 4 or abs(step[1] * scale[1]) > MAX_DY - 2
-        ):
-            # Further than the search reaches: a match would be between
-            # two views that do not overlap, so it shows nothing (#221
-            # re-review). Such a step waits its full time.
+        if self._past_reach(step):
+            # Such a step waits its full time (#221 re-review).
             return False
         along = dx if abs(step[0]) >= abs(step[1]) else dy
         return cost < MATCH_TRUST * still and abs(along) >= MIN_SHIFT_PX
+
+    def _past_reach(self, step: tuple[int, int]) -> bool:
+        """Whether a step moves the picture further than the search
+        reaches, at the known scale: a match between the pictures before
+        and after it is between two views that do not overlap, and says
+        nothing about the step (#221, #222)."""
+        scale = self._view_scale
+        return scale is not None and (
+            abs(step[0] * scale[0]) > MAX_DX - 4 or abs(step[1] * scale[1]) > MAX_DY - 2
+        )
 
     @staticmethod
     def _agrees(shifts: list[int], shift: int) -> bool:
