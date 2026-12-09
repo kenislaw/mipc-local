@@ -770,10 +770,13 @@ class ViewerPositionTests(unittest.TestCase):
         import random
 
         rng = random.Random(3)
+        # Each byte to 120..135, evenly: random bytes through a table, so a
+        # frame costs a millisecond, not the 0.1 s of a Python loop.
+        levels = bytes(120 + level % 16 for level in range(256))
 
         def noise() -> tuple[bytes, int, int]:
             # IR at night on a plain wall: nothing to match.
-            return bytes(rng.randrange(120, 136) for _ in range(320 * 180 * 3)), 320, 180
+            return rng.randbytes(320 * 180 * 3).translate(levels), 320, 180
 
         self.camera.frame = noise
         self.viewer._last_frame = noise()
