@@ -61,9 +61,11 @@ class Aim:
     def lose(self) -> None:
         self.at = None
 
-    def add(self, dx: int, dy: int) -> None:
+    def reach(self, dx: int, dy: int) -> tuple[int, int]:
+        """The part of a move the stops let through: all of it when where
+        the camera points is not known."""
         if self.at is None:
-            return
+            return dx, dy
         # The stops are hard: a move past one ends there.
         x = max(0, self.at[0] + dx)
         y = max(0, self.at[1] + dy)
@@ -71,4 +73,10 @@ class Aim:
             x = min(x, self.far[0])
             if self.far[1] is not None:
                 y = min(y, self.far[1])
-        self.at = (x, y)
+        return x - self.at[0], y - self.at[1]
+
+    def add(self, dx: int, dy: int) -> None:
+        if self.at is None:
+            return
+        moved = self.reach(dx, dy)
+        self.at = (self.at[0] + moved[0], self.at[1] + moved[1])

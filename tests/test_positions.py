@@ -306,7 +306,9 @@ class ViewerPositionTests(unittest.TestCase):
 
     def after(self, ms, fn):
         self.ids += 1
-        self.queue.append((self.clock + ms / 1000, self.ids, fn))
+        # after_idle comes here as "idle": at once, in turn.
+        delay = 0.0 if ms == "idle" else ms / 1000
+        self.queue.append((self.clock + delay, self.ids, fn))
         return str(self.ids)
 
     def cancel(self, job) -> None:
@@ -1935,6 +1937,171 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.viewer._aim.at, (300, 130))
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("hand step=(0, 10) aim=(300, 130)", log)
+        # The send time, so the camera's part of the lag can be split off.
+        self.assertRegex(log, r"hand step=\(0, 10\) aim=\(300, 110\) sent=\d+ms")
+
+    def _picture_x(self) -> float:
+        return self.viewer.stage.coords("picture")[0]
+
+    def test_a_hand_press_moves_the_picture_at_once(self) -> None:
+        self._hand()
+        # One world px a step: a fifth of a thumbnail px; a pan right
+        # moves the picture left (#211).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        before = self.camera.frame()
+        self.viewer._show_rgb(*before)
+        middle = self._picture_x()
+        self.viewer.nudge(20, 0)
+        # The camera's own picture shows nothing yet; the shown one moves.
+        self.clock = 0.5
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*before)
+        shown = self.viewer._lead_scale[0] * 20 * 0.2
+        self.assertAlmostEqual(self._picture_x(), middle - shown, delta=1.5)
+        self.assertGreater(shown, 5)
+        # The camera's picture shows the turn: the lead is taken back.
+        self.clock = 1.2
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertFalse(self.viewer._lead.active())
+        self.assertEqual(self._picture_x(), middle)
+
+    def test_a_press_is_not_led_without_a_scale_or_a_picture(self) -> None:
+        self._hand()
+        self.viewer._view_scale = None
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(20, 0)
+        self.assertFalse(self.viewer._lead.active())
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = -100.0
+        self.viewer.nudge(20, 0)
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_a_go_ends_the_lead(self) -> None:
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(20, 0)
+        self.assertTrue(self.viewer._lead.active())
+        self.viewer._spots = {1: (300, 100)}
+        self.viewer.go_position(1)
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_a_move_button_moves_on_press(self) -> None:
+        from types import SimpleNamespace
+
+        self._hand()
+        button = ttk.Button(self.root)
+        press = SimpleNamespace(num=1, widget=button)
+        self.viewer._press_move(press, 1, 0)
+        # The move goes out once Tk's own press is done.
+        self.assertEqual(self.nudges(), 0)
+        self.drain()
+        self.assertEqual(self.nudges(), 1)
+        # Tk's release then runs the command: that press moved already.
+        self.viewer._release_move(press)
+        self.viewer._move_command(1, 0)
+        self.drain()
+        self.assertEqual(self.nudges(), 1)
+        # Space on the button runs the command alone: it moves.
+        self.clock += 5
+        self.viewer._move_command(1, 0)
+        self.assertEqual(self.nudges(), 2)
+        # A press let go off the button runs no command; the next Space
+        # still moves.
+        self.clock += 5
+        self.viewer._press_move(press, 1, 0)
+        self.viewer._release_move(press)
+        self.drain()
+        self.assertEqual(self.nudges(), 3)
+        self.clock += 5
+        self.viewer._move_command(1, 0)
+        self.assertEqual(self.nudges(), 4)
+        # Another mouse button, or a disabled button, does not move.
+        self.viewer._press_move(SimpleNamespace(num=3, widget=button), 1, 0)
+        button.state(["disabled"])
+        self.viewer._press_move(press, 1, 0)
+        self.assertEqual(self.nudges(), 4)
+
+    def _led_by(self, step: tuple[int, int]) -> float:
+        """The picture's shift right after a press, in shown pixels."""
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        middle = self._picture_x()
+        self.viewer.nudge(*step)
+        self.clock += 2.0
+        self.viewer._lead_place()
+        return self._picture_x() - middle
+
+    def test_the_lead_is_the_shown_size_of_the_turn(self) -> None:
+        self._hand()
+        led = self._led_by((20, 0))
+        shown_w = self.viewer._placed[2]
+        # 20 steps of 0.2 thumbnail px each, the thumbnail 96 px across
+        # the shown picture: the picture moves left by that.
+        self.assertAlmostEqual(led, -20 * 0.2 * shown_w / 96, delta=1.0)
+
+    def test_a_zoomed_picture_is_led_by_the_zoomed_size(self) -> None:
+        self._hand()
+        self.viewer._zoom = 2.0
+        led = self._led_by((20, 0))
+        # Twice the 1x lead: the same turn on a picture shown twice as big.
+        shown_w = self.viewer._placed[2]
+        self.assertAlmostEqual(led, -20 * 0.2 * shown_w * 2 / 96, delta=1.0)
+
+    def test_a_press_into_a_stop_is_led_only_as_far_as_the_stop(self) -> None:
+        self._hand()
+        self.viewer._aim.at = (5, 100)
+        self.camera.at = (5, 100)
+        led = self._led_by((-20, 0))
+        self.assertAlmostEqual(led, 5 * 0.2 * self.viewer._placed[2] / 96, delta=1.0)
+        self.viewer._lead_stop()
+        self.viewer._aim.at = (0, 100)
+        self.viewer.nudge(-20, 0)
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_a_lead_ended_after_the_window_closed_draws_nothing(self) -> None:
+        # A send that fails because the window closed ends the lead
+        # (#212 review): the stage is gone by then.
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(20, 0)
+        self.viewer._destroyed = True
+        self.root.destroy()
+        self.viewer._lead_stop()
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_no_motion_box_while_leading_and_zones_end_the_lead(self) -> None:
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer._motion_box = (0, 0, 100, 100)
+        self.viewer._draw()
+        self.assertTrue(self.viewer.stage.find_withtag("pic"))
+        self.viewer.nudge(20, 0)
+        self.viewer._draw()
+        # The box would sit where the camera's picture is, not the shown one.
+        self.assertFalse(self.viewer.stage.find_withtag("pic"))
+        self.viewer.edit_zones.set(True)
+        self.viewer._apply_zone_edit()
+        self.assertFalse(self.viewer._lead.active())
+
+    def test_stopping_watch_ends_the_lead(self) -> None:
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(20, 0)
+        self.assertTrue(self.viewer._lead.active())
+        self.viewer._stop_watch()
+        self.assertFalse(self.viewer._lead.active())
 
     def test_a_held_key_stops_soon_after_release(self) -> None:
         self._hand()

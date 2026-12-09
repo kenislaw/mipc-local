@@ -72,8 +72,9 @@ from mipc_local.play import (
 from mipc_local.motionlog import MotionLog
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, SwitchSettle, levels_from_dark
 from mipc_local.session import Session
+from mipc_local.lead import Lead
 from mipc_local.tips import HoverTip
-from mipc_local.vision import MAX_DX, MAX_DY, measure_shift, subpixel, thumb
+from mipc_local.vision import MAX_DX, MAX_DY, THUMB, measure_shift, subpixel, thumb
 
 _T = TypeVar("_T")
 
@@ -974,6 +975,14 @@ STEP_DONE_SHARE = 0.35
 STEP_STEADY_PX = 0.3
 # The position readout follows a turn this often.
 TURN_TICK_MS = 150
+# The shown picture moves ahead of a press this often while the motor
+# turns (#211): about one screen refresh, so it slides rather than steps.
+# Then frames move it, and a slower tick only ends a lead never shown.
+LEAD_TICK_MS = 16
+LEAD_IDLE_MS = 100
+# At most this share of the shown picture is moved ahead: a long press
+# would otherwise slide it out of the window.
+LEAD_MOST = 0.4
 # Arrow presses go out while the camera has at most this much turning
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
@@ -1226,6 +1235,13 @@ class Viewer:
         # a pan, so they have their own meter without zones.
         self._route_meter = ShareMeter()
         self._route_pct = 0
+        # The picture shown ahead of the camera's own after a press (#211).
+        self._lead = Lead()
+        self._lead_job: str | None = None
+        # A move button's mouse press moved: its release must not again.
+        self._pressed_move = False
+        # Shown pixels per thumbnail pixel, from the last frame drawn.
+        self._lead_scale: tuple[float, float] | None = None
         self._patrol_job: str | None = None
         self._patrol_session = None
         self._patrol_next = 1
@@ -1605,10 +1621,47 @@ class Viewer:
             pad,
             text=text,
             width=10,
-            command=lambda x=tilt_x, y=tilt_y: self.step(x, y),
+            # Space on the button moves through the command.
+            command=lambda x=tilt_x, y=tilt_y: self._move_command(x, y),
         )
+        # The mouse moves on press, not release: a click is held for a
+        # tenth of a second or so before it lets go (#211). Added to Tk's
+        # own press, which still takes focus and shows the button pressed,
+        # and to the hover tip's, which hides the tip (#212 review).
+        button.bind(
+            "<ButtonPress>",
+            lambda event, x=tilt_x, y=tilt_y: self._press_move(event, x, y),
+            add="+",
+        )
+        button.bind("<ButtonRelease>", self._release_move, add="+")
         button.grid(row=row, column=col, padx=2, pady=2, sticky="ew")
         return button
+
+    def _press_move(self, event: tk.Event, x: int, y: int) -> None:
+        if event.num != 1 or event.widget.instate(["disabled"]):
+            return
+        self._pressed_move = True
+        # After Tk's own press has drawn the button pressed: the send
+        # runs the event loop, and a release handled before that press
+        # would leave the button drawn pressed (#212 re-review).
+        self.root.after_idle(lambda: self.step(x, y))
+
+    def _release_move(self, _event: tk.Event) -> None:
+        # Tk's own release runs the command after this, when the pointer
+        # is still on the button; off it, it does not. Either way the
+        # press is forgotten once Tk is done with the release.
+        self.root.after_idle(self._forget_press)
+
+    def _forget_press(self) -> None:
+        self._pressed_move = False
+
+    def _move_command(self, x: int, y: int) -> None:
+        """The button's command: Space on it, or the end of a mouse press
+        that moved already."""
+        if self._pressed_move:
+            self._pressed_move = False
+            return
+        self.step(x, y)
 
     def _hardware_form(self, bottom: ttk.Frame) -> None:
         form = ttk.LabelFrame(bottom, text="Hardware", padding=4)
@@ -2964,12 +3017,17 @@ class Viewer:
             self.patrol.set(False)
             self._stop_patrol()
         self._nudging = True
+        # The picture moves at once; the camera's own shows it about
+        # 1.2 s later (#211). The send may take a moment: lead first.
+        self._lead_press(max(now, self._free_at), (tilt_x, tilt_y))
+        sending = time.perf_counter()
         try:
             self._camera_call(lambda: session.nudge(tilt_x, tilt_y))
         except Exception as exc:
             # It may have moved, or not: the count is no longer sure.
             self._lose_aim()
             self._hand_drop()
+            self._lead_stop()
             self.status.set(_status_text(exc))
             return
         finally:
@@ -2984,7 +3042,10 @@ class Viewer:
         shown = self._shown_position(self._now())
         self._aim.add(tilt_x, tilt_y)
         self._note_turn(shown, (tilt_x, tilt_y))
-        self._log_move(f"hand step=({tilt_x}, {tilt_y}) aim={self._aim.at}")
+        sent_ms = round((time.perf_counter() - sending) * 1000)
+        self._log_move(
+            f"hand step=({tilt_x}, {tilt_y}) aim={self._aim.at} sent={sent_ms}ms"
+        )
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
     def _note_turn(
@@ -3081,6 +3142,65 @@ class Viewer:
         if self._hand_job is not None:
             self.root.after_cancel(self._hand_job)
             self._hand_job = None
+
+    def _lead_press(self, start: float, step: tuple[int, int]) -> None:
+        """Lead the shown picture by a hand step sent now (#211)."""
+        scale = self._view_scale
+        if scale is None or not self._live() or self.edit_zones.get():
+            # No scale to turn steps into pixels, no picture, or zones
+            # drawn over the picture where it really is.
+            return
+        moved = self._aim.reach(*step)
+        seconds = self._motor_seconds(moved) or 0.0
+        self._lead.press(
+            start,
+            seconds,
+            (moved[0] * scale[0], moved[1] * scale[1]),
+            self._live_thumb(),
+        )
+        self._lead_place()
+
+    def _lead_offset(self) -> tuple[int, int]:
+        """Shown pixels to move the picture by now."""
+        # First: it also ends a lead the picture never showed.
+        ahead = self._lead.ahead(self._now())
+        scale = self._lead_scale
+        placed = self._placed
+        if scale is None or placed is None or not self._lead.active():
+            return 0, 0
+        width, height = placed[2], placed[3]
+        x = max(-LEAD_MOST * width, min(LEAD_MOST * width, ahead[0] * scale[0]))
+        y = max(-LEAD_MOST * height, min(LEAD_MOST * height, ahead[1] * scale[1]))
+        return round(x), round(y)
+
+    def _lead_place(self) -> None:
+        """Put the shown picture where the lead says, and keep it moving."""
+        if getattr(self, "_destroyed", False):
+            # A press whose send ended with the window closing.
+            return
+        x, y = self._lead_offset()
+        self.stage.coords(
+            "picture",
+            max(self.stage.winfo_width(), 1) // 2 + x,
+            max(self.stage.winfo_height(), 1) // 2 + y,
+        )
+        if self._lead.active() and self._lead_job is None and self._placed is not None:
+            turning = self._lead.turning(self._now())
+            self._lead_job = self.root.after(
+                LEAD_TICK_MS if turning else LEAD_IDLE_MS, self._lead_tick
+            )
+
+    def _lead_tick(self) -> None:
+        self._lead_job = None
+        self._lead_place()
+
+    def _lead_stop(self) -> None:
+        """The shown picture goes back to where the camera's picture is."""
+        self._lead.clear()
+        if self._lead_job is not None:
+            self.root.after_cancel(self._lead_job)
+            self._lead_job = None
+        self._lead_place()
 
     def _number_pad(self, event: tk.Event) -> str | None:
         """A number pad key with Num Lock on: Tk on Windows names it "7",
@@ -3390,6 +3510,8 @@ class Viewer:
         self._route_cancel()
         # Arrow presses still waiting would end this move.
         self._hand_drop()
+        # A Go is not led: its picture is judged as it comes (#211).
+        self._lead_stop()
         if plan is None:
             plan = ["target"] if self._aim.at is not None else list(CORNER_PLAN) + ["target"]
         if any(item.startswith("seek") for item in plan) and not self._live():
@@ -4409,6 +4531,11 @@ class Viewer:
             frame = self._picture.resize(size, method, reducing_gap=2.0)
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
+        # Shown pixels per thumbnail pixel, for the lead (#211).
+        self._lead_scale = (
+            source_w / THUMB[0] * frame.width / (crop[2] - crop[0]),
+            source_h / THUMB[1] * frame.height / (crop[3] - crop[1]),
+        )
         self._placed = (
             center_x - frame.width // 2,
             center_y - frame.height // 2,
@@ -4432,10 +4559,13 @@ class Viewer:
             self.stage.tag_lower("picture")
         else:
             photo.paste(frame)
-            self.stage.coords("picture", center_x, center_y)
+        self._lead_place()
         # The motion box is drawn again over it.
         self.stage.delete("pic")
-        self._draw_motion(frame.size, center_x, center_y, crop)
+        if not self._lead.active():
+            # While a lead moves the picture, a box drawn where the
+            # camera's picture is would sit beside what moved (#212 review).
+            self._draw_motion(frame.size, center_x, center_y, crop)
         self._refresh_position()
         self._draw_zones()
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
@@ -4585,6 +4715,8 @@ class Viewer:
 
     def _apply_zone_edit(self) -> None:
         self._zone_paint = None
+        # The zones are drawn where the camera's picture is (#212 review).
+        self._lead_stop()
         if self.edit_zones.get():
             self.status.set(ZONE_HINT)
         elif self.status.get() == ZONE_HINT:
@@ -5280,6 +5412,9 @@ class Viewer:
             self._route_pct = self._route_meter.read(
                 data, time.monotonic(), width, height
             )
+        if self._lead.active():
+            # How far the camera's own picture shows the pressed turn.
+            self._lead.look(thumb(data, width, height), self._now())
         self._motion_box = self._motion.box
         now = time.monotonic()
         self._motion_log.feed(
@@ -5339,6 +5474,7 @@ class Viewer:
         from mipc_local.play import terminate_player
 
         self._motion_log.flush()
+        self._lead_stop()
         self._watch_gen += 1
         self._watch_stop.set()
         player = self._player
