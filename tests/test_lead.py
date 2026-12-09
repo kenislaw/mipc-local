@@ -628,6 +628,22 @@ class LeadTests(unittest.TestCase):
         self.assertFalse(self.lead.active())
         self.assertEqual(self.lead.ahead(0.1 + LEAD_MAX_S + 0.02), (0.0, 0.0))
 
+    def test_a_press_after_a_lead_that_ran_out_while_holding_is_led(self) -> None:
+        # The stream stalls while a turning picture is held, and the lead
+        # runs out: the next press must still lead, from its own picture
+        # (#243; without the hold's reset it took no picture at all).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), view(300, 120))
+        for now in (0.5, 0.6, 0.9, 1.0):
+            self.lead.look(view(300, 120), now)
+        self.assertFalse(self.lead.look(view(318, 120), 1.07))
+        for now in (2.0, 2.7, 3.0):
+            self.lead.ahead(now)
+        self.assertFalse(self.lead.leading())
+        self.lead.press(4.0, 0.1, (-6.0, 0.0), view(330, 120))
+        self.assertTrue(self.lead.leading())
+        self.assertIsNotNone(self.lead.anchor)
+        self.assertLess(self.lead.ahead(4.05)[0], -1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
