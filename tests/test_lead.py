@@ -1,6 +1,6 @@
 import unittest
 
-from mipc_local.lead import LEAD_MAX_S, Lead
+from mipc_local.lead import LEAD_MAX_S, SEEN_HOLD_S, Lead
 
 from test_vision import view
 
@@ -88,6 +88,39 @@ class LeadTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     self.ahead_x(1.0 + 0.1 * k), -60.0 + 6.0 * k, delta=1.0
                 )
+        self.assertFalse(self.lead.active())
+
+    def test_leaving_the_start_takes_a_clear_match(self) -> None:
+        from unittest import mock
+
+        import mipc_local.lead as lead_module
+
+        # Costs along the path: 10 where it is, and `ahead` further on.
+        def costs(ahead: float):
+            return lambda _a, _b, dx, dy: 10.0 if (dx, dy) == (0, 0) else ahead
+
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        with mock.patch.object(lead_module, "subpixel", lambda _a, _b, dx, dy: (dx, dy)):
+            # 5 % better is noise on a still picture: the lead holds.
+            with mock.patch.object(lead_module, "_cost", costs(9.5)):
+                self.lead.look(self.base, 0.5)
+            self.assertEqual(self.lead.seen, 0.0)
+            # 20 % better is the turn showing.
+            with mock.patch.object(lead_module, "_cost", costs(8.0)):
+                self.lead.look(self.base, 0.6)
+            self.assertGreater(self.lead.seen, 0.0)
+
+    def test_a_turn_shown_short_ends_the_lead_once_the_picture_stops(self) -> None:
+        # A press turns 0.8 to 1.3 times its steps: once the picture stops
+        # short, it is where the camera is (#212 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        short = view(320, 120)
+        self.lead.look(short, 1.0)
+        self.assertTrue(self.lead.active())
+        self.assertAlmostEqual(self.ahead_x(1.0), -2.0, delta=0.4)
+        self.lead.look(short, 1.3)
+        self.assertTrue(self.lead.active())
+        self.lead.look(short, 1.0 + SEEN_HOLD_S)
         self.assertFalse(self.lead.active())
 
 

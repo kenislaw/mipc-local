@@ -1029,6 +1029,8 @@ class Viewer:
         # The picture shown ahead of the camera's own after a press (#211).
         self._lead = Lead()
         self._lead_job: str | None = None
+        # A move button's mouse press moved: its release must not again.
+        self._pressed_move = False
         # Shown pixels per thumbnail pixel, from the last frame drawn.
         self._lead_scale: tuple[float, float] | None = None
         self._patrol_job: str | None = None
@@ -1393,30 +1395,44 @@ class Viewer:
             pad,
             text=text,
             width=10,
-            # The keyboard (Space on the button) still moves on release.
-            command=lambda x=tilt_x, y=tilt_y: self.step(x, y),
+            # Space on the button moves through the command.
+            command=lambda x=tilt_x, y=tilt_y: self._move_command(x, y),
         )
         # The mouse moves on press, not release: a click is held for a
-        # tenth of a second or so before it lets go (#211).
+        # tenth of a second or so before it lets go (#211). Added to Tk's
+        # own press, which still takes focus and shows the button pressed,
+        # and to the hover tip's, which hides the tip (#212 review).
         button.bind(
-            "<ButtonPress-1>",
+            "<ButtonPress>",
             lambda event, x=tilt_x, y=tilt_y: self._press_move(event, x, y),
+            add="+",
         )
-        button.bind("<ButtonRelease-1>", self._release_move)
+        button.bind("<ButtonRelease>", self._release_move, add="+")
         button.grid(row=row, column=col, padx=2, pady=2, sticky="ew")
         return button
 
-    def _press_move(self, event: tk.Event, x: int, y: int) -> str:
-        button = event.widget
-        if not button.instate(["disabled"]):
-            button.state(["pressed"])
-            self.step(x, y)
-        # Not the button's own press: its release would move again.
-        return "break"
+    def _press_move(self, event: tk.Event, x: int, y: int) -> None:
+        if event.num != 1 or event.widget.instate(["disabled"]):
+            return
+        self._pressed_move = True
+        self.step(x, y)
 
-    def _release_move(self, event: tk.Event) -> str:
-        event.widget.state(["!pressed"])
-        return "break"
+    def _release_move(self, _event: tk.Event) -> None:
+        # Tk's own release runs the command after this, when the pointer
+        # is still on the button; off it, it does not. Either way the
+        # press is forgotten once Tk is done with the release.
+        self.root.after_idle(self._forget_press)
+
+    def _forget_press(self) -> None:
+        self._pressed_move = False
+
+    def _move_command(self, x: int, y: int) -> None:
+        """The button's command: Space on it, or the end of a mouse press
+        that moved already."""
+        if self._pressed_move:
+            self._pressed_move = False
+            return
+        self.step(x, y)
 
     def _hardware_form(self, bottom: ttk.Frame) -> None:
         form = ttk.LabelFrame(bottom, text="Hardware", padding=4)
@@ -2916,6 +2932,9 @@ class Viewer:
 
     def _lead_place(self) -> None:
         """Put the shown picture where the lead says, and keep it moving."""
+        if getattr(self, "_destroyed", False):
+            # A press whose send ended with the window closing.
+            return
         x, y = self._lead_offset()
         self.stage.coords(
             "picture",
@@ -4292,7 +4311,10 @@ class Viewer:
         self._lead_place()
         # The motion box is drawn again over it.
         self.stage.delete("pic")
-        self._draw_motion(frame.size, center_x, center_y, crop)
+        if not self._lead.active():
+            # While a lead moves the picture, a box drawn where the
+            # camera's picture is would sit beside what moved (#212 review).
+            self._draw_motion(frame.size, center_x, center_y, crop)
         self._refresh_position()
         self._draw_zones()
         self._drawn = (self.stage.winfo_width(), self.stage.winfo_height())
@@ -4442,6 +4464,8 @@ class Viewer:
 
     def _apply_zone_edit(self) -> None:
         self._zone_paint = None
+        # The zones are drawn where the camera's picture is (#212 review).
+        self._lead_stop()
         if self.edit_zones.get():
             self.status.set(ZONE_HINT)
         elif self.status.get() == ZONE_HINT:

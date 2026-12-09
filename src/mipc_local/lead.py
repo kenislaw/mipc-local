@@ -32,6 +32,11 @@ LOOK_BETTER = 0.9
 DONE_PX = 0.6
 # The path is tried every half thumbnail pixel.
 LOOK_STEP = 0.5
+# Once the motor is done by its timing and the picture has shown part of
+# the turn, a picture that goes no further for this long shows all of it:
+# a press turns 0.8 to 1.3 times its steps, and a short one is otherwise
+# held until LEAD_MAX_S (#212 review).
+SEEN_HOLD_S = 0.5
 # A path that reaches further than this from the anchor is matched from
 # a newer anchor once the picture is part way: two thumbnails shifted
 # much more no longer overlap enough to compare (vision.MIN_OVERLAP).
@@ -74,8 +79,10 @@ class Lead:
         # The picture where the path starts.
         self.anchor: Image.Image | None = None
         self.live: Image.Image | None = None
-        # How far along the path the camera's picture already is.
+        # How far along the path the camera's picture already is, and when
+        # that last grew.
         self.seen = 0.0
+        self.seen_at = 0.0
 
     def active(self) -> bool:
         return bool(self.moves)
@@ -147,6 +154,7 @@ class Lead:
         self.moves = [move for move in self.moves if move.left > 1e-6]
         self.anchor = live
         self.seen = 0.0
+        self.seen_at = 0.0
 
     def ahead(self, now: float) -> Shift:
         """The shift to add to the shown picture now."""
@@ -193,9 +201,24 @@ class Lead:
         if best is not None and still is not None and best[0] <= need:
             fine = subpixel(self.anchor, live, *best[1]) or best[1]
             # Only forward: the camera does not turn back along the path.
-            self.seen = max(self.seen, self._nearest(*fine))
+            further = self._nearest(*fine)
+            if further > self.seen + 0.1:
+                self.seen = further
+                self.seen_at = now
         first = self.moves[0]
-        if self.seen >= first.left - DONE_PX and self._sent(now) >= first.left - 1e-9:
+        stopped = (
+            self.seen > 0
+            and not self.turning(now)
+            and now - self.seen_at >= SEEN_HOLD_S
+        )
+        if stopped:
+            # The camera turned less than sent: the picture is where it is.
+            if len(self.moves) == 1:
+                self.clear()
+                return
+            self.seen = max(self.seen, first.left)
+            self._rebase(live)
+        elif self.seen >= first.left - DONE_PX and self._sent(now) >= first.left - 1e-9:
             if len(self.moves) == 1:
                 self.clear()
                 return
