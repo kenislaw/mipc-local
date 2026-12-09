@@ -34,7 +34,11 @@ def _part(total: int, index: int, count: int) -> int:
 
 def steps_to(dx: int, dy: int) -> list[tuple[int, int]]:
     """Split a move into steps no larger than STEP_X by STEP_Y."""
-    count = max(-(-abs(dx) // STEP_X), -(-abs(dy) // STEP_Y))
+    return split(dx, dy, max(-(-abs(dx) // STEP_X), -(-abs(dy) // STEP_Y)))
+
+
+def split(dx: int, dy: int, count: int) -> list[tuple[int, int]]:
+    """A move in ``count`` parts along its line, ending exactly on it."""
     steps: list[tuple[int, int]] = []
     done_x = done_y = 0
     for index in range(1, count + 1):
