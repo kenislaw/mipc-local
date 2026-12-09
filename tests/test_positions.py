@@ -2644,12 +2644,41 @@ class ViewerPositionTests(unittest.TestCase):
         shown = self.viewer._lead_scale[0] * 20 * 0.2
         self.assertAlmostEqual(self._picture_x(), middle - shown, delta=1.5)
         self.assertGreater(shown, 5)
-        # The camera's picture shows the turn: the lead is taken back.
-        self.clock = 1.2
-        self.viewer._frame_at = self.clock
+        # The camera's picture shows the turn: the lead is taken back, and
+        # ends once the picture stays there (#230).
+        from mipc_local.lead import DONE_HOLD_S, GLIDE_S
+
+        for now in (1.2, 1.21 + DONE_HOLD_S):
+            self.clock = now
+            self.viewer._frame_at = self.clock
+            self.viewer._show_rgb(*self.camera.frame())
+            self.assertAlmostEqual(self._picture_x(), middle, delta=1.5)
+        self.assertFalse(self.viewer._lead.leading())
+        self.clock += GLIDE_S
         self.viewer._show_rgb(*self.camera.frame())
         self.assertFalse(self.viewer._lead.active())
         self.assertEqual(self._picture_x(), middle)
+
+    def test_a_press_tells_the_lead_when_it_was_sent(self) -> None:
+        # The camera turns it once free; the lead folds at the send (#233).
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 5.0
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._free_at = 5.3
+        calls = []
+        real = self.viewer._lead.press
+
+        def press(*args, **kwargs):
+            calls.append((args, kwargs))
+            return real(*args, **kwargs)
+
+        self.viewer._lead.press = press
+        self.viewer.nudge(20, 0)
+        args, kwargs = calls[0]
+        self.assertEqual(args[0], 5.3)
+        self.assertEqual(args[4] if len(args) > 4 else kwargs.get("now"), 5.0)
 
     def test_a_press_is_not_led_without_a_scale_or_a_picture(self) -> None:
         self._hand()
