@@ -1542,7 +1542,7 @@ class HardwareTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
-    def test_connect_forgets_which_way_the_gears_were_turned(self):
+    def test_connect_forgets_which_way_the_gears_were_turned(self) -> None:
         # A new session may be another camera, or this one moved by hand
         # or by the vendor app: no slack on the first press (#203).
         import tkinter as tk
@@ -1550,13 +1550,13 @@ class WindowTests(unittest.TestCase):
         from mipc_local.app import Viewer
 
         class Fake:
-            def __init__(self, host, username, password):
+            def __init__(self, host: str, username: str, password: str) -> None:
                 self.host = host
 
-            def connect(self):
+            def connect(self) -> str:
                 return "abc"
 
-            def snapshot(self):
+            def snapshot(self) -> bytes:
                 return tiny_jpeg()
 
         root = tk.Tk()

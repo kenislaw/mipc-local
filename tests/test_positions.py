@@ -4,6 +4,7 @@ import re
 import tempfile
 import tkinter as tk
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from tkinter import ttk
 from unittest import mock
@@ -663,6 +664,56 @@ class ViewerPositionTests(unittest.TestCase):
         self._calibrated_right()
         self.assertLessEqual(abs(self.camera.at[0] - 350), 40)
 
+    def test_a_long_go_is_not_judged_still_by_a_match_past_the_search(self) -> None:
+        # 250 steps at 0.3 thumbnail px each are 75 px, past the search: a
+        # "trusted" match of no shift between two views that do not
+        # overlap must not undo the meter's verdict and lose the count
+        # (#222).
+        self.viewer._view_scale = (-0.3, 0.3)
+        # With a motor speed a Go is one move, not 125-step parts.
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._aim.far = (700, None)
+        self.viewer._aim.at = (300, 100)
+        self.camera.at = (300, 100)
+        self.viewer._spots = {1: (550, 100)}
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._shift_from = lambda _before: (0, 0, 1.0, 10.0)
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertNotIn("did not move", self.viewer.status.get())
+        self.assertEqual(self.viewer._aim.at, (550, 100))
+
+    def test_a_long_go_the_meter_missed_is_confirmed_by_the_match(self) -> None:
+        # Past the search a match may still confirm a move the meter did
+        # not see (a plain ceiling, 20:01:28 on 2026-12-08); it only may
+        # not deny one (#223 review).
+        self.viewer._view_scale = (-0.3, 0.3)
+        self.viewer._speed = (54.0, 28.7)
+        self.viewer._aim.far = (700, None)
+        self.viewer._aim.at = (300, 100)
+        self.camera.at = (300, 100)
+        self.viewer._spots = {1: (550, 100)}
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.camera.motion = lambda: 0
+        self.viewer._shift_from = lambda _before: (50, 0, 1.0, 10.0)
+        self.viewer.go_position(1)
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertNotIn("did not move", self.viewer.status.get())
+        self.assertEqual(self.viewer._aim.at, (550, 100))
+
+    def test_a_seek_past_the_reach_still_counts_a_plain_view(self) -> None:
+        # A scale large enough to put the sweep's own steps past the reach
+        # must not take the plain-view rescue from Measure range (#223).
+        self._plain_below(60)
+        self.viewer._view_scale = (-1.5, 1.5)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.measure_range()
+        self.drain(limit=5000)
+        self._calibrated_right()
+
     def _stall_in_seek(self, seconds: float) -> None:
         self.viewer._frame_at = self.clock
         self.viewer._aim.far = (500, 150)
@@ -680,7 +731,8 @@ class ViewerPositionTests(unittest.TestCase):
         self._stall_in_seek(2.0)
         self._calibrated_right()
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
-        self.assertNotIn("end RuntimeError", log)
+        # No route end at all: the stall is waited out (#219 review).
+        self.assertNotRegex(log, r"\d end ")
 
     def _stall_at_the_right_stop(self, into: float, seconds: float) -> None:
         blocked: list[float] = []
@@ -1206,7 +1258,13 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._last_frame = self.camera.frame()
         self.assertTrue(self.viewer._shows_step({"before": before, "step": (40, 0)}))
         self.assertFalse(self.viewer._shows_step({"before": before, "step": (300, 0)}))
-        # 120 tilt steps are 24 px, past the 20 the search trusts.
+        # Tilt: 15 steps show; 120 steps are 24 px, past the 20 the search
+        # trusts, so even a real tilt shift does not count.
+        self.viewer._last_frame = self.camera.frame()
+        before = self.viewer._live_thumb()
+        self.camera.at = (self.camera.at[0], self.camera.at[1] + 15)
+        self.viewer._last_frame = self.camera.frame()
+        self.assertTrue(self.viewer._shows_step({"before": before, "step": (0, 15)}))
         self.assertFalse(self.viewer._shows_step({"before": before, "step": (0, 120)}))
 
     def test_a_move_with_no_picture_waits_the_motor_alone(self) -> None:
@@ -1214,7 +1272,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.far = (700, None)
         self.viewer._aim.at = (300, 100)
         self.camera.at = (300, 100)
-        self.viewer._speed = (43.15, 28.62)
+        # At the cap, where the least wait with a picture adds the lag.
+        self.viewer._speed = (70.0, 28.62)
         self.viewer._spots = {1: (50, 100)}
         self.live = False
         self.viewer._frame_at = -100.0
@@ -1222,7 +1281,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain(until=lambda: self.viewer._route is None)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         took = float(re.search(r"settled moved=True .*took=([0-9.]+)s", log).group(1))
-        self.assertLess(took, 250 / 43.15 + 0.5 + 0.3)
+        self.assertLess(took, 250 / 70 + 0.5 + 0.3)
 
     def test_a_learned_pan_speed_never_passes_the_cap(self) -> None:
         from mipc_local.app import PAN_MOST
@@ -2298,13 +2357,13 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._route = None
 
     def test_a_tilt_beyond_the_search_or_no_speed_logs_nothing(self) -> None:
-        # 110 tilt steps are 22 thumbnail px: past the search's reach,
-        # though the pictures still overlap by more than half.
+        # 130 tilt steps are 26 thumbnail px: past the 24 the search
+        # reaches, though the pictures still overlap by more than half.
         self._rested()
         self.viewer._aim.at = (300, 50)
         self.camera.at = (300, 50)
         self.viewer._last_frame = self.camera.frame()
-        self.viewer.nudge(0, 110)
+        self.viewer.nudge(0, 130)
         self.drain()
         self.assertEqual(self._hands_log(), [])
         # No motor speed: nothing says when the camera is at rest.
@@ -2337,7 +2396,7 @@ class ViewerPositionTests(unittest.TestCase):
         real = self.viewer._camera_call
         clicked = []
 
-        def call(fn):
+        def call(fn: Callable[[], object]) -> object:
             value = real(fn)
             if self.viewer._route is not None and not clicked:
                 clicked.append(True)
