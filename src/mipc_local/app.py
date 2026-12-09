@@ -5664,7 +5664,7 @@ class Viewer:
             self._route_pct = self._route_meter.read(
                 data, time.monotonic(), width, height
             )
-        if self._lead.active():
+        if self._lead.leading():
             # How far the camera's own picture shows the pressed turn.
             self._lead.look(thumb(data, width, height), self._now())
         self._motion_box = self._motion.box

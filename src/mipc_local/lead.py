@@ -11,6 +11,11 @@ the presses were sent on only. The lead therefore never waits for a
 fixed lag, and never runs past what the camera did. A move that the
 picture never shows (a stop, a lost picture) stops leading
 ``LEAD_MAX_S`` after it should have ended.
+
+A press turns 0.8 to 1.3 times its guess, so the picture is also looked
+for past the path's end. When the lead ends, what is left between the
+shown picture and the camera's, short of the end or past it, is glided
+out over ``GLIDE_S``, not jumped (#230).
 """
 
 from __future__ import annotations
@@ -41,6 +46,17 @@ SEEN_HOLD_S = 0.5
 # a newer anchor once the picture is part way: two thumbnails shifted
 # much more no longer overlap enough to compare (vision.MIN_OVERLAP).
 REACH_PX = 40.0
+# What the lead still adds when it ends is taken out this smoothly, not in
+# one frame: the camera's picture rarely lands exactly where the press
+# said (#230).
+GLIDE_S = 0.35
+# How far past the path's end the picture is looked for: a part of the
+# path, and at least this many thumbnail pixels.
+PAST_PART = 0.4
+PAST_LEAST = 1.5
+# A picture at the end must stay there this long before the lead ends:
+# the first frame that shows the turn is often blurred part way (#230).
+DONE_HOLD_S = 0.15
 
 Shift = tuple[float, float]
 
@@ -68,6 +84,12 @@ class _Move:
         return max(0.0, done - self.cut)
 
 
+def _ease(part: float) -> float:
+    """0 to 1: fast at first, gentle at the end."""
+    part = min(1.0, max(0.0, part))
+    return 1 - (1 - part) ** 3
+
+
 class Lead:
     """The shift, in thumbnail pixels, to move the shown picture by."""
 
@@ -75,6 +97,12 @@ class Lead:
         self.clear()
 
     def clear(self) -> None:
+        """Back to the camera's picture at once: no lead, no glide."""
+        self.glide_from: Shift = (0.0, 0.0)
+        self.glide_at = -math.inf
+        self._forget()
+
+    def _forget(self) -> None:
         self.moves: list[_Move] = []
         # The picture where the path starts.
         self.anchor: Image.Image | None = None
@@ -83,13 +111,57 @@ class Lead:
         # that last grew.
         self.seen = 0.0
         self.seen_at = 0.0
+        # How far past the path's end the picture is, along the last move.
+        self.past = 0.0
 
     def active(self) -> bool:
+        """Whether the shown picture is moved: leading or gliding."""
+        return bool(self.moves) or self.glide_from != (0.0, 0.0)
+
+    def leading(self) -> bool:
+        """Whether a press's turn is still being looked for."""
         return bool(self.moves)
 
     def turning(self, now: float) -> bool:
-        """Whether the motor is still turning the path, by its speed."""
-        return self._sent(now) < self._total() - 1e-9
+        """Whether the shown picture still slides: the motor's turn by its
+        speed, or a glide."""
+        return self._sent(now) < self._total() - 1e-9 or now - self.glide_at < GLIDE_S
+
+    def _glide_now(self, now: float) -> Shift:
+        if self.glide_from == (0.0, 0.0):
+            return (0.0, 0.0)
+        part = (now - self.glide_at) / GLIDE_S
+        if part >= 1 - 1e-9:
+            self.glide_from = (0.0, 0.0)
+            return (0.0, 0.0)
+        keep = 1 - _ease(part)
+        return (self.glide_from[0] * keep, self.glide_from[1] * keep)
+
+    def _lead_now(self, now: float) -> Shift:
+        if not self.moves:
+            return (0.0, 0.0)
+        to = self._point(self._sent(now))
+        at = self._beyond(self.seen + self.past)
+        return (to[0] - at[0], to[1] - at[1])
+
+    def _beyond(self, length: float) -> Shift:
+        """The point this far along the path, carried on past its end
+        along the last move."""
+        total = self._total()
+        end = self._point(min(length, total))
+        if length <= total:
+            return end
+        last = self.moves[-1]
+        over = length - total
+        return (end[0] + last.dx / last.size * over, end[1] + last.dy / last.size * over)
+
+    def _end(self, now: float) -> None:
+        """The lead is over: what it still adds is glided out (#230)."""
+        lead = self._lead_now(now)
+        glide = self._glide_now(now)
+        self.glide_from = (lead[0] + glide[0], lead[1] + glide[1])
+        self.glide_at = now
+        self._forget()
 
     def press(
         self,
@@ -155,6 +227,7 @@ class Lead:
         self.anchor = live
         self.seen = 0.0
         self.seen_at = 0.0
+        self.past = 0.0
 
     def ahead(self, now: float) -> Shift:
         """The shift to add to the shown picture now."""
@@ -164,15 +237,13 @@ class Lead:
                 break
             # The picture never showed this move: stop leading it.
             if len(self.moves) == 1 or self.live is None:
-                self.clear()
+                self._end(now)
                 break
             self.seen = max(self.seen, first.left)
             self._rebase(self.live)
-        if not self.moves:
-            return (0.0, 0.0)
-        to = self._point(self._sent(now))
-        at = self._point(self.seen)
-        return (to[0] - at[0], to[1] - at[1])
+        lead = self._lead_now(now)
+        glide = self._glide_now(now)
+        return (lead[0] + glide[0], lead[1] + glide[1])
 
     def look(self, live: Image.Image, now: float) -> None:
         """Measure how far along the path the camera's picture is."""
@@ -180,13 +251,14 @@ class Lead:
         if not self.moves or self.anchor is None:
             return
         total = self._total()
-        here = self._point(self.seen)
+        here = self._beyond(self.seen + self.past)
         still = _cost(self.anchor, live, round(here[0]), round(here[1]))
         best: tuple[float, tuple[int, int]] | None = None
         tried: set[tuple[int, int]] = set()
-        count = int((total - self.seen) / LOOK_STEP) + 1
-        for length in [self.seen + LOOK_STEP * i for i in range(count)] + [total]:
-            point = self._point(length)
+        reach = total + max(PAST_LEAST, PAST_PART * total)
+        count = int((reach - self.seen) / LOOK_STEP) + 1
+        for length in [self.seen + LOOK_STEP * i for i in range(count)] + [reach]:
+            point = self._beyond(length)
             key = (round(point[0]), round(point[1]))
             if key in tried:
                 continue
@@ -202,8 +274,17 @@ class Lead:
             fine = subpixel(self.anchor, live, *best[1]) or best[1]
             # Only forward: the camera does not turn back along the path.
             further = self._nearest(*fine)
-            if further > self.seen + 0.1:
+            past = 0.0
+            if further >= total - 1e-9:
+                last = self.moves[-1]
+                end = self._point(total)
+                past = (
+                    (fine[0] - end[0]) * last.dx + (fine[1] - end[1]) * last.dy
+                ) / last.size
+                past = min(max(0.0, past), reach - total)
+            if further + past > self.seen + self.past + 0.1:
                 self.seen = further
+                self.past = past
                 self.seen_at = now
         first = self.moves[0]
         stopped = (
@@ -216,13 +297,14 @@ class Lead:
         if stopped:
             # The camera turned less than sent: the picture is where it is.
             if len(self.moves) == 1:
-                self.clear()
+                self._end(now)
                 return
             self.seen = max(self.seen, first.left)
             self._rebase(live)
         elif self.seen >= first.left - DONE_PX and self._sent(now) >= first.left - 1e-9:
             if len(self.moves) == 1:
-                self.clear()
+                if now - self.seen_at >= DONE_HOLD_S:
+                    self._end(now)
                 return
             self.seen = max(self.seen, first.left)
             self._rebase(live)

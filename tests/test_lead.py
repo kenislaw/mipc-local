@@ -1,12 +1,14 @@
 import unittest
 
-from mipc_local.lead import LEAD_MAX_S, SEEN_HOLD_S, Lead
+from mipc_local.lead import DONE_HOLD_S, GLIDE_S, LEAD_MAX_S, SEEN_HOLD_S, Lead
 
 from test_vision import view
 
 # In view(), 5 world px are one thumbnail px: a view 30 px right shows
 # the picture 6 thumbnail px left.
 BASE = (300, 120)
+# Just past the hold a picture at the end must stay for.
+HOLD = DONE_HOLD_S + 0.01
 
 
 class LeadTests(unittest.TestCase):
@@ -28,10 +30,16 @@ class LeadTests(unittest.TestCase):
         for now in (10.3, 10.6, 11.0):
             self.lead.look(self.base, now)
             self.assertAlmostEqual(self.ahead_x(now), -6.0, delta=0.01)
-        # It shows the turn: the lead is taken back, all of it.
+        # It shows the turn: the lead is taken back, all of it, once the
+        # picture stays there (a first frame may be blurred part way).
         self.lead.look(view(330, 120), 11.2)
+        self.assertTrue(self.lead.leading())
+        self.assertAlmostEqual(self.ahead_x(11.2), 0.0, delta=0.4)
+        self.lead.look(view(330, 120), 11.2 + HOLD)
+        self.assertFalse(self.lead.leading())
+        self.assertAlmostEqual(self.ahead_x(11.2 + HOLD), 0.0, delta=0.4)
+        self.assertEqual(self.lead.ahead(11.2 + HOLD + GLIDE_S), (0.0, 0.0))
         self.assertFalse(self.lead.active())
-        self.assertEqual(self.lead.ahead(11.2), (0.0, 0.0))
 
     def test_a_turn_shown_in_part_is_taken_back_that_far(self) -> None:
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
@@ -49,7 +57,12 @@ class LeadTests(unittest.TestCase):
             self.lead.look(self.base, now)
             self.assertTrue(self.lead.active())
         self.assertAlmostEqual(self.ahead_x(0.1 + LEAD_MAX_S - 0.01), -6.0, delta=0.01)
-        self.assertEqual(self.lead.ahead(0.1 + LEAD_MAX_S + 0.01), (0.0, 0.0))
+        # It stops leading, and the shown picture glides back, not jumps.
+        end = 0.1 + LEAD_MAX_S + 0.01
+        self.assertAlmostEqual(self.ahead_x(end), -6.0, delta=0.01)
+        self.assertFalse(self.lead.leading())
+        self.assertTrue(-6.0 < self.ahead_x(end + GLIDE_S / 2) < 0.0)
+        self.assertEqual(self.lead.ahead(end + GLIDE_S), (0.0, 0.0))
         self.assertFalse(self.lead.active())
 
     def test_a_picture_turned_the_other_way_is_not_the_turn(self) -> None:
@@ -70,7 +83,8 @@ class LeadTests(unittest.TestCase):
         self.assertAlmostEqual(x, 0.0, delta=0.4)
         self.assertAlmostEqual(y, -4.0, delta=0.4)
         self.lead.look(view(330, 140), 1.2)
-        self.assertFalse(self.lead.active())
+        self.lead.look(view(330, 140), 1.2 + HOLD)
+        self.assertFalse(self.lead.leading())
 
     def test_a_press_with_no_picture_or_no_turn_is_not_led(self) -> None:
         self.lead.press(0.0, 0.1, (-6.0, 0.0), None)
@@ -88,7 +102,8 @@ class LeadTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     self.ahead_x(1.0 + 0.1 * k), -60.0 + 6.0 * k, delta=1.0
                 )
-        self.assertFalse(self.lead.active())
+        self.lead.look(view(600, 120), 2.0 + HOLD)
+        self.assertFalse(self.lead.leading())
 
     def test_leaving_the_start_takes_a_clear_match(self) -> None:
         from unittest import mock
@@ -121,7 +136,10 @@ class LeadTests(unittest.TestCase):
         self.lead.look(short, 1.3)
         self.assertTrue(self.lead.active())
         self.lead.look(short, 1.0 + SEEN_HOLD_S)
-        self.assertFalse(self.lead.active())
+        self.assertFalse(self.lead.leading())
+        # What it led too far is glided out from there.
+        self.assertAlmostEqual(self.ahead_x(1.0 + SEEN_HOLD_S), -2.0, delta=0.4)
+        self.assertEqual(self.lead.ahead(1.0 + SEEN_HOLD_S + GLIDE_S), (0.0, 0.0))
 
     def test_a_turn_shown_less_than_half_way_keeps_its_lead(self) -> None:
         # A long turn's first frames may match nothing for a moment: a
@@ -132,6 +150,32 @@ class LeadTests(unittest.TestCase):
         self.lead.look(third, 1.0)
         self.lead.look(third, 1.0 + SEEN_HOLD_S + 0.1)
         self.assertTrue(self.lead.active())
+
+    def test_a_turn_past_its_guess_lands_where_the_shown_picture_went(self) -> None:
+        # The camera turned 8 thumbnail px for a guess of 6: the shown
+        # picture stays where it went, then glides the 2 px on (#230).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        far = view(340, 120)
+        self.lead.look(far, 1.0)
+        self.assertAlmostEqual(self.ahead_x(1.0), 2.0, delta=0.4)
+        self.lead.look(far, 1.0 + HOLD)
+        self.assertFalse(self.lead.leading())
+        shown = [self.ahead_x(1.0 + HOLD + GLIDE_S * i / 10) for i in range(11)]
+        self.assertAlmostEqual(shown[0], 2.0, delta=0.4)
+        self.assertEqual(shown[-1], 0.0)
+        # Each frame moves it less than the one before: no jump at the end.
+        steps = [a - b for a, b in zip(shown, shown[1:])]
+        self.assertTrue(all(step >= 0 for step in steps))
+        self.assertEqual(steps, sorted(steps, reverse=True))
+        self.assertFalse(self.lead.active())
+
+    def test_clear_drops_a_glide_at_once(self) -> None:
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        self.lead.ahead(0.1 + LEAD_MAX_S + 0.01)
+        self.assertTrue(self.lead.active())
+        self.lead.clear()
+        self.assertFalse(self.lead.active())
+        self.assertEqual(self.lead.ahead(0.1 + LEAD_MAX_S + 0.02), (0.0, 0.0))
 
 
 if __name__ == "__main__":
