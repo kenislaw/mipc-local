@@ -217,19 +217,21 @@ def move_step(data: dict) -> int:
     return int(value)
 
 
-def pan_range(data: dict) -> tuple[int, int] | None:
-    """The far stops calibration found, in steps from the corner."""
+def pan_range(data: dict) -> tuple[int, None] | None:
+    """The right stop calibration found, in steps from the left one.
+
+    No tilt top: the ball camera has none to find, and the tops saved
+    before were each found wrong (#205). An old [pan, tilt] keeps its pan.
+    """
     from mipc_local.aim import LIMIT
 
     value = data.get("pan_range")
-    if not isinstance(value, list) or len(value) != 2:
+    if not isinstance(value, list) or len(value) not in (1, 2):
         return None
-    if not all(
-        isinstance(n, int) and not isinstance(n, bool) and 0 < n <= LIMIT
-        for n in value
-    ):
+    pan = value[0]
+    if not isinstance(pan, int) or isinstance(pan, bool) or not 0 < pan <= LIMIT:
         return None
-    return (value[0], value[1])
+    return (pan, None)
 
 
 def view_scale(data: dict) -> tuple[float, float] | None:
@@ -313,7 +315,7 @@ def load_config(path) -> dict:
         loaded["move_step"] = move_step(data)
     far = pan_range(data)
     if far is not None:
-        loaded["pan_range"] = list(far)
+        loaded["pan_range"] = [far[0]]
     scale = view_scale(data)
     if scale is not None:
         loaded["view_scale"] = list(scale)
@@ -434,9 +436,9 @@ def save_config(
     if far is None:
         far = pan_range(previous)
     else:
-        far = pan_range({"pan_range": list(far)})
+        far = pan_range({"pan_range": [far[0]]})
     if far is not None:
-        payload["pan_range"] = list(far)
+        payload["pan_range"] = [far[0]]
     if scale is None:
         scale = view_scale(previous)
     else:

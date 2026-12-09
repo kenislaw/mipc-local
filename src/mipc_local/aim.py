@@ -49,8 +49,10 @@ class Aim:
 
     def __init__(self) -> None:
         self.at: tuple[int, int] | None = None
-        # The far stops, once calibration has found them.
-        self.far: tuple[int, int] | None = None
+        # The far stops, once calibration has found them. A ball camera
+        # has no top stop to find: tilt is None, counted up from the
+        # bottom without a limit (#205).
+        self.far: tuple[int, int | None] | None = None
 
     def home(self) -> None:
         self.at = (0, 0)
@@ -66,5 +68,6 @@ class Aim:
         y = max(0, self.at[1] + dy)
         if self.far is not None:
             x = min(x, self.far[0])
-            y = min(y, self.far[1])
+            if self.far[1] is not None:
+                y = min(y, self.far[1])
         self.at = (x, y)

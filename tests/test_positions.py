@@ -171,7 +171,8 @@ class AimTests(unittest.TestCase):
             loaded = load_config(file)
             self.assertEqual(stored_spots(loaded), {1: (100, 0), 4: (300, 45)})
             self.assertEqual(loaded["move_step"], 40)
-            self.assertEqual(loaded["pan_range"], [700, 200])
+            # The tilt top is not kept: a ball camera has none (#205).
+            self.assertEqual(loaded["pan_range"], [700])
         bad = {"positions": {
             "1": [1, 2], "0": [1, 1], "5": [1, 1], "x": [1, 1], "2": [-1, 3],
             "3": [True, 1], "4": [1, 2, 3],
@@ -183,13 +184,14 @@ class AimTests(unittest.TestCase):
         self.assertEqual(move_step({}), 20)
         self.assertEqual(move_step({"move_step": 40}), 40)
         self.assertEqual(move_step({"move_step": True}), 20)
-        self.assertEqual(pan_range({"pan_range": [700, 200]}), (700, 200))
+        self.assertEqual(pan_range({"pan_range": [700, 200]}), (700, None))
+        self.assertEqual(pan_range({"pan_range": [700]}), (700, None))
         from mipc_local.config import view_scale
 
         self.assertEqual(view_scale({"view_scale": [-0.2, 0.25]}), (-0.2, 0.25))
         for bad_scale in ([0, 1], [9, 1], [True, 1], [1], "x", [0.01, 1]):
             self.assertIsNone(view_scale({"view_scale": bad_scale}))
-        for bad_range in ([0, 5], [1], [True, 3], "x"):
+        for bad_range in ([0, 5], [], [1, 2, 3], [True, 3], "x"):
             self.assertIsNone(pan_range({"pan_range": bad_range}))
 
 
@@ -520,21 +522,24 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._frame_at = self.clock
         self.viewer.calibrate()
         self.drain()
+        from mipc_local.aim import HOME_RAISE
+
         far = self.viewer._aim.far
-        # Within one small step of the real stops (700, 200).
-        # Within half a small step of the real stops (700, 200).
+        # Within one small step of the real right stop, 700. No tilt top:
+        # a ball camera has none to find (#205).
         self.assertLessEqual(abs(far[0] - 700), 20)
-        self.assertLessEqual(abs(far[1] - 200), 8)
+        self.assertIsNone(far[1])
         self.assertTrue(self.viewer.status.get().startswith("Calibrated: pan 0 to"))
         self.assertLessEqual(abs(self.camera.at[0] - 350), 40)
-        self.assertLessEqual(abs(self.camera.at[1] - 100), 15)
+        self.assertEqual(self.camera.at[1], HOME_RAISE)
+        self.assertEqual(self.viewer._aim.at, self.camera.at)
         self.assertEqual(
-            json.loads(self.file.read_text(encoding="utf-8"))["pan_range"], list(far)
+            json.loads(self.file.read_text(encoding="utf-8"))["pan_range"], [far[0]]
         )
-        # The count now stops at the far end too.
-        self.viewer._aim.at = far
+        # The count stops at the right stop, and only there.
+        self.viewer._aim.at = (far[0], 10)
         self.viewer._aim.add(500, 500)
-        self.assertEqual(self.viewer._aim.at, far)
+        self.assertEqual(self.viewer._aim.at, (far[0], 510))
 
     def test_calibrate_pans_where_a_pan_shows(self) -> None:
         # The owner's run: at the corner the camera looks down at the
@@ -547,10 +552,8 @@ class ViewerPositionTests(unittest.TestCase):
         far = self.viewer._aim.far
         self.assertIsNotNone(far, self.viewer.status.get())
         self.assertLessEqual(abs(far[0] - 700), 20)
-        self.assertLessEqual(abs(far[1] - 200), 8)
-        self.assertTrue(self.viewer.status.get().startswith("Calibrated"))
+        self._calibrated_right()
         self.assertLessEqual(abs(self.camera.at[0] - 350), 40)
-        self.assertLessEqual(abs(self.camera.at[1] - 100), 15)
 
     def test_a_lagging_picture_does_not_fake_the_corner(self) -> None:
         from mipc_local.aim import HOME_RAISE
@@ -564,7 +567,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._frame_at = self.clock
         self.viewer._aim.far = (500, 150)
         self.viewer.calibrate()
-        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["item"] == "seek_up")
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["item"] == "seek_left")
         self.live = False
         self.viewer._frame_at = -100.0
         self.drain()
@@ -635,7 +638,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._frame_at = self.clock
         self.viewer._aim.far = (500, 150)
         self.viewer.calibrate()
-        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["item"] == "seek_up")
+        self.drain(until=lambda: self.viewer._route is not None and self.viewer._route["item"] == "seek_left")
         self.viewer._spots = {1: (40, 0)}
         self.viewer.go_position(1)
         self.assertEqual(self.viewer._aim.far, (500, 150))
@@ -644,15 +647,22 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.go_home()
         self.assertIn("run Calibrate first", self.viewer.status.get())
         self.assertEqual(self.camera.calls, [])
-        self.viewer._aim.far = (700, 200)
+        from mipc_local.aim import HOME_RAISE
+
+        self.viewer._aim.far = (700, None)
         self.viewer.go_home()
         self.drain()
-        self.assertEqual(self.camera.at, (350, 100))
+        self.assertEqual(self.camera.at, (350, HOME_RAISE))
         # The range alone, with no measured speed: still split (#167).
         self.assertTrue(
             all(abs(c[1]) <= STEP_X and abs(c[2]) <= STEP_Y for c in self.camera.calls)
         )
-        self.assertEqual(self.viewer.status.get(), "At home, the middle of the range")
+        self.assertEqual(self.viewer.status.get(), "At home, the middle of the pan range")
+        # With positions stored, at their height: where the room shows.
+        self.viewer._spots = {1: (100, 30), 2: (600, 40)}
+        self.viewer.go_home()
+        self.drain()
+        self.assertEqual(self.camera.at, (350, 40))
 
     def test_restart_asks_then_forgets_the_aim(self) -> None:
         self.camera.restarts = 0
@@ -689,6 +699,22 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer.restart_camera()
         self.assertIn("Restart sent", self.viewer.status.get())
 
+    def test_a_short_way_down_keeps_the_tilt_scale(self) -> None:
+        # Starting low, the way down is two steps, the first a part step:
+        # too few to size a tilt step (#206 review: 0.80 against 1.2). The
+        # scale learned before stays, and the new pan scale is kept.
+        self.camera = Camera(at=(420, 25))
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.5, 0.25)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain()
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        kx, ky = self.viewer._view_scale
+        self.assertAlmostEqual(kx, -0.2, delta=0.04)
+        self.assertEqual(ky, 0.25)
+
     def test_calibrate_learns_how_far_a_step_moves_the_picture(self) -> None:
         self.viewer._last_frame = self.camera.frame()
         self.viewer._frame_at = self.clock
@@ -721,10 +747,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._frame_at = self.clock
         self.viewer.calibrate()
         self.drain()
-        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
-        far = self.viewer._aim.far
-        self.assertLessEqual(abs(far[0] - 700), 20)
-        self.assertLessEqual(abs(far[1] - 200), 8)
+        self._calibrated_right()
+        self.assertLessEqual(abs(self.viewer._aim.far[0] - 700), 20)
 
     def test_one_wrong_match_moves_the_range_less_than_a_step(self) -> None:
         from mipc_local.app import Viewer
@@ -1427,31 +1451,36 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         self.assertEqual(self.camera.at, (20, 0))
 
-    def _plain_above(self, top: int) -> None:
-        """Above tilt ``top`` the view is plain, as the owner's ceiling:
-        a turn changes 15 % of the picture and matches loosely (#192)."""
+    def _plain_below(self, height: int) -> None:
+        """Below tilt ``height`` the view is plain (a desk, a floor): a
+        turn changes 15 % of the picture and matches loosely (#192)."""
         motion = self.camera.motion
-        self.camera.motion = lambda: min(motion(), 15) if self.camera.at[1] > top else motion()
+        self.camera.motion = lambda: min(motion(), 15) if self.camera.at[1] < height else motion()
         real = self.viewer._shift_from
 
         def loose(before):
             found = real(before)
-            if found is None or self.camera.at[1] <= top:
+            if found is None or self.camera.at[1] >= height:
                 return found
             dx, dy, _cost, still = found
             return dx, dy, 0.8 * still, still
 
         self.viewer._shift_from = loose
 
-    def test_a_plain_view_at_the_top_still_counts_the_steps(self) -> None:
-        self._plain_above(140)
+    def _calibrated_right(self) -> None:
+        """Calibrate finished, the tilt count where the camera is: the
+        bottom stop was found where it is, not a step early (#205)."""
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        self.assertEqual(self.viewer._aim.at, self.camera.at)
+        self.assertIsNone(self.viewer._aim.far[1])
+
+    def test_a_plain_view_low_down_still_counts_the_steps(self) -> None:
+        self._plain_below(60)
         self.viewer._last_frame = self.camera.frame()
         self.viewer._frame_at = self.clock
         self.viewer.calibrate()
         self.drain(limit=5000)
-        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
-        # The real stop is 200: a range of 140-odd clamps every count above it.
-        self.assertLessEqual(abs(self.viewer._aim.far[1] - 200), 8)
+        self._calibrated_right()
 
     def test_a_shift_agrees_only_with_steps_like_it(self) -> None:
         from mipc_local.app import Viewer
@@ -1579,22 +1608,103 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.camera.at, (300, 140))
         self.assertEqual(self.nudges(), 1)
 
+    def test_a_real_step_with_junk_across_the_axis_counts(self) -> None:
+        # 18:05, 5th step up (#205): a plain view matched loosely, the tilt
+        # like the sweep's own steps, the pan shift junk. The recording
+        # shows a full step; dropping it ends the sweep a step early.
+        self._plain_below(60)
+        loose = self.viewer._shift_from
+
+        def junk_across(before):
+            found = loose(before)
+            if found is None or self.camera.at[1] >= 60 or found[2] < 0.7 * found[3]:
+                return found
+            return 38, found[1], found[2], found[3]
+
+        self.viewer._shift_from = junk_across
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain(limit=5000)
+        self._calibrated_right()
+
+    def _ceiling_above(self, height: int) -> None:
+        """Above ``height`` the camera looks at a plain ceiling: a pan
+        there changes a fifth of the picture and matches as junk (#205)."""
+        motion = self.camera.motion
+        last = {"pan": False}
+        turn = self.camera.nudge
+
+        def nudge(x, y):
+            last["pan"] = x != 0 and y == 0
+            turn(x, y)
+
+        self.camera.nudge = nudge
+        self.camera.motion = (
+            lambda: min(motion(), 20) if last["pan"] and self.camera.at[1] > height else motion()
+        )
+        real = self.viewer._shift_from
+
+        def plain(before):
+            found = real(before)
+            if found is None or not last["pan"] or self.camera.at[1] <= height:
+                return found
+            return 3, 3, 36.0, 37.5
+
+        self.viewer._shift_from = plain
+
+    def test_the_stops_are_sought_where_the_positions_look(self) -> None:
+        # A plain ceiling from tilt 50 up: there both pan steps read as no
+        # move, and Calibrate failed (#205). The stored positions look at
+        # the room.
+        self._ceiling_above(50)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.calibrate()
+        self.drain(limit=5000)
+        self.assertNotIn("Calibrated", self.viewer.status.get())
+        self.viewer._spots = {1: (100, 30), 2: (300, 45), 3: (500, 40)}
+        self.viewer.calibrate()
+        self.drain(limit=5000)
+        self._calibrated_right()
+        self.assertLessEqual(abs(self.viewer._aim.far[0] - 700), 20)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        # The highest of them: low down is the desk (#206 review).
+        self.assertIn("seek_left step=(-40, 0) aim=None pos=[None, 45]", log)
+        # Home is at the same height.
+        self.assertEqual(self.camera.at[1], 45)
+
+    def test_find_corner_raises_to_where_the_positions_look(self) -> None:
+        from mipc_local.aim import HOME_RAISE
+
+        self.viewer._spots = {1: (100, 30), 2: (300, 40)}
+        self.viewer._aim.far = (700, 200)
+        self.corner()
+        self.assertEqual(self.viewer._aim.at, (0, 40))
+        self.assertEqual(self.camera.at, (0, 40))
+        self.viewer._spots = {}
+        self.viewer._aim.far = None
+        self.corner()
+        self.assertEqual(self.camera.at, (0, HOME_RAISE))
+
     def test_noise_at_a_plain_stop_is_not_a_step(self) -> None:
         # Noise on a plain view at the stop (#194 review): the tilt shift
-        # happens to agree with the sweep, but the pan shift is random,
-        # or the match is barely better than no shift at all.
-        for off_axis, share in ((23, 0.85), (0, 0.95)):
+        # happens to agree with the sweep, with a random pan shift, but
+        # the match is barely better than no shift: the reviewer's noise
+        # never matched better than 0.908 of it.
+        for off_axis, share in ((23, 0.92), (0, 0.95)):
             with self.subTest(off_axis=off_axis, share=share):
                 # A fresh window and camera for each kind of noise.
                 self.tearDown()
                 self.setUp()
-                self._plain_above(140)
+                self._plain_below(60)
                 real = self.viewer._shift_from
 
                 def noisy(before, real=real, off_axis=off_axis, share=share):
                     found = real(before)
                     route = self.viewer._route
-                    if found is None or self.camera.at[1] < 200 or not route["shifts"]:
+                    # At the bottom stop, where noise matches as it may.
+                    if found is None or self.camera.at[1] > 0 or not route.get("shifts"):
                         return found
                     shifts = sorted(route["shifts"])
                     still = found[3] + 10
@@ -1605,8 +1715,7 @@ class ViewerPositionTests(unittest.TestCase):
                 self.viewer._frame_at = self.clock
                 self.viewer.calibrate()
                 self.drain(limit=5000)
-                self.assertIsNotNone(self.viewer._aim.far, self.viewer.status.get())
-                self.assertLessEqual(abs(self.viewer._aim.far[1] - 200), 8)
+                self._calibrated_right()
 
     def test_presses_for_the_old_camera_stay_with_it(self) -> None:
         self._hand()

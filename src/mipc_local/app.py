@@ -719,8 +719,7 @@ MOVED_UNITS = 30
 CORNER_PLAN = ("seek_down", "raise", "seek_left")
 CALIBRATE_PLAN = (
     "seek_down",
-    "seek_up",
-    "tilt_middle",
+    "raise",
     "seek_left",
     "seek_right",
     "middle",
@@ -735,8 +734,11 @@ PAN_SHARE = 30
 MATCH_TRUST = 0.7
 MIN_SHIFT_PX = 2
 # A loose match still counts as a seek step when it costs under this share
-# of no shift, lies along the axis, and agrees with the sweep (#192).
+# of no shift and agrees with the sweep (#192, #205).
 SEEK_LOOSE = 0.9
+# The tilt scale is learned on the way down from at least this many full
+# steps, the first after a turn the other way left out (#206 review).
+DOWN_SCALE_STEPS = 3
 # After Go, small moves until the view matches the one stored: each at
 # most half a full step, and each must bring the view closer.
 FINE_TRIES = 3
@@ -2739,9 +2741,9 @@ class Viewer:
             self.patrol.set(False)
             self._stop_patrol()
         self._route_start(
-            (far[0] // 2, far[1] // 2),
+            (far[0] // 2, self._pan_height(HOME_RAISE)),
             "Going home",
-            "At home, the middle of the range",
+            "At home, the middle of the pan range",
         )
 
     def restart_camera(self) -> None:
@@ -2933,9 +2935,10 @@ class Viewer:
         small steps, each waiting until the picture is still, and the
         seeking ends at the first step that moves nothing:
 
-        "seek_down", "seek_left", "seek_up", "seek_right": small steps
-        toward one stop. Up and right also measure the range.
-        "raise", "tilt_middle", "middle", "target": counted steps out.
+        "seek_down", "seek_left", "seek_right": small steps toward one
+        stop; right also measures the pan range. The ball camera has no
+        top stop to seek: tilt is counted up from the bottom (#205).
+        "raise", "middle", "target": counted steps out.
         "fine": small moves until the view matches the stored one.
         """
         replaced = self._route["going"] if self._route is not None else None
@@ -3098,19 +3101,17 @@ class Viewer:
             route["phase"] = "out"
             pos = self._route_pos(route)
             if item == "raise":
-                far = route["old_far"]
-                lift = far[1] // 2 if far else HOME_RAISE
+                lift = self._pan_height(HOME_RAISE)
                 route["steps"] = steps_to(0, lift)
                 self._route_say(f"{going}: raising the view")
-            elif item == "tilt_middle":
-                route["steps"] = steps_to(0, route["far_y"] // 2 - pos[1])
-                self._route_say(f"{going}: turning to mid tilt")
             elif item == "middle":
-                far = self._aim.far or (0, 0)
-                route["steps"] = steps_to(far[0] // 2 - pos[0], far[1] // 2 - pos[1])
+                far = self._aim.far or (0, None)
+                route["steps"] = steps_to(
+                    far[0] // 2 - pos[0], self._pan_height(HOME_RAISE) - pos[1]
+                )
                 route["there"] = (
-                    f"Calibrated: pan 0 to {far[0]}, tilt 0 to {far[1]} "
-                    "steps. At the middle"
+                    f"Calibrated: pan 0 to {far[0]} steps, tilt counted up "
+                    "from the bottom stop. At the middle"
                 )
                 self._route_say(f"{going}: going to the middle")
             else:
@@ -3123,7 +3124,7 @@ class Viewer:
                     # not into it (#168 review).
                     target = (
                         min(max(target[0], 0), far[0]),
-                        min(max(target[1], 0), far[1]),
+                        max(target[1], 0) if far[1] is None else min(max(target[1], 0), far[1]),
                     )
                 route["aimed"] = target
                 dx = target[0] - at[0]
@@ -3137,6 +3138,23 @@ class Viewer:
                 self._route_say(going)
         self._log_move(f"phase {item}")
         self._route_next(gen)
+
+    def _pan_height(self, otherwise: int) -> int:
+        """The tilt, up from the bottom stop, to look for the left and
+        right stops at, and home.
+
+        A pan shows only where the view has things in it. The owner's
+        ball camera has no top stop to halve a range from; halfway up
+        what it reached looked at a plain ceiling, where both pan steps
+        read as no move and Calibrate failed (#205). The stored positions
+        are where the owner looks at the room: the highest of them, when
+        there are any. Not lower: the first step up from the bottom stop
+        turns only part of a step, and low down is the desk, where a pan
+        does not show either (#135, #206 review).
+        """
+        if not self._spots:
+            return otherwise
+        return max(spot[1] for spot in self._spots.values())
 
     def _keep_matched(self, route: dict) -> str:
         """Keep where the corrections matched as the stored position.
@@ -3385,10 +3403,10 @@ class Viewer:
             elif (
                 phase == "seek"
                 and not moved
+                # Not across the axis too: a real step on the plain ceiling
+                # matched with junk there (18:05, 5th step up, #205). Noise
+                # never matched under 0.908 of no shift (#194 review).
                 and cost < SEEK_LOOSE * still
-                # A turn on one axis does not shift the other; noise on a
-                # plain view shifts both at random (#194 review).
-                and abs(dy if axis == "x" else dx) <= MIN_SHIFT_PX
                 and self._agrees(route["shifts"], dx if axis == "x" else dy)
             ):
                 # A plain view (a ceiling, a wall) changes little of the
@@ -3457,6 +3475,18 @@ class Viewer:
         index = 0 if axis == "x" else 1
         size = CAL_STEP[index]
         self._log_move(f"  stop {item} after {route['count']} moving steps")
+        if item == "seek_down":
+            # The tilt's picture scale, from the way down: there is no top
+            # to sweep up to (#205). Down steps shift the picture up. The
+            # first step turns only part of a step after the camera last
+            # went the other way, so it does not count, and fewer than
+            # DOWN_SCALE_STEPS others keep the scale already learned
+            # (#206 review: 0.80 against 1.2 from a short sweep).
+            down = [-n for n in route["shifts"]][1:]
+            if len(down) >= DOWN_SCALE_STEPS:
+                k = self._sweep_scale(down, size, MAX_DY)
+                if k is not None:
+                    route["k_y"] = k
         if item in ("seek_down", "seek_left"):
             route["pos"][index] = 0
             if None not in route["pos"]:
@@ -3489,12 +3519,16 @@ class Viewer:
         if axis == "y":
             self._route_advance(gen)
             return
-        far = (route["far_x"], route["far_y"])
+        far = (route["far_x"], None)
         self._aim.far = far
         self._aim.at = (route["pos"][0], route["pos"][1])
         scale = None
-        if route.get("k_x") and route.get("k_y"):
-            scale = (route["k_x"], route["k_y"])
+        known = self._view_scale or (None, None)
+        k_x = route.get("k_x") or known[0]
+        k_y = route.get("k_y") or known[1]
+        if k_x and k_y:
+            # One learned now and one from before: neither is dropped.
+            scale = (k_x, k_y)
             self._view_scale = scale
         speed = self._measured_speed(route)
         if speed is not None:
