@@ -3012,6 +3012,7 @@ class ViewerPositionTests(unittest.TestCase):
         before = self.camera.frame()
         self.viewer._frame_at = self.clock
         self.viewer._show_rgb(*before)
+        middle = self._picture_x()
         self.viewer.nudge(20, 0)
         for now in (0.9, 0.97, 1.04):
             self.clock = now
@@ -3028,6 +3029,9 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertFalse(self.viewer._lead.leading())
         self.assertIs(self.viewer._picture, held)
         self.assertIsNone(self.viewer._held)
+        # Shown where it is at once, not slid in from a press away (#243).
+        self.assertEqual(self.viewer._lead.ahead(self.clock), (0.0, 0.0))
+        self.assertAlmostEqual(self._picture_x(), middle, delta=1.5)
 
     def test_a_press_tells_the_lead_when_it_was_sent(self) -> None:
         # The camera turns it once free; the lead folds at the send (#233).

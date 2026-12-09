@@ -3401,8 +3401,11 @@ class Viewer:
         self._lead_place()
         if self._held is not None and not self._lead.leading():
             # The lead ended on its own while the stream was quiet: the
-            # camera's newest picture, not the one before its turn (#240).
+            # camera's newest picture, not the one before its turn (#240),
+            # where it is: what the lead still added would slide it in from
+            # a press away (#243).
             held, self._held = self._held, None
+            self._lead.clear()
             self._present(held)
 
     def _lead_stop(self) -> None:
