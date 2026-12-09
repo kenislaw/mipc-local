@@ -266,25 +266,25 @@ TIPS = {
         "is back, then Find corner. Needs Connect."
     ),
     "Up": (
-        "Tilts the camera up by one Step, set on the slider beside Store. "
+        "Tilts the camera up by one Step, set on the upright slider beside the arrows. "
         "The Up arrow key does the same when no text field has focus. Needs "
         "Connect. A move by hand ends a Go or Patrol on its way."
         + MOVE_NOTE
     ),
     "Down": (
-        "Tilts the camera down by one Step, set on the slider beside Store. "
+        "Tilts the camera down by one Step, set on the upright slider beside the arrows. "
         "The Down arrow key does the same when no text field has focus. "
         "Needs Connect. A move by hand ends a Go or Patrol on its way."
         + MOVE_NOTE
     ),
     "Left": (
-        "Pans the camera left by one Step, set on the slider beside Store. "
+        "Pans the camera left by one Step, set on the upright slider beside the arrows. "
         "The Left arrow key does the same when no text field has focus. "
         "Needs Connect. A move by hand ends a Go or Patrol on its way."
         + MOVE_NOTE
     ),
     "Right": (
-        "Pans the camera right by one Step, set on the slider beside Store. "
+        "Pans the camera right by one Step, set on the upright slider beside the arrows. "
         "The Right arrow key does the same when no text field has focus. "
         "Needs Connect. A move by hand ends a Go or Patrol on its way."
         + MOVE_NOTE
@@ -1505,24 +1505,27 @@ class Viewer:
                 sticky="ew",
             )
             self._tip(button, TIPS[text])
-        # The step, under those four, beside Store and Patrol: a row of its
-        # own would take height from the picture (#213).
-        step = ttk.Frame(spots)
-        step.grid(row=2, column=2, columnspan=2, padx=(8, 2), pady=1, sticky="ew")
-        step.columnconfigure(1, weight=1)
-        shown = ttk.Label(step, textvariable=self.move_step, width=7)
-        shown.grid(row=0, column=0, sticky="w")
+        # The step, upright beside the arrows it sets, up for more: as tall
+        # as the three rows of the pad, so it takes no height from the
+        # picture (#213, #228).
+        step = ttk.Frame(pad)
+        step.grid(row=0, column=3, rowspan=3, padx=(8, 0), pady=2, sticky="ns")
+        step.rowconfigure(1, weight=1)
+        shown = ttk.Label(step, textvariable=self.move_step, width=7, anchor="center")
+        shown.grid(row=0, column=0, sticky="ew")
         # The slider counts places in MOVE_STEPS, so a click in the trough
-        # moves one place, 5 steps.
+        # moves one place, 5 steps. The top is the largest step.
         self._step_slider = ttk.Scale(
             step,
-            from_=0,
-            to=len(MOVE_STEPS) - 1,
+            orient="vertical",
+            from_=len(MOVE_STEPS) - 1,
+            to=0,
+            length=60,
             value=MOVE_STEPS.index(self._step_size()),
             takefocus=0,
             command=self._slide_step,
         )
-        self._step_slider.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self._step_slider.grid(row=1, column=0, sticky="ns", pady=(2, 0))
         # Saved once, when the slider is let go. It never keeps the keys:
         # the arrows move the camera, not the slider.
         self._step_slider.bind("<ButtonRelease>", lambda _event: self._apply_step())
