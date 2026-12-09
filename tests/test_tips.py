@@ -123,5 +123,19 @@ class EveryControlTipTests(unittest.TestCase):
         self.assertGreaterEqual(len(tip_of(viewer._step_slider).text), TIP_MIN)
 
 
+class MoveNoteTests(unittest.TestCase):
+    def test_the_move_note_says_what_the_code_does(self) -> None:
+        # The tip's numbers come from the code: a change there must show
+        # here (#224).
+        from mipc_local.app import DIAGONALS, MOVE_NOTE, PICTURE_LAG_S, SLACK_STEPS, TIPS
+
+        self.assertIn(f"adds {SLACK_STEPS[0]} pan or {SLACK_STEPS[1]} tilt steps", MOVE_NOTE)
+        self.assertIn(f"about {PICTURE_LAG_S} s behind", MOVE_NOTE)
+        for name in ("Up", "Down", "Left", "Right"):
+            self.assertTrue(TIPS[name].endswith(MOVE_NOTE), name)
+        for diagonal in DIAGONALS:
+            self.assertTrue(diagonal[3].endswith(MOVE_NOTE), diagonal[2])
+        self.assertIn("gears' play", TIPS["Go"])
+
 if __name__ == "__main__":
     unittest.main()
