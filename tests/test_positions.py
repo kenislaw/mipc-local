@@ -1479,6 +1479,16 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._arrow(mock.Mock(widget=self.viewer.stage), ARROW_MOVES["Next"])
         self.assertEqual(self.camera.calls, [("nudge", size, -size)])
 
+    def test_the_number_pad_moves_with_num_lock_on(self) -> None:
+        # Tk on Windows calls number pad 7 "7"; its key code is the pad's.
+        size = self.viewer._step_size()
+        self.viewer._aim.at = (300, 100)
+        self.viewer._number_pad(mock.Mock(widget=self.viewer.stage, keycode=0x67))
+        self.assertEqual(self.camera.calls, [("nudge", -size, size)])
+        # The 7 above the letters is not a move.
+        self.assertIsNone(self.viewer._number_pad(mock.Mock(widget=self.viewer.stage, keycode=0x37)))
+        self.assertEqual(len(self.camera.calls), 1)
+
     def test_the_browser_page_moves_diagonally(self) -> None:
         from mipc_local.web import app_page
 
@@ -1508,6 +1518,24 @@ class ViewerPositionTests(unittest.TestCase):
         self.drain()
         self.assertTrue(self.viewer.position_text.get().startswith("Pan 354 · Tilt 100"))
         self.assertIsNone(self.viewer._turn)
+        # A second press while the first still turns starts from where the
+        # readout is, not where the count already is (#208 review).
+        self.viewer._hand_free_at = 0.0
+        start = self.clock
+        self.viewer.nudge(54, 0)
+        self.clock = start + 0.5
+        self.viewer._hand_free_at = 0.0
+        self.viewer.nudge(54, 0)
+        self.viewer._refresh_position()
+        self.assertTrue(self.viewer.position_text.get().startswith("Pan 381 ·"), self.viewer.position_text.get())
+        self.drain()
+        # A failed press loses the aim, and the readout says so.
+        self.camera.fail = True
+        self.viewer._hand_free_at = 0.0
+        self.viewer.nudge(10, 0)
+        self.assertTrue(self.viewer.position_text.get().startswith("Pan ? · Tilt ?"))
+        self.camera.fail = False
+        self.viewer._aim.at = (354, 100)
         # The view's zoom shows too.
         self.viewer._zoom = 2.0
         self.viewer._refresh_position()
@@ -1532,6 +1560,31 @@ class ViewerPositionTests(unittest.TestCase):
         took = self._took("fine")
         self.assertTrue(took and max(took) < 2.0, took)
 
+    def test_each_step_starts_without_an_old_look(self) -> None:
+        # A look from the step before would pass the "same at two looks"
+        # check on the new step's first look (#208 review).
+        self._store_then_slip(3)
+        sent = []
+        real = self.viewer._step_done
+
+        def spy(route):
+            sent.append(route.get("last_look"))
+            return real(route)
+
+        self.viewer._step_done = spy
+        send = self.viewer._route_next
+
+        def stale(gen):
+            # A look left from an earlier step, just as the next is sent.
+            if self.viewer._route is not None and self.viewer._route["phase"] == "fine":
+                self.viewer._route["last_look"] = (9.0, 9.0)
+            send(gen)
+
+        self.viewer._route_next = stale
+        self._go()
+        self.assertTrue(sent)
+        self.assertIsNone(sent[0])
+
     def test_a_picture_still_changing_is_not_done(self) -> None:
         import mipc_local.app as app
 
@@ -1550,8 +1603,9 @@ class ViewerPositionTests(unittest.TestCase):
             self._go()
         self.assertGreaterEqual(min(self._took("fine")), 3.0)
 
-    def test_a_long_move_ends_when_seen_ended(self) -> None:
-        # The camera turns 70 steps a second; Calibrate measured 43 (#207).
+    def test_a_long_move_still_waits_its_motor_time(self) -> None:
+        # Ending a Go's move on the meter alone sent corrections while the
+        # camera still turned (#208 review): it waits the motor time.
         self.camera = Camera(at=(350, 60), speed=70.0)
         self.viewer.session = self.camera
         self.viewer._aim.far = (700, None)
@@ -1563,11 +1617,7 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.go_position(1)
         self.drain()
         self.assertEqual(self.camera.at, (95, 60))
-        took = self._took("target")[0]
-        # 255 / 70 = 3.6 s of turning, seen to its end; not the 6.4 s that
-        # 43 a second would say.
-        self.assertGreater(took, 255 / 70)
-        self.assertLess(took, 255 / 43 + 0.5)
+        self.assertGreaterEqual(self._took("target")[0], 255 / 43 + 0.5)
         self.assertEqual(self.camera.queued, 0)
 
     def test_web_position(self) -> None:

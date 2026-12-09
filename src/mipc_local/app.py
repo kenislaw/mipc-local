@@ -109,6 +109,17 @@ ARROW_MOVES = {
     "KP_2": (0, -1),
     "KP_3": (1, -1),
 }
+# Windows key codes of the number pad keys (VK_NUMPAD1 to 9, not 5).
+NUMBER_PAD = {
+    0x67: (-1, 1),
+    0x68: (0, 1),
+    0x69: (1, 1),
+    0x64: (-1, 0),
+    0x66: (1, 0),
+    0x61: (-1, -1),
+    0x62: (0, -1),
+    0x63: (1, -1),
+}
 # Arrow keys keep their usual job inside these.
 TYPING_WIDGETS = (
     tk.Entry,
@@ -131,9 +142,6 @@ SD_HELP = (
     "until Mount. No orange on a continuous record. "
     "No debounce, PIR, or alarm jack."
 )
-# What each SD card and motion control does, shown while the pointer
-# rests on it (#169). The browser page keeps SD_HELP as a line: a phone
-# has no hover.
 # The diagonal buttons: row, column in the pad, text, tip, and the move.
 DIAGONALS = (
     (0, 0, "Up-left", "Up and left together (Home)", -1, 1),
@@ -141,6 +149,9 @@ DIAGONALS = (
     (2, 0, "Down-left", "Down and left together (End)", -1, -1),
     (2, 2, "Down-right", "Down and right together (Page Down)", 1, -1),
 )
+# What each SD card and motion control does, shown while the pointer
+# rests on it (#169). The browser page keeps SD_HELP as a line: a phone
+# has no hover.
 TIPS = {
     "Position": (
         "Where the camera points, in motor steps: pan from the left stop, "
@@ -745,13 +756,13 @@ SETTLE_STILL_S = 0.3
 SEEN_MIN_S = 1.0
 # A small correction is done when the picture shows its shift to within
 # STEP_DONE_SHARE of it (STEP_DONE_PX at least), steady to STEP_STEADY_PX
-# between two looks; a Go's move once seen and ended, after TARGET_EARLY
-# of the motor time Calibrate measured (#207). One step is 1.2 thumbnail
-# px on the owner's camera; a still view jitters about 0.06.
+# between two looks (#207). One step is 1.2 thumbnail px on the owner's
+# camera; a still view jitters about 0.06. A Go's long move still waits
+# its motor time: ending it on the meter alone sent corrections while the
+# camera turned (#208 review); the logged first= and took= are for that.
 STEP_DONE_PX = 0.25
 STEP_DONE_SHARE = 0.35
 STEP_STEADY_PX = 0.3
-TARGET_EARLY = 0.6
 # The position readout follows a turn this often.
 TURN_TICK_MS = 150
 # Arrow presses go out while the camera has at most this much turning
@@ -1250,6 +1261,8 @@ class Viewer:
         self.root.bind("<Configure>", self._recenter_popups, add="+")
         self.root.bind("<Destroy>", self._drop_window_timer, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self._close)
+        for digit in "12346789":
+            self.root.bind(f"<KeyPress-{digit}>", self._number_pad, add="+")
         for key, move in ARROW_MOVES.items():
             self.root.bind(
                 f"<KeyPress-{key}>",
@@ -2697,7 +2710,7 @@ class Viewer:
             self._camera_call(lambda: session.nudge(tilt_x, tilt_y))
         except Exception as exc:
             # It may have moved, or not: the count is no longer sure.
-            self._aim.lose()
+            self._lose_aim()
             self._hand_drop()
             self.status.set(_status_text(exc))
             return
@@ -2709,28 +2722,27 @@ class Viewer:
             # The camera queues moves: this one starts when the last ends.
             turn = max(abs(tilt_x) / self._speed[0], abs(tilt_y) / self._speed[1])
             self._hand_free_at = max(self._now(), self._hand_free_at) + turn
-        start = self._aim.at
+        shown = self._shown_position(self._now())
         self._aim.add(tilt_x, tilt_y)
-        self._note_turn(start, (tilt_x, tilt_y))
+        self._note_turn(shown, (tilt_x, tilt_y))
         self._log_move(f"hand step=({tilt_x}, {tilt_y}) aim={self._aim.at}")
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
-    def _note_turn(self, start: tuple[int, int] | None, step: tuple[int, int]) -> None:
-        """A step was sent: the readout follows the turn (#207)."""
+    def _note_turn(
+        self, shown: tuple[tuple[float, float] | None, float], step: tuple[int, int]
+    ) -> None:
+        """A step was sent: the readout follows the turn (#207). ``shown``
+        is where the readout was, and the turning left, before the count
+        took the step: moves queue, so this one starts there."""
+        start, left = shown
         end = self._aim.at
         if start is None or end is None:
             self._turn = None
         else:
-            now = self._now()
-            seconds = 0.0
+            seconds = left
             if self._speed is not None:
-                seconds = max(abs(step[0]) / self._speed[0], abs(step[1]) / self._speed[1])
-            shown, left = self._shown_position(now)
-            if shown is not None and self._turn is not None:
-                # Moves queue: this one starts where the last is shown now.
-                start = (round(shown[0]), round(shown[1]))
-                seconds += left
-            self._turn = (start, end, now, seconds)
+                seconds += max(abs(step[0]) / self._speed[0], abs(step[1]) / self._speed[1])
+            self._turn = ((round(start[0]), round(start[1])), end, self._now(), seconds)
         self._refresh_position()
 
     def _shown_position(self, now: float) -> tuple[tuple[float, float] | None, float]:
@@ -2748,6 +2760,12 @@ class Viewer:
             (start[0] + (end[0] - start[0]) * done, start[1] + (end[1] - start[1]) * done),
             seconds * (1 - done),
         )
+
+    def _lose_aim(self) -> None:
+        """Where the camera points is no longer known: the readout says so."""
+        self._aim.lose()
+        self._turn = None
+        self._refresh_position()
 
     def _refresh_position(self) -> None:
         shown, _left = self._shown_position(self._now())
@@ -2805,6 +2823,14 @@ class Viewer:
         if self._hand_job is not None:
             self.root.after_cancel(self._hand_job)
             self._hand_job = None
+
+    def _number_pad(self, event: tk.Event) -> str | None:
+        """A number pad key with Num Lock on: Tk on Windows names it "7",
+        like the top row, so the key code tells them apart (#208 review)."""
+        move = NUMBER_PAD.get(event.keycode)
+        if move is None:
+            return None
+        return self._arrow(event, move)
 
     def _arrow(self, event: tk.Event, move: tuple[int, int]) -> str | None:
         if isinstance(event.widget, TYPING_WIDGETS):
@@ -2931,7 +2957,7 @@ class Viewer:
 
     def camera_restarted(self) -> None:
         """After a restart was sent: where it points is no longer known."""
-        self._aim.lose()
+        self._lose_aim()
         # On start it turns through its whole range.
         self._quiet_for(RESTART_QUIET_S)
         self._log_move("restart sent")
@@ -3108,7 +3134,7 @@ class Viewer:
         old_far = self._aim.far
         if plan[0].startswith("seek"):
             # Where it points is learned again from the stops.
-            self._aim.lose()
+            self._lose_aim()
         if "seek_right" in plan:
             # The old range would clamp the count; it is being relearned.
             self._aim.far = None
@@ -3186,7 +3212,7 @@ class Viewer:
             # The camera finishes the step it was sent.
             self._quiet_for(self._step_wait(route.get("step") or (0, 0)))
             # Stopped half way: where the camera points is not known.
-            self._aim.lose()
+            self._lose_aim()
             self._refresh_position()
             if self._aim.far is None:
                 self._aim.far = route["old_far"]
@@ -3205,7 +3231,7 @@ class Viewer:
             # A calibration that did not finish keeps the range it had.
             self._aim.far = route["old_far"]
         if exc is not None:
-            self._aim.lose()
+            self._lose_aim()
             self.status.set(f"{route['going']} failed: {_status_text(exc)}")
         else:
             self.status.set(
@@ -3378,7 +3404,7 @@ class Viewer:
                 f"{route['going']}: steps sent, but the picture did not move. "
                 "The camera may still be busy; try again in a minute"
             )
-            self._aim.lose()
+            self._lose_aim()
         at, aimed = self._aim.at, route.get("aimed")
         if at is not None and aimed is not None and route.get("matched"):
             off = (at[0] - aimed[0], at[1] - aimed[1])
@@ -3434,8 +3460,10 @@ class Viewer:
         else:
             self._route_advance(gen)
             return
-        # The view before the step, to see how far it moved.
+        # The view before the step, to see how far it moved, and no look
+        # left over from the step before (#208 review).
         route["before"] = self._live_thumb()
+        route.pop("last_look", None)
         session = route["session"]
         try:
             self._camera_call(lambda: session.nudge(*step))
@@ -3447,9 +3475,9 @@ class Viewer:
             return
         route["step"] = step
         if self._aim.at is not None:
-            start = self._aim.at
+            shown = self._shown_position(self._now())
             self._aim.add(*step)
-            self._note_turn(start, step)
+            self._note_turn(shown, step)
         else:
             for axis in (0, 1):
                 if route["pos"][axis] is not None:
@@ -3495,6 +3523,7 @@ class Viewer:
                 )
                 return
             if waited >= max(BLIND_WAIT_S, least):
+                route["took"] = waited
                 self._settled(gen, True, judged=False)
                 return
         else:
@@ -3527,20 +3556,6 @@ class Viewer:
                 and self._step_done(route)
             ):
                 # A small correction: its own shift, steady (#207).
-                floor = waited
-            elif (
-                moved
-                and still
-                and route.get("item") == "target"
-                and max(SEEN_MIN_S, TARGET_EARLY * step_time) <= waited < least
-                # Seen turning for half the motor's time at least: a person
-                # crossing the room is not the move (#194 review).
-                and self._motion_span(route) >= 0.5 * (step_time - 0.5)
-            ):
-                # A Go's one move, seen and ended: the speed Calibrate
-                # measures errs low by design, by about a third on the
-                # owner's camera (43 against 60 to 80 steps a second), so
-                # the whole estimate is not waited out (#207).
                 floor = waited
             route["took"] = waited
             if waited >= least + SETTLE_MAX_S or (waited >= floor and still):
@@ -3959,7 +3974,7 @@ class Viewer:
         self._stop_patrol()
         self.patrol.set(False)
         self._route_cancel()
-        self._aim.lose()
+        self._lose_aim()
         # Presses for the camera before belong to it (#194 review).
         self._hand_drop()
         self._hand_free_at = 0.0
