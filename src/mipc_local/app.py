@@ -1077,7 +1077,10 @@ MEASURE_PLAN = (
 # known), and HOME_TILT down: the owner's camera stops turning about 183
 # steps up. It is timed at the measured speed, or HOME_SPEED, slow so the
 # wait errs long (a turn cut short would queue the next move), HOME_WAIT_SHARE over, plus HOME_WAIT_EXTRA_S.
-HOME_PAN = 600
+# HOME_PAN is 3 x HOME_TILT, so the line is never steeper than one tilt
+# step in three (PAN_TILT_RATIO): a steeper one turns at the tilt's speed,
+# and (600, 220) kept the camera at the stops 25 s after it got there (#244).
+HOME_PAN = 660
 HOME_MARGIN = 60
 HOME_TILT = 220
 HOME_SPEED = (20.0, 12.0)
