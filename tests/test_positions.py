@@ -589,9 +589,19 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.viewer.move_step.get(), "Step 80")
         slider.set(-3)
         self.assertEqual(self.viewer.move_step.get(), "Step 5")
-        # A click in the trough moves one place, as Tk does it: 5 steps.
+        # Upright beside the arrows, the largest step at the top (#228).
+        self.assertEqual(str(slider.cget("orient")), "vertical")
+        self.assertGreater(float(slider.cget("from")), float(slider.cget("to")))
+        pad_texts = {
+            str(child.cget("text"))
+            for child in slider.master.master.winfo_children()
+            if isinstance(child, ttk.Button)
+        }
+        self.assertTrue({"Up", "Down", "Left", "Right"} <= pad_texts)
+        # A click in the trough above the thumb moves it up one place, as
+        # Tk does it: 5 steps more. Tk counts an upright scale's top as -1.
         for _ in range(7):
-            self.root.tk.call("ttk::scale::Increment", str(slider), 1)
+            self.root.tk.call("ttk::scale::Increment", str(slider), -1)
         self.assertEqual(self.viewer.move_step.get(), "Step 40")
         # Nothing is saved while it moves, only when it is let go.
         self.assertFalse(self.file.exists())
