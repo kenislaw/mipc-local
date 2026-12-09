@@ -664,12 +664,41 @@ class ViewerPositionTests(unittest.TestCase):
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertNotIn("end RuntimeError", log)
 
+    def _stall_at_the_right_stop(self, into: float, seconds: float) -> None:
+        blocked: list[float] = []
+        real = self.camera.nudge
+
+        def nudge(x: int, y: int) -> None:
+            before = self.camera.at
+            real(x, y)
+            route = self.viewer._route
+            if route is not None and route["item"] == "seek_right" and self.camera.at == before:
+                blocked.append(self.clock)
+
+        self.camera.nudge = nudge
+        self.viewer._frame_at = self.clock
+        self.viewer.measure_range()
+        self.drain(until=lambda: bool(blocked))
+        start = blocked[0] + into
+        self.drain(until=lambda: self.clock >= start)
+        self.live = False
+        self.drain(until=lambda: self.clock >= start + seconds or self.viewer._route is None)
+        self.live = True
+        self.drain()
+
+    def test_a_stall_late_in_the_stop_step_keeps_the_range(self) -> None:
+        # 1.5 s into the step and 2.9 s long, like 22:07:04 (#219 review):
+        # past BLIND_WAIT_S, and past SEEK_STALL_S from the step's start
+        # but not from the last frame.
+        self._stall_at_the_right_stop(1.5, 2.9)
+        self._calibrated_right()
+        self.assertLessEqual(abs(self.viewer._aim.far[0] - 700), 20)
+
     def test_a_long_stall_still_ends_the_seek_and_logs_why(self) -> None:
         self._stall_in_seek(4.0)
         self.assertIn("the picture is gone", self.viewer.status.get())
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
-        self.assertIn("end RuntimeError: ", log)
-        self.assertIn("the picture is gone", log.splitlines()[-1])
+        self.assertIn("end RouteError: the picture is gone", log.splitlines()[-1])
 
     def test_a_lagging_picture_does_not_fake_the_corner(self) -> None:
         from mipc_local.aim import HOME_RAISE
@@ -749,6 +778,16 @@ class ViewerPositionTests(unittest.TestCase):
         for secret in ("192.168.1.9", "TESTSERIAL0042", "nid-secret"):
             self.assertNotIn(secret, log)
         self.assertIn("end RuntimeError", log)
+
+    def test_the_log_holds_no_path_from_a_failed_save(self) -> None:
+        # A save error carries the user's Windows path (#219 review).
+        self.viewer._spots = {1: (100, 0)}
+        self.viewer.go_position(1)
+        path = r"C:\Users\SomeAccount\AppData\Roaming\mipc-local\config.json"
+        self.viewer._route_end(self.viewer._route, PermissionError(13, "Permission denied", path))
+        last = (self.file.parent / "moves.log").read_text(encoding="utf-8").splitlines()[-1]
+        self.assertIn("end PermissionError: Permission denied", last)
+        self.assertNotIn("SomeAccount", last)
 
     def test_a_new_move_during_calibrate_keeps_the_old_range(self) -> None:
         self.viewer._frame_at = self.clock
