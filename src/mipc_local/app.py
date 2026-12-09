@@ -719,8 +719,7 @@ MOVED_UNITS = 30
 CORNER_PLAN = ("seek_down", "raise", "seek_left")
 CALIBRATE_PLAN = (
     "seek_down",
-    "seek_up",
-    "tilt_middle",
+    "raise",
     "seek_left",
     "seek_right",
     "middle",
@@ -2739,9 +2738,9 @@ class Viewer:
             self.patrol.set(False)
             self._stop_patrol()
         self._route_start(
-            (far[0] // 2, far[1] // 2),
+            (far[0] // 2, self._pan_height(HOME_RAISE)),
             "Going home",
-            "At home, the middle of the range",
+            "At home, the middle of the pan range",
         )
 
     def restart_camera(self) -> None:
@@ -2933,9 +2932,10 @@ class Viewer:
         small steps, each waiting until the picture is still, and the
         seeking ends at the first step that moves nothing:
 
-        "seek_down", "seek_left", "seek_up", "seek_right": small steps
-        toward one stop. Up and right also measure the range.
-        "raise", "tilt_middle", "middle", "target": counted steps out.
+        "seek_down", "seek_left", "seek_right": small steps toward one
+        stop; right also measures the pan range. The ball camera has no
+        top stop to seek: tilt is counted up from the bottom (#205).
+        "raise", "middle", "target": counted steps out.
         "fine": small moves until the view matches the stored one.
         """
         replaced = self._route["going"] if self._route is not None else None
@@ -3098,20 +3098,17 @@ class Viewer:
             route["phase"] = "out"
             pos = self._route_pos(route)
             if item == "raise":
-                far = route["old_far"]
-                lift = self._pan_height(far[1] // 2 if far else HOME_RAISE)
+                lift = self._pan_height(HOME_RAISE)
                 route["steps"] = steps_to(0, lift)
                 self._route_say(f"{going}: raising the view")
-            elif item == "tilt_middle":
-                height = self._pan_height(route["far_y"] // 2)
-                route["steps"] = steps_to(0, height - pos[1])
-                self._route_say(f"{going}: turning to where the room shows")
             elif item == "middle":
-                far = self._aim.far or (0, 0)
-                route["steps"] = steps_to(far[0] // 2 - pos[0], far[1] // 2 - pos[1])
+                far = self._aim.far or (0, None)
+                route["steps"] = steps_to(
+                    far[0] // 2 - pos[0], self._pan_height(HOME_RAISE) - pos[1]
+                )
                 route["there"] = (
-                    f"Calibrated: pan 0 to {far[0]}, tilt 0 to {far[1]} "
-                    "steps. At the middle"
+                    f"Calibrated: pan 0 to {far[0]} steps, tilt counted up "
+                    "from the bottom stop. At the middle"
                 )
                 self._route_say(f"{going}: going to the middle")
             else:
@@ -3124,7 +3121,7 @@ class Viewer:
                     # not into it (#168 review).
                     target = (
                         min(max(target[0], 0), far[0]),
-                        min(max(target[1], 0), far[1]),
+                        max(target[1], 0) if far[1] is None else min(max(target[1], 0), far[1]),
                     )
                 route["aimed"] = target
                 dx = target[0] - at[0]
@@ -3140,14 +3137,15 @@ class Viewer:
         self._route_next(gen)
 
     def _pan_height(self, otherwise: int) -> int:
-        """The tilt to look for the left and right stops at.
+        """The tilt, up from the bottom stop, to look for the left and
+        right stops at, and home.
 
-        A pan shows only where the view has things in it. Half the tilt
-        range was that when the range was found short; the owner's
-        camera tilts about 180 steps, and half of that looks at a plain
-        ceiling, where both pan steps read as no move and Calibrate
-        failed (#205). The stored positions are where the owner looks at
-        the room: their middle tilt, when there are any.
+        A pan shows only where the view has things in it. The owner's
+        ball camera has no top stop to halve a range from; halfway up
+        what it reached looked at a plain ceiling, where both pan steps
+        read as no move and Calibrate failed (#205). The stored positions
+        are where the owner looks at the room: their middle tilt, when
+        there are any.
         """
         tilts = sorted(spot[1] for spot in self._spots.values())
         if not tilts:
@@ -3473,6 +3471,12 @@ class Viewer:
         index = 0 if axis == "x" else 1
         size = CAL_STEP[index]
         self._log_move(f"  stop {item} after {route['count']} moving steps")
+        if item == "seek_down":
+            # The tilt's picture scale, from the way down: there is no top
+            # to sweep up to (#205). Down steps shift the picture up.
+            k = self._sweep_scale([-n for n in route["shifts"]], size, MAX_DY)
+            if k is not None:
+                route["k_y"] = k
         if item in ("seek_down", "seek_left"):
             route["pos"][index] = 0
             if None not in route["pos"]:
@@ -3505,7 +3509,7 @@ class Viewer:
         if axis == "y":
             self._route_advance(gen)
             return
-        far = (route["far_x"], route["far_y"])
+        far = (route["far_x"], None)
         self._aim.far = far
         self._aim.at = (route["pos"][0], route["pos"][1])
         scale = None
