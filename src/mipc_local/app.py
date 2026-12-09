@@ -3978,14 +3978,17 @@ class Viewer:
         route["before"] = self._live_thumb()
         route.pop("last_look", None)
         session = route["session"]
+        # A correction of a step or two that turns back would go into the
+        # gears' play and not move the view at all (#203: 22:51:35).
+        send = self._with_slack(step) if phase == "fine" else step
         try:
-            self._camera_call(lambda: session.nudge(*step))
+            self._camera_call(lambda: session.nudge(*send))
         except Exception as exc:
             self._last_way = [0, 0]
             if gen == self._route_gen:
                 self._route_end(route, exc)
             return
-        self._note_way(step)
+        self._note_way(send)
         if gen != self._route_gen:
             return
         route["step"] = step
@@ -3993,7 +3996,7 @@ class Viewer:
         # turning, a stopped Go's move too (#210 review).
         ahead = self._turn_left()
         route["ahead"] = ahead
-        seconds = self._motor_seconds(step, HOME_SPEED if phase == "home" and self._speed is None else None)
+        seconds = self._motor_seconds(send, HOME_SPEED if phase == "home" and self._speed is None else None)
         if seconds is not None:
             self._free_at = self._now() + ahead + seconds
         if phase == "home":
@@ -4010,7 +4013,11 @@ class Viewer:
             route["out_units"] += max(abs(step[0]), abs(step[1]))
         route["seen"] = 0
         route["motion"] = []
-        self._log_move(f"{route['item']} step={step} aim={self._aim.at} pos={route['pos']}")
+        slack = (send[0] - step[0], send[1] - step[1])
+        self._log_move(
+            f"{route['item']} step={step} aim={self._aim.at} pos={route['pos']}"
+            + (f" slack={slack}" if slack != (0, 0) else "")
+        )
         self._settle(gen, self._now(), False, None)
 
     def _step_wait(self, step: tuple[int, int]) -> float:

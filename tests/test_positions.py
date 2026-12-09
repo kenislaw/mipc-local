@@ -30,6 +30,9 @@ def _world():
 
 WORLD = _world()
 
+# The gear play measured on the owner's camera, and the viewer's slack.
+from mipc_local.app import SLACK_STEPS as SLACK  # noqa: E402
+
 
 # WORLD never changes: each view of it is drawn once per run.
 _VIEWS: dict[tuple[int, int], bytes] = {}
@@ -1956,11 +1959,9 @@ class ViewerPositionTests(unittest.TestCase):
 
     def _play(self) -> None:
         """A camera with the owner's gear play, and the viewer's slack on."""
-        from mipc_local.app import SLACK_STEPS
-
-        self.camera = Camera(at=(300, 100), play=SLACK_STEPS)
+        self.camera = Camera(at=(300, 100), play=SLACK)
         self.viewer.session = self.camera
-        self.viewer._slack = SLACK_STEPS
+        self.viewer._slack = SLACK
         self._hand()
 
     def test_a_hand_press_that_turns_back_adds_the_play(self) -> None:
@@ -2007,6 +2008,40 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.nudge(5, 5)
         self.drain()
         self.assertEqual(self.camera.calls[-1], ("nudge", 7, 5))
+
+    def _go_back_short(self, slack: tuple[int, int]) -> tuple[str, str]:
+        """Store (300, 100), press right, then Go back on a camera whose
+        gears have play and that is 12 steps left of the count: the Go's
+        move ends 10 steps past the view, and the correction turns back."""
+        self._play()
+        self.viewer._slack = slack
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer.store_position(1)
+        self.viewer.nudge(20, 0)
+        self.drain()
+        self.camera.at = (308, 100)
+        self.viewer._last_frame = self.camera.frame()
+        log = self.file.parent / "moves.log"
+        seen = len(log.read_text(encoding="utf-8"))
+        status = self._go()
+        return status, log.read_text(encoding="utf-8")[seen:]
+
+    def test_a_correction_that_turns_back_adds_the_play(self) -> None:
+        status, log = self._go_back_short(SLACK)
+        self.assertIn("matched to the stored view", status)
+        self.assertEqual(self.camera.at, (300, 100), log)
+        # The correction is sent with the play on top, and is the only one
+        # (#203).
+        self.assertIn("fine step=(10, 0) aim=(310, 100) pos=[None, None] slack=(2, 0)", log)
+        self.assertEqual(log.count("fine step="), 1, log)
+
+    def test_without_the_slack_a_correction_back_falls_short(self) -> None:
+        _status, log = self._go_back_short((0, 0))
+        # The play eats 2 of the 10: a second correction, 1.5 s or more.
+        self.assertIn("fine step=(10, 0)", log)
+        self.assertEqual(log.count("fine step="), 2, log)
 
     def test_hand_presses_log_how_far_they_turned(self) -> None:
         self._hand()
