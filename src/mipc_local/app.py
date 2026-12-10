@@ -3228,6 +3228,10 @@ class Viewer:
         # A batch of presses is only measured from a picture that shows
         # the camera at rest: not the end of a stopped Go (#217 review).
         settled = self._free_at + HANDS_SETTLE_S <= now
+        # The picture a new batch is measured from, before the send: the
+        # turn shows 0.15 s after the send since #259, and a send can take
+        # a second or two (#274).
+        before = self._live_thumb() if self._hands is None and settled else None
         reach = self._aim.reach(tilt_x, tilt_y)
         # The picture moves at once; the camera's own shows it about
         # half a second later (#211, #270). The send may take a moment:
@@ -3268,7 +3272,7 @@ class Viewer:
             f"hand step=({tilt_x}, {tilt_y}) aim={self._aim.at} sent={sent_ms}ms"
             + (f" slack={slack}" if slack != (0, 0) else "")
         )
-        self._hands_note(reach, send, settled, (reach[0] != tilt_x, reach[1] != tilt_y))
+        self._hands_note(reach, send, settled, (reach[0] != tilt_x, reach[1] != tilt_y), before)
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
     def _note_turn(
@@ -3387,21 +3391,21 @@ class Viewer:
         send: tuple[int, int],
         settled: bool,
         cut: tuple[bool, bool] = (False, False),
+        before: "Image.Image | None" = None,
     ) -> None:
         """Count a hand press, and look again once the picture stands
         still after the last one (#203). ``step`` is what the stops let
         through; ``settled`` says the picture showed the camera at rest
-        when the press went out; ``cut`` says on which axis a stop cut it."""
+        when the press went out; ``cut`` says on which axis a stop cut it;
+        ``before`` is the picture from before the send, which a new batch
+        is measured from."""
         if self._view_scale is None or self._route is not None:
             # A Go clicked while the press went out moves the picture too.
             self._hands_drop()
             return
         if self._hands is None:
             # Without a motor speed nothing says when the camera is at rest.
-            if not settled or self._speed is None:
-                return
-            before = self._live_thumb()
-            if before is None:
+            if not settled or self._speed is None or before is None:
                 return
             self._hands = {
                 "before": before, "asked": (0, 0), "sent": (0, 0), "presses": 0, "cut": (False, False),

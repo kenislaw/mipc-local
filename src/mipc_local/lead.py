@@ -35,7 +35,8 @@ from PIL import Image, ImageChops
 from mipc_local.vision import _cost, subpixel
 
 # After a move should have ended: the picture shows it by then, or never
-# does. The camera's picture runs 1.0 to 1.4 s behind (moves.log first=).
+# does. The camera's picture runs 0.2 to 0.4 s behind since #258, but the
+# camera answers some requests 1 to 2 s late (#274).
 LEAD_MAX_S = 2.5
 # A point further along must match this much better than the point seen.
 LOOK_BETTER = 0.9
@@ -468,7 +469,7 @@ class Lead:
             # Half the move at least: a picture that has only begun to
             # show a long turn may match nothing for a moment. Of the move
             # being shown, not of all pressed: a queued press's picture
-            # comes about 1.2 s after its motor is done.
+            # comes about 0.3 s after its motor is done.
             (self.seen >= 0.5 * first.left or due)
             and sent >= total - 1e-9
             and now - self.seen_at >= SEEN_HOLD_S
