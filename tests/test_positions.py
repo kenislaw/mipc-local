@@ -3921,7 +3921,13 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(stage.itemcget("fill_left", "state"), "")
         centre_x, centre_y = stage.coords("picture")
         _left, _top, w, h, _crop = self.viewer._placed
-        self.assertEqual(stage.coords("fill_right"), [centre_x - w // 2 + w, centre_y - h // 2 - math.ceil(0.4 * h)])
+        self.assertEqual(stage.coords("fill_right"), [centre_x - w // 2 + w, centre_y - h // 2])
+        # As deep as the picture moved, to the next twentieth of it: not
+        # into the bars beside it (#290 review).
+        photo = self.viewer._fill_photos["right"]
+        self.assertEqual(photo.height(), h)
+        self.assertGreaterEqual(photo.width(), -x)
+        self.assertLess(photo.width(), -x + math.ceil(0.05 * w))
         order = stage.find_all()
         self.assertLess(order.index(stage.find_withtag("fill_right")[0]), order.index(stage.find_withtag("picture")[0]))
         # The strip is the room kept at rest, where the picture moved from.
@@ -3973,6 +3979,139 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._show_rgb(*self.camera.frame())
         self.assertTrue(self.viewer._room_still)
         self.assertGreater(self.viewer._turned_until, app_module.time.monotonic())
+
+    def test_a_lead_with_no_view_kept_has_the_edge_only(self) -> None:
+        # A press before the last move's view was kept: no place to draw
+        # the room from, so the picture's edge, not the last lead's room
+        # (#290 review).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.clock += 0.05
+        self.viewer._lead_place()
+        self.assertEqual(self.viewer._fill_at, (0.0, 0.0))
+        # The lead ends, what it added still gliding out, and the next press
+        # comes before the view was kept.
+        self.viewer._lead._end(self.clock)
+        self.assertTrue(self.viewer._lead.active())
+        self.viewer.nudge(30, 0)
+        self.clock += 0.05
+        self.viewer._lead_place()
+        self.assertEqual(self.viewer.stage.itemcget("fill_right", "state"), "normal")
+        self.assertIsNone(self.viewer._fill_at)
+
+    def test_a_press_that_ends_a_lead_begins_the_next_where_its_picture_lies(self) -> None:
+        # The picture showed past the first press when the second goes out:
+        # the lead begins again from it, and so does the room beside it
+        # (#290 review).
+        self.camera = Camera(gain=1.34)
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.clock += 0.05
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertGreater(self.viewer._lead.past, 0.0)
+        started = self.viewer._lead.started
+        self.viewer.nudge(30, 0)
+        self.assertEqual(self.viewer._lead.started, started + 1)
+        self.clock += 0.01
+        self.viewer._lead_place()
+        self.assertAlmostEqual(self.viewer._fill_at[0], 8.0, delta=0.6)
+
+    def _new_ground(self, measured: bool) -> tuple[float, float] | None:
+        """A press far onto ground not kept; the lead that led it saw its
+        picture 72 px on, or did not. Where the view is kept."""
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(300, 0)
+        self.camera.at = (self.camera.at[0] + 60, self.camera.at[1])
+        if measured:
+            self.viewer._lead_room = (0.0, 0.0)
+            self.viewer._lead._forget()
+            self.viewer._lead.ended_shift = (-72.0, 0.0)
+        else:
+            self.viewer._lead.clear()
+        self.clock += 30.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        return self.viewer._room_at
+
+    def test_a_view_on_new_ground_is_kept_where_its_lead_saw_it(self) -> None:
+        # Too far to find among the views kept: kept where the last lead's
+        # picture showed it, not where the steps foretell (#290 review).
+        self.assertEqual(self._new_ground(measured=True), (72.0, 0.0))
+
+    def test_a_view_on_new_ground_foretold_only_starts_the_room_again(self) -> None:
+        # Foretold from the steps alone, a press turning 0.8 to 1.3 times
+        # them: the room starts again from it (#290 review).
+        self.assertEqual(self._new_ground(measured=False), (0.0, 0.0))
+
+    def test_a_press_into_a_stop_keeps_the_room(self) -> None:
+        # The stop lets none of the press through: the view stays where it
+        # was in the room (#290 review).
+        self.camera.at = (0, 100)
+        self.viewer._aim.far = (700, None)
+        self.viewer._aim.at = (0, 100)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(-100, 0)
+        self.assertEqual(self.viewer._room_at, (0.0, 0.0))
+
+    def test_each_picture_drawn_gets_its_own_strip(self) -> None:
+        # A picture drawn again, the turn not shown yet: its strip is made
+        # for it, not taken over from the last (#290 review).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 1.0
+        before = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*before)
+        made = []
+        real = self.viewer._room.strip
+        self.viewer._room.strip = lambda *a: (made.append(1), real(*a))[1]
+        self.viewer.nudge(30, 0)
+        self.clock += 0.05
+        self.viewer._lead_place()
+        count = len(made)
+        self.assertGreater(count, 0)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*before)
+        self.assertGreater(len(made), count)
+
+    def test_a_night_picture_starts_the_room_again(self) -> None:
+        # The room is kept for one kind of picture: a grey night picture
+        # beside a day room shows colours that are not there (#290 review).
+        from PIL import Image
+
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.clock = 1.0
+        data, w, h = self.camera.frame()
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(data, w, h)
+        colour = Image.frombytes("RGB", (w, h), data)
+        tinted = Image.merge("RGB", (colour.getchannel(0), colour.getchannel(1).point(lambda v: v // 2), colour.getchannel(2)))
+        self.clock += 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(tinted.tobytes(), w, h)
+        self.assertFalse(self.viewer._room_mode)
+        grey = colour.convert("L").convert("RGB")
+        cleared = []
+        real = self.viewer._room.clear
+        self.viewer._room.clear = lambda: (cleared.append(1), real())
+        self.clock += 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(grey.tobytes(), w, h)
+        self.assertTrue(self.viewer._room_mode)
+        self.assertTrue(cleared)
 
     def test_a_zoomed_picture_has_the_room_beside_its_crop(self) -> None:
         # Zoomed in, the shown picture is a crop of the frame: the room

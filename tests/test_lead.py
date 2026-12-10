@@ -778,6 +778,24 @@ class LeadTests(unittest.TestCase):
             self.assertAlmostEqual(self.lead.shown_shift()[0], -6.0 * k, delta=1.0)
         self.assertLess(self.lead._total(), 60.0 - 6.0)
 
+    def test_a_lead_that_ends_says_where_its_picture_lay(self) -> None:
+        # For the room: where the picture showed the turn, or nothing when it
+        # never did (#290 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        started = self.lead.started
+        turned = view(330, 120)
+        self.lead.look(turned, 1.0)
+        self.lead.look(turned, 1.0 + HOLD)
+        self.assertFalse(self.lead.leading())
+        self.assertAlmostEqual(self.lead.ended_shift[0], -6.0, delta=0.4)
+        unseen = Lead()
+        unseen.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        unseen.ahead(0.1 + LEAD_MAX_S + 0.01)
+        self.assertFalse(unseen.leading())
+        self.assertIsNone(unseen.ended_shift)
+        self.lead.press(2.0, 0.1, (-6.0, 0.0), turned)
+        self.assertEqual(self.lead.started, started + 1)
+
     def test_a_turn_shown_short_ends_the_lead_once_the_picture_stops(self) -> None:
         # A press turns 0.8 to 1.3 times its steps: once the picture stops
         # short, it is where the camera is (#212 review).

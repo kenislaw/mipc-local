@@ -2,7 +2,7 @@ import unittest
 
 from PIL import Image, ImageChops, ImageStat
 
-from mipc_local.fill import Room, edge
+from mipc_local.fill import Room, edge, grey
 from mipc_local.vision import THUMB, lead_thumb
 
 from test_positions import WORLD
@@ -81,6 +81,12 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(right.getpixel((0, 219)), shown.getpixel((319, 179)))
         self.assertEqual(edge(shown, "top", 40, 20).size, (320, 40))
 
+
+    def test_a_night_picture_is_grey(self) -> None:
+        day = frame(300, 150)
+        tinted = Image.merge("RGB", (day.getchannel(0), day.getchannel(1).point(lambda v: v // 2), day.getchannel(2)))
+        self.assertFalse(grey(tinted))
+        self.assertTrue(grey(day.convert("L").convert("RGB")))
 
 if __name__ == "__main__":
     unittest.main()

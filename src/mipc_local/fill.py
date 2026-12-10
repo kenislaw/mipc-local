@@ -35,6 +35,8 @@ FIND_SHARE = 0.4
 # The place found must match this much better than the middle of all those
 # tried: on a plain or dark view every place matches about as well.
 FIND_CLEAR = 0.7
+# A picture whose colours differ by less than this, anywhere, has none.
+GREY_MOST = 12
 
 Place = tuple[float, float]
 _LEVELS = range(256)
@@ -45,7 +47,7 @@ def _mean(diff: Image.Image, mask: Image.Image) -> tuple[float, int]:
     count = mask.histogram()[255]
     if count == 0:
         return math.inf, 0
-    kept = ImageChops.multiply(diff, mask.point(lambda v: 255 if v else 0))
+    kept = ImageChops.multiply(diff, mask)
     total = sum(map(mul, _LEVELS, kept.histogram()))
     return total / count, count
 
@@ -194,6 +196,14 @@ class Room:
                     size = out.size
                     out.paste(kept.resize(size, Image.BILINEAR), (0, 0), mask.resize(size, Image.NEAREST))
         return out
+
+
+def grey(picture: Image.Image) -> bool:
+    """Whether a picture has no colour: the camera's night picture. The
+    room is kept for one kind at a time (#290 review)."""
+    small = picture.convert("RGB").resize((16, 9))
+    r, g, b = small.split()
+    return max(ImageChops.difference(r, g).getextrema()[1], ImageChops.difference(g, b).getextrema()[1]) < GREY_MOST
 
 
 def edge(picture: Image.Image, side: str, depth: int, reach: int) -> Image.Image:

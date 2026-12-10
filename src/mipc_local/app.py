@@ -74,7 +74,7 @@ from mipc_local.play import (
 from mipc_local.motionlog import MotionLog
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, SwitchSettle, levels_from_dark
 from mipc_local.session import Session
-from mipc_local.fill import Room
+from mipc_local.fill import Room, grey as fill_grey
 from mipc_local.lead import Lead, TurnTimer
 from mipc_local.tips import HoverTip
 from mipc_local.vision import (
@@ -1057,6 +1057,9 @@ ROOM_EVERY_S = 0.5
 # runs: a lead ends only when the picture shows the whole turn. Not
 # SETTLE_MIN_S: a press within it would find no view kept to start from.
 ROOM_SETTLE_S = 0.5
+# The strip beside a moved picture is drawn in steps of this share of the
+# picture, as deep as it moved (#290 review).
+FILL_STEP = 0.05
 # Arrow presses go out while the camera has at most this much turning
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
@@ -1415,6 +1418,12 @@ class Viewer:
         self._room_still = False
         self._room_due = 0.0
         self._lead_room: tuple[float, float] | None = None
+        # Where the last lead's picture showed the view lies, until a move
+        # goes out; and whether the room holds night (grey) pictures.
+        self._room_measured: tuple[float, float] | None = None
+        self._room_mode: bool | None = None
+        # Pictures drawn, so a strip is made again for each new one.
+        self._draw_count = 0
         # The picture as drawn, the strips beside it, and what they were
         # drawn for.
         self._shown_frame: "Image.Image | None" = None
@@ -3353,7 +3362,8 @@ class Viewer:
         self._note_way(send)
         sending = time.perf_counter()
         asked = self._now()
-        self._room_turn((tilt_x, tilt_y))
+        # The steps the stops let through (#290 review).
+        self._room_turn(reach)
         try:
             self._camera_call(lambda: session.nudge(*send))
         except Exception as exc:
@@ -3613,10 +3623,19 @@ class Viewer:
         self._even_flush()
         moved = self._aim.reach(*step)
         seconds = self._motor_seconds(moved, speed) or 0.0
-        if not self._lead.leading():
-            # The picture the lead begins with is the view kept at rest, if
-            # it was kept since the last move went out (#288).
-            self._lead_room = self._room_at if self._room_still else None
+        self._room_measure()
+        started = self._lead.started
+        if self._lead.leading():
+            # Where the shown picture lies: a press that ends this lead
+            # begins the next from it (#290 review).
+            here = None
+            if self._lead_room is not None:
+                shift = self._lead.shown_shift()
+                here = (self._lead_room[0] - shift[0], self._lead_room[1] - shift[1])
+        else:
+            # The view kept at rest, or measured by the last lead, if no
+            # move went out since (#288).
+            here = self._room_at if self._room_still or self._room_measured is not None else None
         self._lead.press(
             start,
             seconds,
@@ -3624,6 +3643,9 @@ class Viewer:
             self._live_thumb(lead_thumb),
             self._now(),
         )
+        if self._lead.started != started:
+            self._lead_room = here
+            self._fill_key = None
         # A tick already due is the slow one of a lead waiting for the
         # picture: the new slide gets its own LEAD_TICK_MS ticks, or it is
         # drawn in one hop when that slow tick comes (#255 review).
@@ -3695,20 +3717,43 @@ class Viewer:
         its steps, and found again once the camera is at rest (#288)."""
         scale = self._view_scale
         self._room_still = False
+        self._room_measured = None
         if self._room_at is None or scale is None:
             return
         # A step turns the picture's content by step * scale: the view
         # moves the other way through the room.
         self._room_at = (self._room_at[0] - step[0] * scale[0], self._room_at[1] - step[1] * scale[1])
 
+    def _room_measure(self) -> None:
+        """A lead that ended with its picture showing the turn says where
+        that picture lies: that place, not the steps foretold, is where the
+        view is (#290 review)."""
+        shift = self._lead.ended_shift
+        if shift is None or self._lead.leading():
+            return
+        self._lead.ended_shift = None
+        if self._lead_room is not None:
+            self._room_measured = (self._lead_room[0] - shift[0], self._lead_room[1] - shift[1])
+            self._room_at = self._room_measured
+        self._lead_room = None
+
     def _room_keep(self, data: bytes, width: int, height: int, picture: "Image.Image") -> None:
         """Keep a frame shown at rest in the room, where it is found (#288).
         Found each time, moved or not: the camera may turn by itself. Where
         the room shows it but no place matches (another view, a dark one),
-        the room is started again from this frame rather than kept wrong."""
+        or where it was only foretold from the steps sent, into ground not
+        kept, the room is started again from this frame rather than kept
+        wrong (#290 review)."""
+        self._room_measure()
         self._room_due = self._now() + ROOM_EVERY_S
         look = lead_thumb(data, width, height)
+        mode = fill_grey(picture)
+        if mode != self._room_mode:
+            # A night picture beside a day room, or the other way.
+            self._room.clear()
+            self._room_mode = mode
         at = self._room_at
+        trusted = self._room_still or self._room_measured is not None
         if at is None or self._room.empty():
             self._room.clear()
             at = (0.0, 0.0)
@@ -3716,13 +3761,14 @@ class Viewer:
             found = self._room.find(look, at)
             if found is not None:
                 at = found
-            elif self._room.covers(at):
+            elif self._room.covers(at) or not trusted:
                 self._room.clear()
                 at = (0.0, 0.0)
         shown = self._picture if self._picture is not None and self._picture.size == picture.size else picture
         self._room.put(shown, look, at)
         self._room_at = at
         self._room_still = True
+        self._room_measured = None
 
     def _fill_place(self, x: int, y: int) -> None:
         """The strips beside a picture the lead moves by (x, y): the room
@@ -3732,39 +3778,50 @@ class Viewer:
 
         placed = self._placed
         frame = self._shown_frame
-        if (x, y) == (0, 0) or placed is None or frame is None or self._lead_scale is None:
+        if placed is None or frame is None or self._lead_scale is None or frame.size != placed[2:4]:
             self.stage.itemconfigure("fill", state="hidden")
             return
         _left, _top, w, h, crop = placed
-        if frame.size != (w, h):
-            self.stage.itemconfigure("fill", state="hidden")
-            return
         scale = self._lead_scale
         per = (1 / scale[0], 1 / scale[1])
         source_w, source_h = (self._picture.size if self._picture is not None else (w, h))
-        if self._lead.leading() and self._lead_room is not None:
-            shift = self._lead.shown_shift()
-            # The shown picture's top-left corner in the room, the crop of
-            # a zoomed view counted in.
-            self._fill_at = (
-                self._lead_room[0] - shift[0] + crop[0] * THUMB[0] / source_w,
-                self._lead_room[1] - shift[1] + crop[1] * THUMB[1] / source_h,
-            )
-        elif not self._lead.leading() and not self._lead.active():
+        if self._lead.leading():
+            if self._lead_room is not None:
+                shift = self._lead.shown_shift()
+                # The shown picture's top-left corner in the room, the crop
+                # of a zoomed view counted in.
+                self._fill_at = (
+                    self._lead_room[0] - shift[0] + crop[0] * THUMB[0] / source_w,
+                    self._lead_room[1] - shift[1] + crop[1] * THUMB[1] / source_h,
+                )
+            else:
+                # No view kept to begin from: the edge only (#290 review).
+                self._fill_at = None
+        elif not self._lead.active():
             self._fill_at = None
+        if (x, y) == (0, 0):
+            self.stage.itemconfigure("fill", state="hidden")
+            return
         at = self._fill_at
-        depth = (math.ceil(LEAD_MOST * w), math.ceil(LEAD_MOST * h))
+        # As deep as the picture moved, in steps of FILL_STEP of it: the
+        # bars beside the picture stay as they were, and less is drawn
+        # (#290 review).
+        steps = (max(1, math.ceil(FILL_STEP * w)), max(1, math.ceil(FILL_STEP * h)))
+        deep = (
+            min(math.ceil(LEAD_MOST * w), -(-abs(x) // steps[0]) * steps[0]) if x else 0,
+            min(math.ceil(LEAD_MOST * h), -(-abs(y) // steps[1]) * steps[1]) if y else 0,
+        )
         sides = []
         if x:
             sides.append("right" if x < 0 else "left")
         if y:
             sides.append("bottom" if y < 0 else "top")
-        key = (id(frame), tuple(sides), None if at is None else (round(at[0], 1), round(at[1], 1)), per)
+        key = (self._draw_count, tuple(sides), None if at is None else (round(at[0], 1), round(at[1], 1)), per, deep)
         if key != self._fill_key:
             self._fill_key = key
             for side in sides:
-                deep = depth[0] if side in ("left", "right") else depth[1]
-                image = self._room.strip(frame, at, per, side, deep, depth[1])
+                depth = deep[0] if side in ("left", "right") else deep[1]
+                image = self._room.strip(frame, at, per, side, depth, deep[1])
                 photo = self._fill_photos.get(side)
                 if photo is None or (photo.width(), photo.height()) != image.size:
                     photo = ImageTk.PhotoImage(image)
@@ -3778,9 +3835,9 @@ class Viewer:
         left = max(self.stage.winfo_width(), 1) // 2 - w // 2 + x
         top = max(self.stage.winfo_height(), 1) // 2 - h // 2 + y
         where = {
-            "left": (left - depth[0], top - depth[1]),
-            "right": (left + w, top - depth[1]),
-            "top": (left, top - depth[1]),
+            "left": (left - deep[0], top - deep[1]),
+            "right": (left + w, top - deep[1]),
+            "top": (left, top - deep[1]),
             "bottom": (left, top + h),
         }
         for side, (sx, sy) in where.items():
@@ -5420,6 +5477,7 @@ class Viewer:
         else:
             frame = self._picture.resize(size, method, reducing_gap=2.0)
         self._shown_frame = frame
+        self._draw_count += 1
         center_x = max(self.stage.winfo_width(), 1) // 2
         center_y = max(self.stage.winfo_height(), 1) // 2
         # Shown pixels per thumbnail pixel, for the lead (#211).
@@ -6428,6 +6486,7 @@ class Viewer:
         self._room.clear()
         self._room_at = None
         self._room_still = False
+        self._room_measured = None
         self._motion_log.flush()
         self._lead_stop()
         self._even_drop()

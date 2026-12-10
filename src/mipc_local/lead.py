@@ -255,6 +255,12 @@ class Lead:
     """The shift, in thumbnail pixels, to move the shown picture by."""
 
     def __init__(self) -> None:
+        # How many leads began: a press can end one and begin another
+        # (#290 review).
+        self.started = 0
+        # Where the shown picture lay from the lead's first one when the
+        # last lead ended, for the room (#288); None once taken.
+        self.ended_shift: Shift | None = None
         self.clear()
 
     def clear(self) -> None:
@@ -360,6 +366,8 @@ class Lead:
     def _end(self, now: float) -> None:
         """The lead is over: what it still adds is glided out (#230)."""
         self._fold(now, self._lead_now(now))
+        # Measured only if the picture showed the turn; else not known.
+        self.ended_shift = self.shown_shift() if self.shown else None
         self._forget()
 
     def _fold(self, now: float, shift: Shift) -> None:
@@ -437,6 +445,7 @@ class Lead:
             self.past = 0.0
             self.pressed = 0.0
             self.shown = False
+            self.started += 1
         self.moves.append(_Move(start, max(seconds, 1e-3), shift[0], shift[1]))
         self.pressed += math.hypot(*shift)
 
