@@ -1051,6 +1051,10 @@ LEAD_MOST = 0.4
 # Arrow presses go out while the camera has at most this much turning
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
+# The camera answers a move in 0.1 to 0.25 s, some late, 0.65 to 3 s, and
+# holds such a move unturned until it answers (#274): a hand move answered
+# later than this is led from its answer (#287 review).
+LATE_ANSWER_S = 0.5
 HAND_POLL_MS = 50
 # A move button held down keeps moving, as a held arrow key does. After
 # HOLD_START_MS, looked at every HOLD_POLL_MS: once the camera has under
@@ -3325,6 +3329,7 @@ class Viewer:
         # and its own way must be the one kept (#217 review).
         self._note_way(send)
         sending = time.perf_counter()
+        asked = self._now()
         try:
             self._camera_call(lambda: session.nudge(*send))
         except Exception as exc:
@@ -3340,6 +3345,8 @@ class Viewer:
             self._nudging = False
             # Sent or not, the camera may be turning for a while yet.
             self._quiet_for(self._step_wait(send))
+        if self._now() - asked > LATE_ANSWER_S:
+            self._lead.answered(self._now())
         turn = self._motor_seconds(send, speed)
         self._free_fast = max(self._now(), self._free_fast) + self._feed_seconds(send)
         if turn is not None:

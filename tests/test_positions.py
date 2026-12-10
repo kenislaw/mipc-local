@@ -3860,6 +3860,24 @@ class ViewerPositionTests(unittest.TestCase):
         click.assert_called_once()
         self.assertTrue(lead.steady)
 
+    def test_a_move_answered_late_is_led_from_its_answer(self) -> None:
+        # The camera holds a move unturned until it answers (#274): the lead
+        # times a hand move answered late from its answer (#287 review).
+        test = self
+
+        class Late(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                test.clock += 2.0
+                super().nudge(x, y)
+
+        self.camera = Late()
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.assertEqual(self.viewer._lead.moves[-1].start, 2.0)
+
     def test_a_held_button_shows_the_frames_as_they_come(self) -> None:
         # The camera's own frames are not held back while a button is held
         # (#278): the hold's sends mark the lead steady.
