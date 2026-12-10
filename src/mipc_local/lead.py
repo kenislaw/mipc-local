@@ -285,6 +285,13 @@ class Lead:
         # frames are shown from then on, with no lead (#284).
         self._unled = False
 
+    def click(self, now: float) -> None:
+        """A press that is not a held piece is about to go out: a held
+        diagonal's lead with no lead left ends, so the press is led as a
+        click is. Any other lead goes on as it was (#284 review)."""
+        if self._unled:
+            self._end(now)
+
     def active(self) -> bool:
         """Whether the shown picture is moved: leading or gliding."""
         return bool(self.moves) or self.glide_from != (0.0, 0.0)
@@ -358,14 +365,11 @@ class Lead:
             return
         if self._unled and self.moves:
             last = self.moves[-1]
-            if (
-                not self.steady
-                or abs(last.dx * shift[1] - last.dy * shift[0])
-                > 1e-6 * last.size * math.hypot(*shift)
-                or last.dx * shift[0] + last.dy * shift[1] <= 0
-            ):
-                # A click, or another way, after a held diagonal no longer
-                # led: it gets its own lead, not that one's none (#284).
+            if abs(last.dx * shift[1] - last.dy * shift[0]) > 1e-6 * last.size * math.hypot(
+                *shift
+            ) or last.dx * shift[0] + last.dy * shift[1] <= 0:
+                # Another way after a held diagonal no longer led: it gets
+                # its own lead, not that one's none (#284).
                 steady = self.steady
                 self._end(start if now is None else now)
                 self.steady = steady
@@ -521,8 +525,11 @@ class Lead:
         self._fold(now, (before[0] - after[0], before[1] - after[1]))
         if not self.moves:
             # The picture shows all of it: the lead is over, and a held
-            # diagonal's no lead with it (#284 review).
+            # diagonal's no lead with it. A held piece being pressed is
+            # still held (#284 review).
+            steady = self.steady
             self._forget()
+            self.steady = steady
 
     def ahead(self, now: float) -> Shift:
         """The shift to add to the shown picture now."""
@@ -548,7 +555,6 @@ class Lead:
             self.live = live
             return True
         cells = _cells(self._prev, live) if self._prev is not None else None
-        previous = self._prev
         self._prev = live
         moving = False
         if cells is not None:
@@ -572,6 +578,9 @@ class Lead:
         # so a match needs no margin to count (#238 review).
         after_hold = self._held_from is not None and not moving
         self._held_from = None
+        # The picture shown last: frames held back since were never shown
+        # (#284 review).
+        previous = self.live
         self.live = live
         total = self._total()
         # A held diagonal not yet shown: looked for off the path too (#284).
