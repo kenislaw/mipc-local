@@ -3183,6 +3183,29 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.nudge(20, 0)
         self.assertFalse(self.viewer._lead.active())
 
+    def test_a_press_while_the_lead_waits_slides_at_once(self) -> None:
+        # A lead waiting for the picture ticks every LEAD_IDLE_MS; a press
+        # then must not wait for that slow tick to start its slide, or the
+        # slide is drawn in one hop (#255 review).
+        from mipc_local.app import LEAD_IDLE_MS, LEAD_TICK_MS
+
+        self._hand()
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(20, 0)
+        # The motor is done; the picture has not shown the turn yet.
+        self.clock += 0.6
+        self.queue = [item for item in self.queue if item[2] != self.viewer._lead_tick]
+        self.viewer._lead_job = None
+        self.viewer._lead_place()
+        ticks = [when for when, _id, fn in self.queue if fn == self.viewer._lead_tick]
+        self.assertEqual(ticks, [self.clock + LEAD_IDLE_MS / 1000])
+        self.viewer.nudge(20, 0)
+        ticks = [when for when, _id, fn in self.queue if fn == self.viewer._lead_tick]
+        self.assertEqual(len(ticks), 1)
+        self.assertLessEqual(ticks[0], self.clock + LEAD_TICK_MS / 1000 + 1e-9)
+
     def test_a_go_ends_the_lead(self) -> None:
         self._hand()
         self.viewer._view_scale = (-0.2, 0.2)

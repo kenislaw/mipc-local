@@ -3396,6 +3396,12 @@ class Viewer:
             self._live_thumb(lead_thumb),
             self._now(),
         )
+        # A tick already due is the slow one of a lead waiting for the
+        # picture: the new slide gets its own LEAD_TICK_MS ticks, or it is
+        # drawn in one hop when that slow tick comes (#255 review).
+        if self._lead_job is not None:
+            self.root.after_cancel(self._lead_job)
+            self._lead_job = None
         self._lead_place()
 
     def _lead_offset(self) -> tuple[int, int]:
