@@ -1698,7 +1698,7 @@ class Viewer:
         # A held key repeats its press with no release between: any release,
         # the number pad's digits too, or the keys going elsewhere ends it.
         self.root.bind("<KeyRelease>", self._arrow_up, add="+")
-        self.root.bind("<FocusOut>", self._arrow_up, add="+")
+        self.root.bind("<FocusOut>", self._arrow_lost, add="+")
         for key, move in ARROW_MOVES.items():
             self.root.bind(
                 f"<KeyPress-{key}>",
@@ -3652,9 +3652,15 @@ class Viewer:
             self._hold_send(move[0], move[1], piece)
         return "break"
 
-    def _arrow_up(self, _event: object = None) -> None:
-        """Any key let go, or the window losing the keys: the next press
-        is a press again, not a repeat (#279 review)."""
+    def _arrow_up(self, event: object) -> None:
+        """The held key let go, a number pad digit too: its next press is
+        a press again, not a repeat. Another key's release, Shift's say,
+        leaves a hold going (#279 review)."""
+        if getattr(event, "keysym", None) == self._key_down:
+            self._key_down = None
+
+    def _arrow_lost(self, _event: object = None) -> None:
+        """The keys went to another window: a release may never come."""
         self._key_down = None
 
     def _step_size(self) -> int:

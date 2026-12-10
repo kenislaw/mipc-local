@@ -710,7 +710,14 @@ class ViewerPositionTests(unittest.TestCase):
         # review).
         self.assertIn("<KeyRelease>", self.root.bind())
         self.assertIn("<FocusOut>", self.root.bind())
-        self.viewer._arrow_up()
+        # Shift let go mid-hold: still a hold (#279 review).
+        self.viewer._arrow_up(mock.Mock(keysym="Shift_L"))
+        self.assertEqual(self.viewer._key_down, "Right")
+        self.viewer._arrow_up(mock.Mock(keysym="Right"))
+        self.assertIsNone(self.viewer._key_down)
+        # The keys gone to another window: no release will come.
+        self.viewer._key_down = "Right"
+        self.viewer._arrow_lost()
         sent = len(self.camera.calls)
         self.clock += 2.0
         self.camera.clock = self.clock
@@ -3611,6 +3618,9 @@ class ViewerPositionTests(unittest.TestCase):
                 self.drain(limit=released + 5)
                 held = [gap for at, gap in camera.idle if start + HOLD_START_MS / 1000 + 0.2 <= at < released]
                 self.assertEqual(held, [])
+                # Pieces of at least HOLD_PIECE_LEAST steps on an axis moved.
+                for _, x, y in camera.calls[1:]:
+                    self.assertGreaterEqual(max(abs(x), abs(y)), HOLD_PIECE_LEAST, (x, y))
                 # It turned all the while: not a hold that sent nothing.
                 along = 28.0 if move[1] else 63.0
                 # Never more queued than HOLD_QUEUE_S, or the least piece on
