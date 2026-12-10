@@ -3039,10 +3039,17 @@ class Viewer:
             self._start_ping()
 
     def _restore_session(self, previous: object, text: str) -> None:
+        if getattr(self, "_destroyed", False):
+            # Closed during the sign-in: nothing may start again (#267).
+            return
         self.session = previous
         self.status.set(text)
         if previous is None:
             return
+        # The attempt ended the ping, and with it the keep-awake read: the
+        # session still in use gets them back (#262).
+        if hasattr(previous, "stream_url") and getattr(previous, "host", None):
+            self._start_ping()
         if (
             self.watch.get()
             and hasattr(previous, "stream_url")
@@ -3396,7 +3403,16 @@ class Viewer:
             self._live_thumb(lead_thumb),
             self._now(),
         )
-        self._lead_place()
+        # A tick already due is the slow one of a lead waiting for the
+        # picture: the new slide gets its own LEAD_TICK_MS ticks, or it is
+        # drawn in one hop when that slow tick comes (#255 review).
+        if self._lead_job is not None:
+            self.root.after_cancel(self._lead_job)
+            self._lead_job = None
+        # The tick itself, not only the placing: a press the stops refused
+        # adds no move, and if the lead ends here, a held picture is shown
+        # as the tick would have shown it (#267).
+        self._lead_tick()
 
     def _lead_offset(self) -> tuple[int, int]:
         """Shown pixels to move the picture by now."""
