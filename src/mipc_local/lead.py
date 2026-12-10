@@ -10,7 +10,9 @@ thumbnail is matched against the picture at the press, along the path
 the presses were sent on only. The lead therefore never waits for a
 fixed lag, and never runs past what the camera did. A move that the
 picture never shows (a stop, a lost picture) stops leading
-``LEAD_MAX_S`` after it should have ended.
+``LEAD_MAX_S`` after it should have ended. A press the camera has not
+answered yet is not given up: the camera holds a move unturned until it
+answers, seconds late at times (#274, #292).
 
 A press turns 0.8 to 1.3 times its guess, so the picture is also looked
 for past the path's end. When the lead ends, what is left between the
@@ -307,6 +309,10 @@ class Lead:
         # How far along the path the lead showed before a press answered
         # late put its timing back (#287 review).
         self._shown_to = 0.0
+        # The press whose send is still out: the camera holds a move
+        # unturned until it answers (#274), so the lead neither ends it by
+        # its timing nor takes it as turned meanwhile (#292).
+        self._waiting: _Move | None = None
 
     def click(self, now: float) -> None:
         """A press that is not a held piece is about to go out: a held
@@ -391,10 +397,12 @@ class Lead:
         shift: Shift,
         live: Image.Image | None,
         now: float | None = None,
+        waiting: bool = False,
     ) -> None:
         """A move was sent: it turns from ``start`` for ``seconds``. The
         camera may still be busy: ``now`` is the time it was sent, when
-        ``start`` is later."""
+        ``start`` is later. ``waiting``: its send is not back yet, until
+        ``answered`` (#292)."""
         if math.hypot(*shift) <= 0:
             return
         if self._unled and self.moves:
@@ -450,8 +458,11 @@ class Lead:
             self.pressed = 0.0
             self.shown = False
             self.started += 1
-        self.moves.append(_Move(start, max(seconds, 1e-3), shift[0], shift[1]))
+        move = _Move(start, max(seconds, 1e-3), shift[0], shift[1])
+        self.moves.append(move)
         self.pressed += math.hypot(*shift)
+        if waiting:
+            self._waiting = move
 
     def _total(self) -> float:
         return sum(move.left for move in self.moves)
@@ -537,20 +548,30 @@ class Lead:
                 if self.seen - 1.0 <= along <= reach:
                     yield (x, y), along
 
-    def answered(self, now: float) -> None:
-        """The newest press's send came back late, at ``now``: the camera
-        holds a move unturned until it answers (#274), so the press turns
-        from then, not from when it was sent. The shown picture keeps what
-        the lead already showed until the turn timed from the answer passes
-        it: it neither goes back nor runs on (#287 review)."""
-        if not self.moves or now <= self.moves[-1].start:
+    def answered(self, now: float, late: bool = True) -> None:
+        """The waiting press's send came back at ``now`` (#292). ``late``:
+        so late that the press turns from then, not from when it was sent:
+        the camera holds a move unturned until it answers (#274). The shown
+        picture keeps what the lead already showed until the turn timed from
+        the answer passes it: it neither goes back nor runs on (#287
+        review)."""
+        move, self._waiting = self._waiting, None
+        if not late or move is None or not any(m is move for m in self.moves):
+            return
+        if now <= move.start:
             return
         self._shown_to = max(self._shown_to, self._sent(now))
-        self.moves[-1].start = now
+        move.start = now
 
     def _sent(self, now: float) -> float:
         """How far along the path the camera is, from the motor speed."""
         return sum(move.sent(now) for move in self.moves)
+
+    def _wait_left(self) -> float:
+        """What is left of the newest press while its send is still out:
+        the camera has not turned it (#274, #292)."""
+        move = self._waiting
+        return move.left if move is not None and any(m is move for m in self.moves) else 0.0
 
     def _rebase(self, live: Image.Image, now: float, seen: float = 0.0) -> None:
         """The live picture becomes the anchor: the path it shows, at
@@ -585,7 +606,9 @@ class Lead:
         """The shift to add to the shown picture now."""
         while self.moves:
             first = self.moves[0]
-            if now <= first.start + first.seconds + LEAD_MAX_S:
+            # A press whose send is still out is not given up: the camera
+            # turns it once it answers, 4.5 s late seen (#292).
+            if now <= first.start + first.seconds + LEAD_MAX_S or first is self._waiting:
                 break
             # The picture never showed this move: stop leading it.
             if len(self.moves) == 1 or self.live is None:
@@ -722,7 +745,9 @@ class Lead:
                 # Any other: this frame shows at least what the motor turned
                 # PICTURE_SURE_S ago. Taken at each turning frame, it moves
                 # on about a frame's turn at a time (#286).
-                floor = min(total, self._sent(now - PICTURE_SURE_S))
+                # Not the press whose send is still out: the camera holds it
+                # unturned until it answers (#289, #292).
+                floor = min(total - self._wait_left(), self._sent(now - PICTURE_SURE_S))
                 if floor > self.seen + self.past + 0.1:
                     self.seen = floor
                     self.past = 0.0
@@ -733,8 +758,12 @@ class Lead:
         # The picture of the press being shown is due: once it showed the
         # turn and went no further, it shows all of that press, however
         # little of its move that is. Presses queued behind keep their
-        # lead (#235).
-        due = self.shown and now >= first.start + first.seconds + PICTURE_LAG_S
+        # lead (#235). Not while its send is still out (#292).
+        due = (
+            self.shown
+            and first is not self._waiting
+            and now >= first.start + first.seconds + PICTURE_LAG_S
+        )
         stopped = (
             # Half the move at least: a picture that has only begun to
             # show a long turn may match nothing for a moment. Of the move

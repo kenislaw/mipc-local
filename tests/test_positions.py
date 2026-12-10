@@ -3878,6 +3878,31 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.nudge(30, 0)
         self.assertEqual(self.viewer._lead.moves[-1].start, 2.0)
 
+    def test_a_move_is_not_given_up_while_its_send_is_out(self) -> None:
+        # The camera answered a press 4.5 s late and turned it only then:
+        # while the send is out, the lead keeps the press, past its timing
+        # (#292).
+        test = self
+        kept = []
+
+        class Slow(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                lead = test.viewer._lead
+                kept.append(lead.moves[-1] is lead._waiting)
+                test.clock += 4.5
+                kept.append(lead.ahead(test.clock) != (0.0, 0.0))
+                super().nudge(x, y)
+
+        self.camera = Slow()
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.assertEqual(kept, [True, True])
+        self.assertIsNone(self.viewer._lead._waiting)
+        self.assertEqual(self.viewer._lead.moves[-1].start, 4.5)
+
     def test_the_room_is_kept_at_rest_and_found_after_a_move(self) -> None:
         # A frame shown at rest is kept where it lies. A move's place is
         # foretold from its steps and found in the room once at rest: this
