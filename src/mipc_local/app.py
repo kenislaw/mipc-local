@@ -3043,6 +3043,10 @@ class Viewer:
         self.status.set(text)
         if previous is None:
             return
+        # The attempt ended the ping, and with it the keep-awake read: the
+        # session still in use gets them back (#262).
+        if hasattr(previous, "stream_url") and getattr(previous, "host", None):
+            self._start_ping()
         if (
             self.watch.get()
             and hasattr(previous, "stream_url")
