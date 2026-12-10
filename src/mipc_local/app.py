@@ -1053,6 +1053,10 @@ LEAD_MOST = 0.4
 # a picture moved ahead shows the room at its edge, not the background, where
 # the camera looked before (#288).
 ROOM_EVERY_S = 0.5
+# ... once the motor is done by its timing, this long since, and no lead
+# runs: a lead ends only when the picture shows the whole turn. Not
+# SETTLE_MIN_S: a press within it would find no view kept to start from.
+ROOM_SETTLE_S = 0.5
 # Arrow presses go out while the camera has at most this much turning
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
@@ -6375,8 +6379,7 @@ class Viewer:
                 self._view_scale is not None
                 and not self._lead.active()
                 and self._route is None
-                and now >= self._turned_until
-                and self._now() >= self._room_due
+                and self._now() >= max(self._room_due, self._free_at + ROOM_SETTLE_S)
             ):
                 self._room_keep(data, width, height, picture)
         else:

@@ -3424,14 +3424,12 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer._show_rgb(*before)
             middle = self._picture_x()
             self.viewer.nudge(20, 0)
-            # The room keeps the frame shown at rest (#288), and the press
-            # measures from it.
-            self.assertEqual(len(made), 2)
+            self.assertEqual(len(made), 1)
             for now in (0.5, 0.57, 0.64):
                 self.clock = now
                 self.viewer._frame_at = now
                 self.viewer._show_rgb(*before)
-            self.assertEqual(len(made), 5)
+            self.assertEqual(len(made), 4)
             held = self.viewer._picture
             led = self._picture_x()
             self.assertLess(led, middle - 5)
@@ -3887,6 +3885,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.camera = Camera(gain=1.2)
         self.viewer.session = self.camera
         self.viewer._view_scale = (-0.2, 0.2)
+        # Long after any move: the first frame is a view at rest.
+        self.clock = 1.0
         self.viewer._frame_at = self.clock
         self.viewer._show_rgb(*self.camera.frame())
         self.assertEqual(self.viewer._room_at, (0.0, 0.0))
@@ -3895,7 +3895,6 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertFalse(self.viewer._room_still)
         # At rest again: the lead is over and the camera quiet.
         self.viewer._lead.clear()
-        self.viewer._turned_until = 0.0
         self.clock += 5.0
         self.viewer._frame_at = self.clock
         self.viewer._show_rgb(*self.camera.frame())
@@ -3907,6 +3906,8 @@ class ViewerPositionTests(unittest.TestCase):
         # in, a strip under the picture, against its edge; none once the
         # lead is over (#288).
         self.viewer._view_scale = (-0.2, 0.2)
+        # Long after any move: the first frame is a view at rest.
+        self.clock = 1.0
         self.viewer._frame_at = self.clock
         self.viewer._show_rgb(*self.camera.frame())
         self.viewer.nudge(30, 0)
@@ -3933,11 +3934,12 @@ class ViewerPositionTests(unittest.TestCase):
         # matches nothing where the room has it, and is not kept there
         # (#288).
         self.viewer._view_scale = (-0.2, 0.2)
+        # Long after any move: the first frame is a view at rest.
+        self.clock = 1.0
         self.viewer._frame_at = self.clock
         self.viewer._show_rgb(*self.camera.frame())
         self.viewer.nudge(60, 0)
         self.viewer._lead.clear()
-        self.viewer._turned_until = 0.0
         self.clock += 5.0
         self.viewer._frame_at = self.clock
         before = self.camera.frame()
@@ -3951,10 +3953,33 @@ class ViewerPositionTests(unittest.TestCase):
         # The first view is gone from the room: the new one is kept there.
         self.assertIsNone(self.viewer._room.find(app_module.lead_thumb(*before), (0.0, 0.0)))
 
+    def test_the_room_keeps_a_view_soon_after_a_move(self) -> None:
+        # Kept once the motor is done and the lead is over, not after the
+        # Go's settle: a press soon after finds a view kept to start from
+        # (#288).
+        self.viewer._view_scale = (-0.2, 0.2)
+        # Long after any move: the first frame is a view at rest.
+        self.clock = 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.viewer._lead.clear()
+        self.clock = max(self.clock, self.viewer._free_at) + 0.4
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertFalse(self.viewer._room_still)
+        self.clock += 0.2
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertTrue(self.viewer._room_still)
+        self.assertGreater(self.viewer._turned_until, app_module.time.monotonic())
+
     def test_a_zoomed_picture_has_the_room_beside_its_crop(self) -> None:
         # Zoomed in, the shown picture is a crop of the frame: the room
         # beside it starts at the crop's corner (#288).
         self.viewer._view_scale = (-0.2, 0.2)
+        # Long after any move: the first frame is a view at rest.
+        self.clock = 1.0
         self.viewer._zoom = 2.0
         self.viewer._frame_at = self.clock
         self.viewer._show_rgb(*self.camera.frame())
