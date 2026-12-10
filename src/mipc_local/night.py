@@ -41,7 +41,7 @@ GAP_S = 5.0
 # After a switch the picture must change by SWITCH_CHANGE levels, then
 # settle, at least SWITCH_MIN_S after the send. A switch that shows no
 # change by SWITCH_NONE_S is taken as done: the picture lags the camera
-# by a second or more, but not by that much.
+# (about 0.3 s since #258, a second or more before), but not by that much.
 SWITCH_MIN_S = 1.0
 SWITCH_CHANGE = 5.0
 SWITCH_NONE_S = 4.0

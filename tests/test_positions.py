@@ -2837,6 +2837,30 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(len(done), 1)
         self.assertGreaterEqual(done[0], self.clock + HANDS_SETTLE_S)
 
+    def test_a_batch_is_measured_from_the_picture_before_the_send(self) -> None:
+        # A slow send: by the time it returns, the camera's picture already
+        # shows the turn, as it can since #259 (#274).
+        self._rested()
+        turn = self.camera.nudge
+
+        def nudge(x: int, y: int) -> None:
+            turn(x, y)
+            self.viewer._last_frame = self.camera.frame()
+
+        self.camera.nudge = nudge
+        self.viewer.nudge(20, 0)
+        self.drain()
+        lines = self._hands_log()
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"turned=\(\+(19\.[5-9]|20\.\d), ")
+
+    def test_a_batch_opens_a_second_after_the_camera_stopped(self) -> None:
+        # Its picture shows the turn within 0.4 s since #259 (#270).
+        self._rested()
+        self.viewer._free_at = self.clock - 1.1
+        self.viewer.nudge(5, 0)
+        self.assertIsNotNone(self.viewer._hands)
+
     def test_asked_counts_what_the_stops_let_through(self) -> None:
         self._rested()
         self.viewer._aim.at = (3, 100)
