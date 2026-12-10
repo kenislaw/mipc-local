@@ -2857,9 +2857,51 @@ class ViewerPositionTests(unittest.TestCase):
     def test_a_batch_opens_a_second_after_the_camera_stopped(self) -> None:
         # Its picture shows the turn within 0.4 s since #259 (#270).
         self._rested()
-        self.viewer._free_at = self.clock - 1.1
+        self.viewer._free_at = self.clock - 1.0
         self.viewer.nudge(5, 0)
         self.assertIsNotNone(self.viewer._hands)
+
+    def test_no_batch_opens_without_a_picture(self) -> None:
+        self._rested()
+        self.viewer._last_frame = None
+        self.viewer.nudge(5, 0)
+        self.assertIsNone(self.viewer._hands)
+
+    def test_a_batch_does_not_look_during_the_next_press_s_send(self) -> None:
+        # The send runs the window's timers: an open batch's look due while
+        # a press with a late reply goes out would see that press too, and
+        # the count would take it as the batch's own turn (#276).
+        self._rested()
+        self.viewer.nudge(20, 0)
+        due = [when for when, _id, fn in self.queue if getattr(fn, "__name__", "") == "_hands_done"][0]
+        self.drain(limit=due - 0.3)
+        self.clock = due - 0.3
+        self.camera.clock = self.clock
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        real = self.viewer._camera_call
+        late = due + 0.2
+
+        def call(fn):
+            value = real(fn)
+            # The reply came late; the window ran its timers meanwhile.
+            self.clock = self.camera.clock = self.viewer._frame_at = late
+            self.viewer._last_frame = self.camera.frame()
+            for item in sorted(i for i in self.queue if i[0] <= late):
+                if item in self.queue:
+                    self.queue.remove(item)
+                    item[2]()
+            return value
+
+        self.viewer._camera_call = call
+        self.viewer.nudge(5, 0)
+        self.viewer._camera_call = real
+        self.drain()
+        lines = self._hands_log()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("asked=(25, 0)", lines[0])
+        self.assertIn("presses=2", lines[0])
+        self.assertEqual(self.viewer._aim.at, self.camera.at)
 
     def test_asked_counts_what_the_stops_let_through(self) -> None:
         self._rested()

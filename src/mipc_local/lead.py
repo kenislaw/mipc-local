@@ -36,7 +36,7 @@ from mipc_local.vision import _cost, subpixel
 
 # After a move should have ended: the picture shows it by then, or never
 # does. The camera's picture runs 0.2 to 0.4 s behind since #258, but the
-# camera answers some requests 1 to 2 s late (#274).
+# camera answers some requests 0.65 to 2 s late (#274).
 LEAD_MAX_S = 2.5
 # A point further along must match this much better than the point seen.
 LOOK_BETTER = 0.9
@@ -95,9 +95,10 @@ HOLD_SHARE = 5
 # of 1.8 s cut presses early at 1.6, #240). A turn arriving 0.19 s after
 # the press is held from 0.15 (replay: A 10.8, B 7.2, C 6.0 px), from 0.2
 # it is not (57-70 px, #270). The upper bound stays: the camera answers
-# some requests 1 to 2 s late, and its picture then comes that much later. Pictures that change outside that are the
-# room, not the turn, and are never held (#238 review); by the end a press
-# that turned short has shown all it will (#235).
+# some requests 0.65 to 2 s late, and its picture then comes that much
+# later. Pictures that change outside that are the room, not the turn, and
+# are never held (#238 review); by the end a press that turned short has
+# shown all it will (#235).
 PICTURE_SOONEST_S = 0.15
 PICTURE_LAG_S = 1.85
 
