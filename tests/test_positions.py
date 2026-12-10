@@ -1360,10 +1360,27 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.find_corner()
         self.drain()
 
-    def test_long_go_moves_teach_the_pan_speed(self) -> None:
-        # Measure range's sweep gave 43 steps/s; the camera turns 74 (#220).
-        self.camera = Camera(at=(300, 100), far=(700, 200), speed=74.0)
+    def test_long_go_moves_teach_the_pan_speed(self, reply: float = 0.0) -> None:
+        # Measure range's sweep gave 43 steps/s; the camera turns 62, under
+        # the cap, timed stop to stop (#220, #280). ``reply``: the camera
+        # answers that late, turning meanwhile (#281 review).
+        case = self
+
+        class Answer(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                super().nudge(x, y)
+                sent = case.clock
+                if reply:
+                    # The stream keeps coming while the answer is out.
+                    case._stream_to(sent)
+                    case.drain(limit=sent + reply)
+                    case.clock = self.clock = max(case.clock, sent + reply)
+                    case._stream_to(case.clock)
+
+        self.camera = Answer(at=(300, 100), far=(700, 200), speed=62.0)
         self.viewer.session = self.camera
+        # On this thread: the send runs the window's timers, frames too.
+        self.viewer._camera_call = lambda fn: fn()
         self.viewer._aim.far = (700, None)
         self.viewer._aim.at = (300, 100)
         self.viewer._speed = (43.15, 28.62)
@@ -1379,16 +1396,39 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer.go_position(slot)
             self.drain(until=lambda: self.viewer._route is None)
             took.append(self.clock - started)
-        # Learned after three moves; a little under the camera's own.
-        self.assertGreater(self.viewer._speed[0], 55)
-        self.assertLess(self.viewer._speed[0], 74)
+        # Learned after three moves: the camera's own, within 6 %.
+        self.assertAlmostEqual(self.viewer._speed[0], 62.0, delta=0.06 * 62.0)
         self.assertEqual(self.viewer._speed[1], 28.62)
         saved = json.loads(self.file.read_text(encoding="utf-8"))["motor_speed"]
         self.assertEqual(saved[0], self.viewer._speed[0])
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertEqual(log.count("pan speed "), 1)
         # The fourth Go, timed at the learned speed, ends sooner.
-        self.assertLess(took[3], took[1] - 1.0)
+        self.assertLess(took[3], took[1] - 0.4)
+
+    def test_a_late_answer_still_times_the_move(self) -> None:
+        # The turn shows about 0.18 s after the send, and an answer can
+        # take 0.65 to 2 s: the timer starts before the send, or it sees
+        # the turn already going and times nothing (#281 review).
+        self.test_long_go_moves_teach_the_pan_speed(reply=0.8)
+
+    def test_calibrate_with_the_picture_sets_the_pan_speed(self) -> None:
+        # The move to the middle, timed from the frames, sets the speed at
+        # once: what calibrating is for (#280).
+        self.camera = Camera(at=(420, 100), far=(700, 200), speed=62.0)
+        self.camera.lag = 0.25
+        self.viewer.session = self.camera
+        self.viewer._aim.far = (700, None)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._speed = (55.3, 28.62)
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.calibrate()
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        self.assertAlmostEqual(self.viewer._speed[0], 62.0, delta=0.06 * 62.0)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("pan speed ", log)
 
     def test_long_go_moves_in_pieces_teach_the_pan_speed(self) -> None:
         # The picture of a move sent in pieces is one move's (#231).
@@ -1803,6 +1843,11 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._learn_pan_speed({"step": (232, 0), "turned": 232 / 64.0, "item": "middle"})
         self.assertAlmostEqual(self.viewer._speed[0], 64.0, delta=0.1)
         self.assertEqual(self.viewer._pan_seen, [232 / (232 / 64.0)])
+        # A middle the picture did not time keeps the speed, and says so.
+        self.viewer._learn_pan_speed({"step": (232, 0), "turned": None, "item": "middle"})
+        self.assertAlmostEqual(self.viewer._speed[0], 64.0, delta=0.1)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("pan speed kept at 64.0", log)
 
     def test_the_learned_pan_speed_is_the_median(self) -> None:
         self.viewer._speed = (43.15, 28.62)
@@ -1991,11 +2036,12 @@ class ViewerPositionTests(unittest.TestCase):
         route = self.viewer._route
         self.assertIsNotNone(route)
         length = (700**2 + 220**2) ** 0.5
-        self.assertAlmostEqual(route["home_wait"], 1.1 * length / 70.0 + 0.5, places=3)
-        # The motor runs the move out against the stops: never less than
-        # its own time at the speed (#280).
-        self.assertGreater(route["home_wait"], length / 70.0)
-        self.assertLess(route["home_wait"], 12.5)
+        self.assertAlmostEqual(route["home_wait"], 1.15 * length / 70.0 + 0.5, places=3)
+        # The motor runs the move out against the stops. Stored at the cap,
+        # the wait still covers the slowest pan measured stop to stop, 61.2
+        # steps/s, with room to spare (#281 review).
+        self.assertGreater(route["home_wait"], length / 61.2 + 0.3)
+        self.assertLess(route["home_wait"], 13.0)
         self.drain()
         self.assertIn("At the corner", self.viewer.status.get())
         # Every piece is flatter than one in three, never exactly that: the

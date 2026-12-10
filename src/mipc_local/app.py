@@ -1112,9 +1112,11 @@ MEASURE_PLAN = (
 # known), and HOME_TILT down: the owner's camera stops turning about 183
 # steps up. It is timed at the measured speed, or HOME_SPEED, slow so the
 # wait errs long (a turn cut short would queue the next move), HOME_WAIT_SHARE over, plus HOME_WAIT_EXTRA_S.
-# The motor runs the whole move out against the stops, 700 steps in about
-# 10.4 s at 67 steps/s; at the speed timed stop to stop (#280) a tenth over
-# covers it, where 1.25 x the old low speed plus 1.5 s waited 18 s.
+# The motor runs the whole move out against the stops: its 734-step line
+# takes 11.8 s at 62 steps/s. Timed at the speed measured stop to stop
+# (#280), 15 % over covers a stored speed at the cap of 70 against the
+# slowest measured, 61.2, where 1.25 x the old low speed plus 1.5 s waited
+# 18 s.
 # HOME_PAN is over 3 x HOME_TILT by more than a step for each piece the
 # move goes out in, so the line and every piece are flatter than one tilt
 # step in three (PAN_TILT_RATIO). A steeper line turns at the tilt's speed,
@@ -1124,7 +1126,7 @@ HOME_PAN = 700
 HOME_MARGIN = 60
 HOME_TILT = 220
 HOME_SPEED = (20.0, 12.0)
-HOME_WAIT_SHARE = 1.1
+HOME_WAIT_SHARE = 1.15
 HOME_WAIT_EXTRA_S = 0.5
 # The pan and tilt speeds every move is sent with are 48 and 16 (#210).
 PAN_TILT_RATIO = 3
@@ -1137,17 +1139,17 @@ SPEED_FROM_STEPS = 100
 SPEED_SEEN = 7
 SPEED_LEAST_SEEN = 3
 SPEED_RANGE = (20.0, 90.0)
-# Never above this, so waits keep erring long: one long move can read up
-# to 89 steps/s (the meter's hold is 0 to 1.5 s, not one second), and the
-# footage shows 71-75 (#221 review).
+# Never above this, so waits keep erring long: one long move read up to
+# 89 steps/s by the share meter (#221 review). Timed stop to stop, long
+# pans run 62-69 (#280).
 PAN_MOST = 70.0
 # The camera has no stop: a move sent runs its whole length. So a route
 # move of more than FEED_LONGEST_S goes out in pieces of about
 # FEED_PIECE_S of turning, each sent while the one before still has
 # FEED_AHEAD_S to go, and Stop sends no more of them (#231). They are
-# timed at FEED_SPEED, the fastest the footage shows (71-75 pan, 30 along
-# a steep line): a guess too fast queues a little more, one too slow
-# would leave the camera waiting between pieces.
+# timed at FEED_SPEED, faster than the footage shows (62-69 pan stop to
+# stop, #280; about 30 along a steep line): a guess too fast queues a
+# little more, one too slow would leave the camera waiting between pieces.
 FEED_LONGEST_S = 0.6
 FEED_PIECE_S = 0.3
 FEED_AHEAD_S = 0.2
@@ -4282,6 +4284,10 @@ class Viewer:
         # left over from the step before (#208 review).
         route["before"] = self._live_thumb()
         route.pop("last_look", None)
+        # Before the send: the turn shows about 0.18 s after it, and an
+        # answer can take up to 2 s. The timer needs the still frames
+        # before the turn (#281 review).
+        route["turn"] = TurnTimer()
         session = route["session"]
         # A correction of a step or two that turns back would go into the
         # gears' play and not move the view at all (#203: 22:51:35).
@@ -4357,7 +4363,6 @@ class Viewer:
             route["out_units"] += max(abs(step[0]), abs(step[1]))
         route["seen"] = 0
         route["motion"] = []
-        route["turn"] = TurnTimer()
         slack = (send[0] - step[0], send[1] - step[1])
         self._log_move(
             f"{route['item']} step={step} aim={self._aim.at} pos={route['pos']}"
@@ -4685,7 +4690,12 @@ class Viewer:
         step = route["step"]
         x, y = abs(step[0]), abs(step[1])
         seconds = route.get("turned")
-        if self._speed is None or not seconds or x < SPEED_FROM_STEPS or y * PAN_TILT_RATIO > x:
+        if self._speed is None or x < SPEED_FROM_STEPS or y * PAN_TILT_RATIO > x:
+            return
+        if not seconds:
+            if route.get("item") == "middle":
+                # Calibrate's reason to run: say why the speed stays.
+                self._log_move(f"  pan speed kept at {self._speed[0]}: the picture did not show the turn whole")
             return
         seen = math.hypot(x, y) / seconds
         if not SPEED_RANGE[0] <= seen <= SPEED_RANGE[1]:
@@ -6069,16 +6079,21 @@ class Viewer:
             self._route_pct = self._route_meter.read(
                 data, time.monotonic(), width, height
             )
-            turn = self._route.get("turn")
-            if turn is not None:
-                # The move's own time, stop to stop, frame to frame (#280).
-                turn.feed(lead_thumb(data, width, height), self._now())
+        turn = self._route.get("turn") if self._route is not None else None
+        small = (
+            lead_thumb(data, width, height)
+            if turn is not None or self._lead.leading()
+            else None
+        )
+        if turn is not None:
+            # The move's own time, stop to stop, frame to frame (#280).
+            turn.feed(small, self._now())
         shown = True
         if self._lead.leading():
             # How far the camera's own picture shows the pressed turn. A
             # picture still turning is not shown: the last still one stays,
             # where the lead puts it (#237).
-            shown = self._lead.look(lead_thumb(data, width, height), self._now())
+            shown = self._lead.look(small, self._now())
         self._motion_box = self._motion.box
         now = time.monotonic()
         self._motion_log.feed(

@@ -727,6 +727,31 @@ class TurnTimerTests(unittest.TestCase):
         self.feed(timer, paired)
         self.assertAlmostEqual(timer.seconds(), 2.0, delta=2 / 15)
 
+    def test_a_timer_started_inside_the_turn_has_no_time(self) -> None:
+        # No still frame before the turn: it cannot tell turning from
+        # still, so it gives no time, not a short one (#281 review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.turn(0.0, 2.0)
+        end = frames[-1][1]
+        frames += [(2.0 + k / 15, end) for k in range(8)]
+        self.feed(timer, frames)
+        self.assertIsNone(timer.seconds())
+
+    def test_a_change_in_the_room_after_the_stop_is_not_the_turn(self) -> None:
+        # After STILL_AFTER still frames the turn is over: someone walking
+        # through before the settle does not lengthen it (#281 review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.still(0.0, 0.3) + self.turn(0.3, 2.3)
+        end = frames[-1][1]
+        frames += [(2.3 + k / 15, end) for k in range(6)]
+        frames += self.turn(2.7, 3.0, x0=300 + 8 * 30)
+        self.feed(timer, frames)
+        self.assertAlmostEqual(timer.seconds(), 2.0, delta=0.02)
+
     def test_no_turn_no_time(self) -> None:
         from mipc_local.lead import TurnTimer
 

@@ -159,6 +159,10 @@ class TurnTimer:
     # little more than a still one, and counted 0.4 to 0.7 s too long. On
     # the stream of three Go moves this is within a frame of the truth.
     PEAK_SHARE = 0.25
+    # Once the turn has shown, this many frames in a row that do not turn
+    # end it: a person or a light change in the room before the settle
+    # would otherwise lengthen it (#281 review).
+    STILL_AFTER = 4
 
     def __init__(self) -> None:
         self._prev: Image.Image | None = None
@@ -168,8 +172,11 @@ class TurnTimer:
         # Every frame fed: their mean gap is the stream's frame time, which
         # bunched arrivals do not change.
         self._fed: list[float] = []
+        self._still = 0
 
     def feed(self, live: Image.Image, now: float) -> None:
+        if self._still >= self.STILL_AFTER:
+            return
         if self._prev is not None:
             cells = _cells(self._prev, live)
             level = sorted(cells)[len(cells) // 2]
@@ -177,7 +184,10 @@ class TurnTimer:
                 cell > HOLD_COST * self._calm + HOLD_FLOOR for cell in cells
             ) >= HOLD_SHARE:
                 self.turned.append((now, level))
+                self._still = 0
             else:
+                if self.turned:
+                    self._still += 1
                 self._calm = level if self._calm is None else 0.8 * self._calm + 0.2 * level
         self._prev = live
         self._fed.append(now)
