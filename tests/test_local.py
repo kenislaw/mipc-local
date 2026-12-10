@@ -445,12 +445,14 @@ class PlayTests(unittest.TestCase):
         url = "rtmp://192.168.1.9/live"
         command = decode_command("ffmpeg", url)
         self.assertEqual(command[command.index("-hwaccel_device") + 1], "0")
-        # ffmpeg's own decoder on the GPU, one frame in, one out: cuvid
-        # held 11 frames of this camera's stream (#258).
+        # ffmpeg's own decoder on the GPU, and one thread on the way out:
+        # cuvid held 10-11 frames of this camera's stream, the output's
+        # threads 2 more (#258).
         self.assertEqual(command[command.index("-hwaccel") + 1], "cuda")
         self.assertEqual(command[command.index("-c:v") + 1], "h264")
-        self.assertEqual(command[command.index("-threads") + 1], "1")
-        self.assertLess(command.index("-threads"), command.index("-i"))
+        for option in ("-filter_threads", "-threads"):
+            self.assertEqual(command[command.index(option) + 1], "1")
+            self.assertGreater(command.index(option), command.index("-i"))
         self.assertEqual(command[command.index("-i") + 1], url)
         self.assertIn("-an", command)
         mode = command[command.index("-fps_mode") + 1]
@@ -631,8 +633,9 @@ class PlayTests(unittest.TestCase):
         self.assertLess(flags, pipe.index("-i"))
         self.assertEqual(pipe[pipe.index("-hwaccel") + 1], "cuda")
         self.assertEqual(pipe[pipe.index("-c:v") + 1], "h264")
-        self.assertEqual(pipe[pipe.index("-threads") + 1], "1")
-        self.assertLess(pipe.index("-threads"), pipe.index("-i"))
+        for option in ("-filter_threads", "-threads"):
+            self.assertEqual(pipe[pipe.index(option) + 1], "1")
+            self.assertGreater(pipe.index(option), pipe.index("-i"))
         self.assertNotIn("rtmp://", pipe)
         self.assertNotIn("-rtmp_buffer", pipe)
         piped_at = piped.index("-rtmp_buffer")

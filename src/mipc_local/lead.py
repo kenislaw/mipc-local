@@ -1,8 +1,8 @@
 """The shown picture moved ahead of the camera's own picture (#211).
 
-The camera's picture shows a press about 1.2 s after it is sent, and
-the PC adds only about 0.2 s of that. So the window moves the picture
-it has at once, by the shift the press will give, and takes that shift
+The camera's turn reaches the PC about 0.18 s after a press is sent;
+until #258 the decoder held the picture 0.7 s more. Either way the window
+moves the picture it has at once, by the shift the press will give, and takes that shift
 back as the camera's picture shows the turn.
 
 The shift the camera's picture shows is measured, not timed: each live
