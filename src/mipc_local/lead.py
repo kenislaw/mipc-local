@@ -23,19 +23,22 @@ not shown: the window keeps the last still picture where the lead puts
 it, and the next still one lands in the same place (#237). A held button
 is different: the camera turns for as long as it is held, and a kept
 picture slid on until its edge was 40 % of the window (#278). While held
-(``steady``), frames are shown as they come.
+(``steady``), frames are shown as they come. A held diagonal is led only
+until its picture shows the turn: the camera turns its two axes unevenly,
+and a lead along the sent path ran on and slid back (#284).
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from operator import mul
 
 from PIL import Image, ImageChops
 
-from mipc_local.vision import _cost, subpixel
+from mipc_local.vision import _best, _cost, subpixel
 
 # After a move should have ended: the picture shows it by then, or never
 # does. The camera's picture runs 0.2 to 0.4 s behind since #258, but the
@@ -104,6 +107,19 @@ HOLD_SHARE = 5
 # shown all it will (#235).
 PICTURE_SOONEST_S = 0.15
 PICTURE_LAG_S = 1.85
+# A held diagonal: the camera turned 105 of 125 pan steps sent but 68 of 125
+# tilt, for about a second no tilt at all, and its pan ran ahead of the
+# motor's timing. Its blurred frames of a plain view matched nowhere, the
+# lead ran to the cap and slid back 17 steps (#284). So a held straight path
+# whose smaller axis is at least this share of the larger leads only until
+# its picture first shows the turn; from then on the camera's frames are
+# shown as they come. Until then the picture is looked for anywhere between
+# the path and either axis (a tilt at its end turns none), and how far along
+# it is comes from the axis that went furthest.
+OFF_PATH_LEAST = 0.2
+# More pixels than this to try (a match takes about 20 us on the owner's
+# PC): every other one, so a look stays well within a frame's time.
+OFF_PATH_MOST = 400
 
 Shift = tuple[float, float]
 
@@ -265,6 +281,16 @@ class Lead:
         # A button held down: no picture is held back until the lead ends
         # (#278).
         self.steady = False
+        # A held diagonal whose picture has shown the turn: the camera's own
+        # frames are shown from then on, with no lead (#284).
+        self._unled = False
+
+    def click(self, now: float) -> None:
+        """A press that is not a held piece is about to go out: a held
+        diagonal's lead with no lead left ends, so the press is led as a
+        click is. Any other lead goes on as it was (#284 review)."""
+        if self._unled:
+            self._end(now)
 
     def active(self) -> bool:
         """Whether the shown picture is moved: leading or gliding."""
@@ -291,6 +317,8 @@ class Lead:
 
     def _lead_now(self, now: float) -> Shift:
         if not self.moves:
+            return (0.0, 0.0)
+        if self._unled:
             return (0.0, 0.0)
         to = self._point(self._sent(now))
         at = self._beyond(self.seen + self.past)
@@ -335,6 +363,16 @@ class Lead:
         ``start`` is later."""
         if math.hypot(*shift) <= 0:
             return
+        if self._unled and self.moves:
+            last = self.moves[-1]
+            if abs(last.dx * shift[1] - last.dy * shift[0]) > 1e-6 * last.size * math.hypot(
+                *shift
+            ) or last.dx * shift[0] + last.dy * shift[1] <= 0:
+                # Another way after a held diagonal no longer led: it gets
+                # its own lead, not that one's none (#284).
+                steady = self.steady
+                self._end(start if now is None else now)
+                self.steady = steady
         if self._held_from is not None or live is None:
             # The newest picture is one held back while it turns: the path
             # is measured from the last one shown (#237).
@@ -346,8 +384,11 @@ class Lead:
                 # The motor is done and the picture is past the end: this
                 # press starts from it, and what the last turned past its
                 # guess is glided out, not dropped or carried along another
-                # way (#233 review).
+                # way (#233 review). The piece being pressed is still held,
+                # however much of the path that cuts (#284 review).
+                steady = self.steady
                 self._rebase(live, at, self._total())
+                self.steady = steady
             elif abs(last.dx * shift[1] - last.dy * shift[0]) <= 1e-6 * last.size * math.hypot(
                 *shift
             ) and last.dx * shift[0] + last.dy * shift[1] > 0:
@@ -417,6 +458,50 @@ class Lead:
             done += move.left
         return best[1]
 
+    def _way(self) -> Shift | None:
+        """The path's one way, when every move goes that way and turns both
+        axes, the smaller at least OFF_PATH_LEAST of the larger (#284)."""
+        first = self.moves[0]
+        ux, uy = first.dx / first.size, first.dy / first.size
+        if min(abs(ux), abs(uy)) < OFF_PATH_LEAST * max(abs(ux), abs(uy)):
+            return None
+        for move in self.moves[1:]:
+            if abs(move.dx / move.size - ux) + abs(move.dy / move.size - uy) > 1e-6:
+                return None
+        return ux, uy
+
+    def _on_path(self, reach: float) -> Iterator[tuple[tuple[int, int], float]]:
+        """The whole pixels along the path from where the picture was seen
+        out to ``reach``, each with its length along the path."""
+        tried: set[tuple[int, int]] = set()
+        count = int((reach - self.seen) / LOOK_STEP) + 1
+        for length in [self.seen + LOOK_STEP * i for i in range(count)] + [reach]:
+            point = self._beyond(length)
+            key = (round(point[0]), round(point[1]))
+            if key not in tried:
+                tried.add(key)
+                yield key, length
+
+    def _off_path(
+        self, way: Shift, reach: float
+    ) -> Iterator[tuple[tuple[int, int], float]]:
+        """The whole pixels between a straight path and either axis, from
+        where the picture was seen out to ``reach``, each with how far along
+        the path it is by the axis that went furthest (#284)."""
+
+        def span(u: float) -> range:
+            end = reach * u
+            return range(math.floor(min(0.0, end)), math.ceil(max(0.0, end)) + 1)
+
+        ux, uy = way
+        xs, ys = span(ux), span(uy)
+        stride = 1 if len(xs) * len(ys) <= OFF_PATH_MOST else 2
+        for y in ys[::stride]:
+            for x in xs[::stride]:
+                along = max(x / ux, y / uy)
+                if self.seen - 1.0 <= along <= reach:
+                    yield (x, y), along
+
     def _sent(self, now: float) -> float:
         """How far along the path the camera is, from the motor speed."""
         return sum(move.sent(now) for move in self.moves)
@@ -441,6 +526,10 @@ class Lead:
         self.past = 0.0
         after = self._lead_now(now)
         self._fold(now, (before[0] - after[0], before[1] - after[1]))
+        if not self.moves:
+            # The picture shows all of it: the lead is over, and a held
+            # diagonal's no lead with it (#284 review).
+            self._forget()
 
     def ahead(self, now: float) -> Shift:
         """The shift to add to the shown picture now."""
@@ -489,21 +578,23 @@ class Lead:
         # so a match needs no margin to count (#238 review).
         after_hold = self._held_from is not None and not moving
         self._held_from = None
+        # The picture shown last: frames held back since were never shown
+        # (#284 review).
+        previous = self.live
         self.live = live
         total = self._total()
+        # A held diagonal not yet shown: looked for off the path too (#284).
+        way = self._way() if self.steady and not self._unled else None
+        if way is not None and now < self.moves[0].start + PICTURE_SOONEST_S and self.seen + self.past <= 0:
+            # Too soon to show this turn: what the picture shows, a Go's
+            # last piece say, is where the turn starts from (#284 review).
+            self.anchor = live
         here = self._beyond(self.seen + self.past)
         still = _cost(self.anchor, live, round(here[0]), round(here[1]))
         best: tuple[float, tuple[int, int], float] | None = None
         out: tuple[float, tuple[int, int], float] | None = None
-        tried: set[tuple[int, int]] = set()
         reach = total + min(PAST_MOST, max(PAST_LEAST, PAST_PART * self.pressed))
-        count = int((reach - self.seen) / LOOK_STEP) + 1
-        for length in [self.seen + LOOK_STEP * i for i in range(count)] + [reach]:
-            point = self._beyond(length)
-            key = (round(point[0]), round(point[1]))
-            if key in tried:
-                continue
-            tried.add(key)
+        for key, length in self._on_path(reach) if way is None else self._off_path(way, reach):
             cost = _cost(self.anchor, live, *key)
             if cost is None:
                 continue
@@ -527,7 +618,12 @@ class Lead:
             # Only forward: the camera does not turn back along the path.
             further = self._nearest(*fine)
             past = 0.0
-            if further >= total - 1e-9 and best[2] > total + 1e-9:
+            if way is not None:
+                along = max(fine[0] / way[0], fine[1] / way[1])
+                further = min(max(along, 0.0), total)
+                if best[2] > total + 1e-9:
+                    past = min(max(0.0, along - total), reach - total)
+            elif further >= total - 1e-9 and best[2] > total + 1e-9:
                 last = self.moves[-1]
                 end = self._point(total)
                 past = (
@@ -535,10 +631,32 @@ class Lead:
                 ) / last.size
                 past = min(max(0.0, past), reach - total)
             if further + past > self.seen + self.past + 0.1:
+                # What the lead adds now, before this picture: at a held
+                # diagonal's first show it is glided out as it is, not
+                # measured to a match that may be off (#284 review).
+                shown = self._lead_now(now)
                 self.seen = further
                 self.past = past
                 self.seen_at = now
                 self.shown = True
+                if way is not None:
+                    # What the lead adds is glided out: the camera's frames
+                    # are shown as they come from here on (#284). Less the
+                    # move from the picture shown last to this one, matched
+                    # between the two: the shown view stays where it was,
+                    # whether the turn came in one frame or over many
+                    # blurred ones (#284 review).
+                    moved = fine
+                    if previous is not None:
+
+                        def span(v: float) -> range:
+                            return range(math.floor(min(0.0, v)) - 1, math.ceil(max(0.0, v)) + 2)
+
+                        near = _best(previous, live, span(fine[0]), span(fine[1]))
+                        if near is not None:
+                            moved = (near[0], near[1])
+                    self._fold(now, (shown[0] - moved[0], shown[1] - moved[1]))
+                    self._unled = True
         first = self.moves[0]
         sent = self._sent(now)
         # The picture of the press being shown is due: once it showed the
@@ -550,8 +668,9 @@ class Lead:
             # Half the move at least: a picture that has only begun to
             # show a long turn may match nothing for a moment. Of the move
             # being shown, not of all pressed: a queued press's picture
-            # comes about 0.3 s after its motor is done.
-            (self.seen >= 0.5 * first.left or due)
+            # comes about 0.3 s after its motor is done. A held diagonal
+            # no longer led ends once its picture stops (#284).
+            (self.seen >= 0.5 * first.left or due or self._unled)
             and sent >= total - 1e-9
             and now - self.seen_at >= SEEN_HOLD_S
             # Past the search's reach, a picture still turning matches

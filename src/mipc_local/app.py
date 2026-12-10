@@ -3695,6 +3695,10 @@ class Viewer:
 
     def step(self, x: int, y: int) -> None:
         """Move one chosen step in a direction (-1, 0 or 1 per axis)."""
+        # A click, or a hold's first press: not a held piece. A held
+        # diagonal's lead with no lead left ends for it, so it is led as a
+        # click is (#284 review).
+        self._lead.click(self._now())
         size = self._step_size()
         self.nudge(x * size, y * size)
 
