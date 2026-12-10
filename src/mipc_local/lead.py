@@ -384,8 +384,11 @@ class Lead:
                 # The motor is done and the picture is past the end: this
                 # press starts from it, and what the last turned past its
                 # guess is glided out, not dropped or carried along another
-                # way (#233 review).
+                # way (#233 review). The piece being pressed is still held,
+                # however much of the path that cuts (#284 review).
+                steady = self.steady
                 self._rebase(live, at, self._total())
+                self.steady = steady
             elif abs(last.dx * shift[1] - last.dy * shift[0]) <= 1e-6 * last.size * math.hypot(
                 *shift
             ) and last.dx * shift[0] + last.dy * shift[1] > 0:
@@ -525,11 +528,8 @@ class Lead:
         self._fold(now, (before[0] - after[0], before[1] - after[1]))
         if not self.moves:
             # The picture shows all of it: the lead is over, and a held
-            # diagonal's no lead with it. A held piece being pressed is
-            # still held (#284 review).
-            steady = self.steady
+            # diagonal's no lead with it (#284 review).
             self._forget()
-            self.steady = steady
 
     def ahead(self, now: float) -> Shift:
         """The shift to add to the shown picture now."""

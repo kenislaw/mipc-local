@@ -455,6 +455,8 @@ class LeadTests(unittest.TestCase):
         end = view(365, 135)
         lead.look(end, 0.28)
         self.assertFalse(lead.leading())
+        # The held mark goes with it: a click however much later is a click.
+        self.assertFalse(lead.steady)
         lead.press(60.0, 0.1, (-6.0, 0.0), end, 60.0)
         self.assertAlmostEqual(lead.ahead(60.05)[0], -3.0, delta=0.01)
 
