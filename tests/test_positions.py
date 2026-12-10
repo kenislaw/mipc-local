@@ -2848,6 +2848,91 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIn("asked=(-3, 0)", lines[0])
         self.assertRegex(lines[0], r"turned=\(-3\.\d, [+-]0\.\d\)")
 
+    def _log(self) -> str:
+        return (self.file.parent / "moves.log").read_text(encoding="utf-8")
+
+    def test_the_count_follows_the_pan_the_picture_shows(self) -> None:
+        # A press turns 0.8 to 1.3 times its steps on the owner's camera;
+        # the picture reads a pan to 0.4 steps (#265). Right and left.
+        self._rested()
+        self.camera.gain = 0.8
+        self.viewer.nudge(20, 0)
+        self.drain()
+        self.assertEqual(self.camera.at, (316, 100))
+        self.assertEqual(self.viewer._aim.at, (316, 100))
+        self.assertIn("count follows the pan: -4, at (316, 100)", self._log())
+        self.clock += 20
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(-20, 0)
+        self.drain()
+        self.assertEqual(self.camera.at, (300, 100))
+        self.assertEqual(self.viewer._aim.at, (300, 100))
+        self.assertIn("count follows the pan: +4, at (300, 100)", self._log())
+
+    def test_a_pan_far_off_or_as_asked_and_any_tilt_leave_the_count(self) -> None:
+        self._rested()
+        # Half the press: further off than a press turns (#265).
+        self.camera.gain = 0.5
+        self.viewer.nudge(20, 0)
+        self.drain()
+        self.assertEqual(self.camera.at, (310, 100))
+        self.assertEqual(self.viewer._aim.at, (320, 100))
+        # Tilt: its picture scale is not trusted yet (#269).
+        self.clock += 20
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.camera.gain = 0.8
+        self.viewer.nudge(0, 10)
+        self.drain()
+        self.assertEqual(self.camera.at, (310, 108))
+        self.assertEqual(self.viewer._aim.at, (320, 110))
+        self.assertNotIn("count follows", self._log())
+
+    def test_a_pan_cut_at_a_stop_leaves_the_count_at_the_stop(self) -> None:
+        # The count says 30 but the camera is at 24: a press past the left
+        # stop puts both at 0, and the picture's 24 must not move the
+        # count off the stop (#266 review).
+        self._rested()
+        self.viewer._aim.at = (30, 100)
+        self.camera.at = (24, 100)
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.nudge(-40, 0)
+        self.drain()
+        self.assertEqual(self.camera.at, (0, 100))
+        self.assertEqual(self.viewer._aim.at, (0, 100))
+        self.assertNotIn("count follows", self._log())
+
+    def test_only_a_clear_whole_step_on_a_pan_reading_follows(self) -> None:
+        self._rested()
+        # Under a whole step: rounding, not a miss.
+        self.viewer._count_turned((20, 0), (19.2, 0.0))
+        self.assertEqual(self.viewer._aim.at, (300, 100))
+        # Off on the tilt, which was not pressed: the room, not this turn.
+        self.viewer._count_turned((20, 0), (17.4, 1.8))
+        self.assertEqual(self.viewer._aim.at, (300, 100))
+        self.viewer._count_turned((20, 0), (17.4, 1.3))
+        self.assertEqual(self.viewer._aim.at, (297, 100))
+        # Further off than the limit, either way.
+        self.viewer._count_turned((-20, 0), (-27.5, 0.0))
+        self.assertEqual(self.viewer._aim.at, (297, 100))
+        self.viewer._count_turned((-20, 0), (-26.6, 0.0))
+        self.assertEqual(self.viewer._aim.at, (290, 100))
+        # The log says what the count did: at the stop, nothing.
+        self.viewer._aim.at = (1, 100)
+        self.viewer._count_turned((-20, 0), (-24.0, 0.0))
+        self.assertEqual(self.viewer._aim.at, (0, 100))
+        self.assertIn("count follows the pan: -1, at (0, 100)", self._log())
+
+    def test_no_count_to_follow_without_a_known_aim(self) -> None:
+        self._rested()
+        self.camera.gain = 0.8
+        self.viewer._aim.at = None
+        self.viewer.nudge(20, 0)
+        self.drain()
+        self.assertIsNone(self.viewer._aim.at)
+        self.assertNotIn("count follows", self._log())
+
     def test_no_log_when_the_pictures_barely_overlap_or_the_room_changed(self) -> None:
         import mipc_local.app as app
 
