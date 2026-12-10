@@ -3685,10 +3685,12 @@ class ViewerPositionTests(unittest.TestCase):
         # between sends (#278): held, the queue is kept topped up, so the
         # camera never runs out of turning before the release, and has at
         # most HOLD_QUEUE_S left after it.
-        from mipc_local.app import HOLD_PIECE_LEAST, HOLD_QUEUE_S, HOLD_START_MS
+        from mipc_local.app import HOLD_PIECE_LEAST, HOLD_QUEUE_S, HOLD_SPEED_SHARE, HOLD_START_MS
 
         button, press = self._held_button()
-        self.camera.speed = 70.0
+        # A hold's short pieces turn at HOLD_SPEED_SHARE of a long move's
+        # speed (#282).
+        self.camera.speed = 70.0 * HOLD_SPEED_SHARE
         self.viewer._speed = (70.0, 30.0)
         start = self.clock
         self.viewer._press_move(press, 1, 0)
@@ -3711,8 +3713,9 @@ class ViewerPositionTests(unittest.TestCase):
         sizes = [call[1] for call in self.camera.calls if call[0] == "nudge"][1:]
         self.assertTrue(all(size >= HOLD_PIECE_LEAST for size in sizes), sizes)
         # A piece rounds up to a whole step.
-        self.assertLessEqual(max(sends), HOLD_QUEUE_S + 1 / 70.0 + 1e-6)
-        self.assertLessEqual(self.camera.busy_until - self.clock, HOLD_QUEUE_S + 1 / 70.0 + 1e-6)
+        step = 1 / self.camera.speed
+        self.assertLessEqual(max(sends), HOLD_QUEUE_S + step + 1e-6)
+        self.assertLessEqual(self.camera.busy_until - self.clock, HOLD_QUEUE_S + step + 1e-6)
         sent = sum(call[1] for call in self.camera.calls if call[0] == "nudge")
         self.drain(limit=start + 10)
         self.assertEqual(sum(call[1] for call in self.camera.calls if call[0] == "nudge"), sent)
@@ -3747,6 +3750,65 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.at = (350, 60)
         return camera
 
+    def _hold_on_true_camera(self, move: tuple[int, int], seconds: float) -> tuple[Camera, float, float]:
+        """Hold a move button ``seconds`` on a camera whose held pieces
+        turn at 0.87 of the stored (63, 28), as the owner's did: 61 and 63
+        steps/s against a stored 70 (#282). Returns the camera, the press
+        time and the release time."""
+        self.queue.clear()
+        button, press = self._held_button()
+        # The first press is done before the hold starts: its first piece
+        # fills an empty queue.
+        self.viewer.move_step.set("Step 5")
+        camera = self._true_camera(63.0 * 0.87, 28.0 * 0.87)
+        self.viewer._speed = (63.0, 28.0)
+        self.viewer._free_at = 0.0
+        start = self.clock
+        self.viewer._press_move(press, *move)
+        now = start
+        while now < start + seconds:
+            now += 0.01
+            self.drain(limit=now)
+            self.clock = camera.clock = max(self.clock, now)
+        button.state(["!pressed"])
+        self.viewer._release_move(press)
+        released = self.clock
+        self.drain(limit=released + 5)
+        return camera, start, released
+
+    def test_a_long_hold_stops_as_soon_as_a_short_one(self) -> None:
+        # Timed at the stored speed, the hold's queue grew as long as it
+        # was held: 0.33 s of turning after 2.2 s, 0.60 s after 3.7 s on
+        # the owner's camera (#282).
+        stops = []
+        for seconds in (2.0, 6.0):
+            camera, _start, released = self._hold_on_true_camera((1, 0), seconds)
+            stops.append(camera.busy_until - released)
+        self.assertLess(max(stops), 0.4, stops)
+        self.assertLess(abs(stops[1] - stops[0]), 0.1, stops)
+
+    def test_a_held_buttons_lead_slides_at_the_holds_speed(self) -> None:
+        # The lead slid the picture at the stored speed while the hold
+        # turned at 0.87-0.90 of it: the picture ran ahead (#282). A single
+        # press still turns at the stored speed.
+        from mipc_local.app import HOLD_SPEED_SHARE
+
+        button, press = self._held_button()
+        self.camera.speed = 70.0 * HOLD_SPEED_SHARE
+        self.viewer._speed = (70.0, 30.0)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        start = self.clock
+        self.viewer._press_move(press, 1, 0)
+        self.drain(limit=start + 0.1)
+        first = self.viewer._lead.moves[0]
+        self.assertAlmostEqual(first.seconds, first.size / 0.2 / 70.0, places=6)
+        self.drain(limit=start + 0.6)
+        last = self.viewer._lead.moves[-1]
+        self.assertGreater(len(self.viewer._lead.moves), 1)
+        self.assertAlmostEqual(last.seconds, last.size / 0.2 / (70.0 * HOLD_SPEED_SHARE), places=6)
+
     def test_a_held_tilt_or_line_keeps_the_camera_turning(self) -> None:
         # A tilt or a steep line turns at about 28 steps/s: a piece went out
         # only once the queue had all but run out, so the camera stopped
@@ -3755,32 +3817,14 @@ class ViewerPositionTests(unittest.TestCase):
 
         for move in ((1, 0), (0, 1), (1, 1)):
             with self.subTest(move=move):
-                self.queue.clear()
-                button, press = self._held_button()
-                # The first press is done before the hold starts: its first
-                # piece fills an empty queue.
-                self.viewer.move_step.set("Step 5")
-                camera = self._true_camera(63.0, 28.0)
-                self.viewer._speed = (63.0, 28.0)
-                self.viewer._free_at = 0.0
-                start = self.clock
-                self.viewer._press_move(press, *move)
-                now = start
-                while now < start + 3.0:
-                    now += 0.01
-                    self.drain(limit=now)
-                    self.clock = camera.clock = max(self.clock, now)
-                button.state(["!pressed"])
-                self.viewer._release_move(press)
-                released = self.clock
-                self.drain(limit=released + 5)
+                camera, start, released = self._hold_on_true_camera(move, 3.0)
                 held = [gap for at, gap in camera.idle if start + HOLD_START_MS / 1000 + 0.2 <= at < released]
                 self.assertEqual(held, [])
                 # Pieces of at least HOLD_PIECE_LEAST steps on an axis moved.
                 for _, x, y in camera.calls[1:]:
                     self.assertGreaterEqual(max(abs(x), abs(y)), HOLD_PIECE_LEAST, (x, y))
                 # It turned all the while: not a hold that sent nothing.
-                along = 28.0 if move[1] else 63.0
+                along = (28.0 if move[1] else 63.0) * 0.87
                 # Never more queued than HOLD_QUEUE_S, or the least piece on
                 # top of HOLD_REFILL_S, and a step of rounding: pieces sized
                 # at the pan's speed would queue a tilt twice that.
