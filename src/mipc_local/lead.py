@@ -143,6 +143,60 @@ def _cells(a: Image.Image, b: Image.Image) -> list[float]:
     return out
 
 
+class TurnTimer:
+    """When the camera's picture turned during one move: the frames that
+    changed from the one before as a turn does (the lead's own rule,
+    #237). First to last, plus one frame, is the move's time stop to stop.
+    The share meter overstated it: it compares against a frame held half a
+    second, holds its peak, and is read every 0.2 s (#280)."""
+
+    # Of the frames between the first and last turning one, at least this
+    # share must turn: a plain view, where part of the turn shows nothing,
+    # would cut the time short.
+    LEAST_SHARE = 0.6
+    # A turning frame changes at least this share of the most any frame of
+    # the move changed: the picture sharpening after the stop changes a
+    # little more than a still one, and counted 0.4 to 0.7 s too long. On
+    # the stream of three Go moves this is within a frame of the truth.
+    PEAK_SHARE = 0.25
+
+    def __init__(self) -> None:
+        self._prev: Image.Image | None = None
+        self._calm: float | None = None
+        # (time, median change) of each frame that changed as a turn does.
+        self.turned: list[tuple[float, float]] = []
+        # Every frame fed: their mean gap is the stream's frame time, which
+        # bunched arrivals do not change.
+        self._fed: list[float] = []
+
+    def feed(self, live: Image.Image, now: float) -> None:
+        if self._prev is not None:
+            cells = _cells(self._prev, live)
+            level = sorted(cells)[len(cells) // 2]
+            if self._calm is not None and sum(
+                cell > HOLD_COST * self._calm + HOLD_FLOOR for cell in cells
+            ) >= HOLD_SHARE:
+                self.turned.append((now, level))
+            else:
+                self._calm = level if self._calm is None else 0.8 * self._calm + 0.2 * level
+        self._prev = live
+        self._fed.append(now)
+
+    def seconds(self) -> float | None:
+        """The turn's time stop to stop, or None when it did not show well."""
+        if not self.turned or len(self._fed) < 2:
+            return None
+        peak = max(level for _, level in self.turned)
+        times = [now for now, level in self.turned if level >= self.PEAK_SHARE * peak]
+        if len(times) < 3:
+            return None
+        frame = (self._fed[-1] - self._fed[0]) / (len(self._fed) - 1)
+        turned = times[-1] - times[0]
+        if frame <= 0 or len(times) < self.LEAST_SHARE * (turned / frame + 1):
+            return None
+        return turned + frame
+
+
 def _ease(part: float) -> float:
     """0 to 1: gentle at both ends, so the shown picture starts from
     standing and stops without a jolt."""

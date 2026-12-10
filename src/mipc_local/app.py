@@ -74,7 +74,7 @@ from mipc_local.play import (
 from mipc_local.motionlog import MotionLog
 from mipc_local.night import PROBE_LOOK_S, NightKeeper, SwitchSettle, levels_from_dark
 from mipc_local.session import Session
-from mipc_local.lead import Lead
+from mipc_local.lead import Lead, TurnTimer
 from mipc_local.tips import HoverTip
 from mipc_local.vision import (
     MAX_DX,
@@ -1112,6 +1112,9 @@ MEASURE_PLAN = (
 # known), and HOME_TILT down: the owner's camera stops turning about 183
 # steps up. It is timed at the measured speed, or HOME_SPEED, slow so the
 # wait errs long (a turn cut short would queue the next move), HOME_WAIT_SHARE over, plus HOME_WAIT_EXTRA_S.
+# The motor runs the whole move out against the stops, 700 steps in about
+# 10.4 s at 67 steps/s; at the speed timed stop to stop (#280) a tenth over
+# covers it, where 1.25 x the old low speed plus 1.5 s waited 18 s.
 # HOME_PAN is over 3 x HOME_TILT by more than a step for each piece the
 # move goes out in, so the line and every piece are flatter than one tilt
 # step in three (PAN_TILT_RATIO). A steeper line turns at the tilt's speed,
@@ -1121,8 +1124,8 @@ HOME_PAN = 700
 HOME_MARGIN = 60
 HOME_TILT = 220
 HOME_SPEED = (20.0, 12.0)
-HOME_WAIT_SHARE = 1.25
-HOME_WAIT_EXTRA_S = 1.5
+HOME_WAIT_SHARE = 1.1
+HOME_WAIT_EXTRA_S = 0.5
 # The pan and tilt speeds every move is sent with are 48 and 16 (#210).
 PAN_TILT_RATIO = 3
 # The pan speed from long flat Go moves (#220): Measure range's 40-step
@@ -4073,9 +4076,10 @@ class Viewer:
                 self._route_say(f"{going}: raising the view")
             elif item == "middle":
                 far = self._aim.far or (0, None)
-                route["steps"] = steps_to(
-                    far[0] // 2 - pos[0], self._pan_height(HOME_RAISE) - pos[1]
-                )
+                # One move: its pieces chain with no stop between, where
+                # halves of STEP_X each waited out a settle (#280).
+                there = (far[0] // 2 - pos[0], self._pan_height(HOME_RAISE) - pos[1])
+                route["steps"] = [there] if there != (0, 0) else []
                 if route.get("measuring"):
                     route["there"] = (
                         f"Range measured: pan 0 to {far[0]} steps, tilt counted "
@@ -4353,6 +4357,7 @@ class Viewer:
             route["out_units"] += max(abs(step[0]), abs(step[1]))
         route["seen"] = 0
         route["motion"] = []
+        route["turn"] = TurnTimer()
         slack = (send[0] - step[0], send[1] - step[1])
         self._log_move(
             f"{route['item']} step={step} aim={self._aim.at} pos={route['pos']}"
@@ -4606,9 +4611,12 @@ class Viewer:
                 # moves: the shift is 0 and agrees with nothing (#192).
                 moved = True
                 route["shifts"].append(dx if axis == "x" else dy)
+        turn = route.get("turn")
+        route["turned"] = turn.seconds() if turn is not None else None
         self._log_move(
             f"  settled moved={moved} peak_share={route.get('seen', 0)}% "
             f"motion_s={self._motion_span(route):.1f} "
+            + (f"turned={route['turned']:.2f}s " if route["turned"] else "")
             + (f"first={route['motion'][0]:.1f}s " if route.get("motion") else "")
             + f"took={route.get('took', 0.0):.1f}s "
             + (f"shift=({shift[0]},{shift[1]}) cost={shift[2]:.1f}/{shift[3]:.1f} " if shift else "")
@@ -4671,18 +4679,23 @@ class Viewer:
         return shift * middle > 0 and abs(shift - middle) <= abs(middle) / 2
 
     def _learn_pan_speed(self, route: dict) -> None:
-        """Take the pan speed from a long flat move (#220)."""
+        """Take the pan speed from a long flat move, timed stop to stop in
+        the picture (#220, #280). The move to the middle, from the stops,
+        sets it at once: that is what Calibrate is for. Go moves refine it."""
         step = route["step"]
         x, y = abs(step[0]), abs(step[1])
-        span = self._motion_span(route)
-        if self._speed is None or x < SPEED_FROM_STEPS or y * PAN_TILT_RATIO > x or span <= 0.7:
+        seconds = route.get("turned")
+        if self._speed is None or not seconds or x < SPEED_FROM_STEPS or y * PAN_TILT_RATIO > x:
             return
-        seen = math.hypot(x, y) / (span - 0.5)
+        seen = math.hypot(x, y) / seconds
         if not SPEED_RANGE[0] <= seen <= SPEED_RANGE[1]:
             return
-        self._pan_seen = (self._pan_seen + [seen])[-SPEED_SEEN:]
-        if len(self._pan_seen) < SPEED_LEAST_SEEN:
-            return
+        if route.get("item") == "middle":
+            self._pan_seen = [seen]
+        else:
+            self._pan_seen = (self._pan_seen + [seen])[-SPEED_SEEN:]
+            if len(self._pan_seen) < SPEED_LEAST_SEEN:
+                return
         pan = min(round(statistics.median(self._pan_seen), 1), PAN_MOST)
         if abs(pan - self._speed[0]) <= 0.05 * self._speed[0]:
             return
@@ -6056,6 +6069,10 @@ class Viewer:
             self._route_pct = self._route_meter.read(
                 data, time.monotonic(), width, height
             )
+            turn = self._route.get("turn")
+            if turn is not None:
+                # The move's own time, stop to stop, frame to frame (#280).
+                turn.feed(lead_thumb(data, width, height), self._now())
         shown = True
         if self._lead.leading():
             # How far the camera's own picture shows the pressed turn. A

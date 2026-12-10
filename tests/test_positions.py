@@ -13,6 +13,7 @@ from mipc_local.aim import STEP_X, STEP_Y, Aim, steps_to
 import mipc_local.app as app_module
 from mipc_local.app import FEED_AHEAD_S, FEED_PIECE_S, FEED_SPEED, PATROL_DWELL_MS, Viewer
 from mipc_local.config import load_config, save_config, stored_spots
+from mipc_local.vision import lead_thumb
 
 
 def _world():
@@ -122,6 +123,19 @@ class Camera:
             picture = WORLD.crop((x0, y0, x0 + 480, y0 + 270)).resize((320, 180))
             view = _VIEWS[(x0, y0)] = picture.convert("RGB").tobytes()
         return view, 320, 180
+
+    def turning_frame(self) -> tuple[bytes, int, int]:
+        """The view as the stream shows it: ``lag`` s late, and a few
+        pixels on each time while a move runs, as a turning picture is
+        (#280). The meter's hold is not part of the turn."""
+        seen = self.clock - self.lag
+        for a, b in self.windows[-4:]:
+            if a <= seen < b - 1.0:
+                x0 = 50 + self.at[0] - 4 * (int((seen - a) * 30) % 6)
+                y0 = 30 + (self.far[1] - self.at[1])
+                picture = WORLD.crop((x0, y0, x0 + 480, y0 + 270)).resize((320, 180))
+                return picture.convert("RGB").tobytes(), 320, 180
+        return self.frame()
 
     def motion(self) -> int:
         if self.panned_low:
@@ -380,7 +394,27 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer._route_pct = self.camera.motion()
             if self.live and callable(getattr(self.camera, "frame", None)):
                 self.viewer._last_frame = self.camera.frame()
+            self._stream_to(when)
             fn()
+
+    def _stream_to(self, when: float) -> None:
+        """The stream's frames up to ``when``, 15 a second, into the
+        move's own timer, as _watch_frame feeds them (#280)."""
+        route = self.viewer._route
+        turn = route.get("turn") if route is not None else None
+        if turn is not getattr(self, "_turn", None):
+            self._turn, self._frame_t = turn, self.clock
+        if turn is None or not self.live or not callable(getattr(self.camera, "frame", None)):
+            return
+        now = self.camera.clock
+        while self._frame_t + 1 / 15 <= when:
+            self._frame_t += 1 / 15
+            self.camera.clock = self._frame_t
+            # A camera that draws its own view keeps it.
+            own = not hasattr(self.camera, "turning_frame") or type(self.camera).frame is not Camera.frame
+            frame = self.camera.frame() if own else self.camera.turning_frame()
+            turn.feed(lead_thumb(*frame), self._frame_t)
+        self.camera.clock = now
 
     def nudges(self) -> int:
         return len(self.camera.calls)
@@ -1333,6 +1367,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._aim.far = (700, None)
         self.viewer._aim.at = (300, 100)
         self.viewer._speed = (43.15, 28.62)
+        # The stream shows a turn about a quarter second after the send.
+        self.camera.lag = 0.25
         self.viewer._view_scale = (-0.2, 0.2)
         self.viewer._spots = {1: (50, 100), 2: (300, 100)}
         took = []
@@ -1721,30 +1757,57 @@ class ViewerPositionTests(unittest.TestCase):
 
     def test_short_steep_or_odd_moves_teach_nothing(self) -> None:
         self.viewer._speed = (43.15, 28.62)
-        for step, motion in (
-            ((60, 0), [1.0, 2.5]),      # too short to tell
-            ((120, 60), [1.0, 4.0]),    # steep: the tilt's speed
-            ((255, 0), [1.0, 1.5]),     # 510 steps/s: not a real span
-            ((255, 0), [1.0, 1.6]),     # under the meter's hold
+        for step, turned in (
+            ((60, 0), 1.5),             # too short to tell
+            ((120, 60), 3.0),           # steep: the tilt's speed
+            ((255, 0), 0.5),            # 510 steps/s: not a real time
+            ((255, 0), None),           # the picture did not show it well
         ):
-            self.viewer._learn_pan_speed({"step": step, "motion": motion})
+            self.viewer._learn_pan_speed({"step": step, "turned": turned})
         self.assertEqual(self.viewer._pan_seen, [])
         # Two good ones are not enough; the third sets the median.
-        for span in (4.0, 4.5):
-            self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.0 + span]})
+        for turned in (3.5, 4.0):
+            self.viewer._learn_pan_speed({"step": (255, 0), "turned": turned})
         self.assertEqual(self.viewer._speed, (43.15, 28.62))
-        self.viewer._learn_pan_speed({"step": (-255, 5), "motion": [1.0, 4.6]})
-        # The median, 255 / 3.5 = 72.9, stops at the cap (#221 review).
+        self.viewer._learn_pan_speed({"step": (-255, 5), "turned": 3.6})
+        # The median, 255 / 3.6 = 70.8, stops at the cap (#221 review).
         self.assertEqual(self.viewer._speed[0], 70.0)
         # Within 5 % of it: nothing to save.
         before = self.viewer._speed
-        self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 4.7]})
+        self.viewer._learn_pan_speed({"step": (255, 0), "turned": 3.7})
         self.assertEqual(self.viewer._speed, before)
+
+    def test_each_frame_of_a_move_goes_to_its_timer(self) -> None:
+        # The stream's own frames time a move stop to stop (#280).
+        fed = []
+
+        class Spy:
+            def feed(self, picture, now):
+                fed.append(now)
+
+        self.viewer._route = {"turn": Spy()}
+        try:
+            self.viewer._show_rgb(*self.camera.frame())
+            self.viewer._show_rgb(*self.camera.frame())
+        finally:
+            self.viewer._route = None
+        self.assertEqual(len(fed), 2)
+
+    def test_the_move_to_the_middle_sets_the_pan_speed_at_once(self) -> None:
+        # Calibrate's own move from the stops, timed stop to stop, is what
+        # calibrating is for: one sets the speed, past any three Go moves
+        # (#280).
+        self.viewer._speed = (55.3, 28.62)
+        for _ in range(3):
+            self.viewer._learn_pan_speed({"step": (255, 0), "turned": 255 / 56.0})
+        self.viewer._learn_pan_speed({"step": (232, 0), "turned": 232 / 64.0, "item": "middle"})
+        self.assertAlmostEqual(self.viewer._speed[0], 64.0, delta=0.1)
+        self.assertEqual(self.viewer._pan_seen, [232 / (232 / 64.0)])
 
     def test_the_learned_pan_speed_is_the_median(self) -> None:
         self.viewer._speed = (43.15, 28.62)
         for seen in (50.0, 66.0, 60.0):
-            self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.5 + 255 / seen]})
+            self.viewer._learn_pan_speed({"step": (255, 0), "turned": 255 / seen})
         self.assertAlmostEqual(self.viewer._speed[0], 60.0, delta=0.1)
 
     def test_a_step_past_the_search_never_ends_early_on_a_match(self) -> None:
@@ -1790,11 +1853,11 @@ class ViewerPositionTests(unittest.TestCase):
         # (#221 review). Three at 85 stop at the cap.
         self.viewer._speed = (43.15, 28.62)
         for _ in range(3):
-            self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.5 + 255 / 85]})
+            self.viewer._learn_pan_speed({"step": (255, 0), "turned": 255 / 85})
         self.assertEqual(self.viewer._speed[0], PAN_MOST)
         # Over 90 is not a speed at all.
         self.viewer._pan_seen = []
-        self.viewer._learn_pan_speed({"step": (255, 0), "motion": [1.0, 1.5 + 255 / 95]})
+        self.viewer._learn_pan_speed({"step": (255, 0), "turned": 255 / 95})
         self.assertEqual(self.viewer._pan_seen, [])
 
     def test_calibrate_counts_from_the_stops_without_the_picture(self) -> None:
@@ -1818,6 +1881,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(self.camera.calls[0], ("nudge", -760, -220))
         self.assertEqual(self.camera.queued, 0)
         self.assertEqual(self.camera.at, (350, 45))
+        # To the middle in one move, not halves that each settle (#280).
+        self.assertEqual([call for call in self.camera.calls if call[1] > 0], [("nudge", 350, 0)])
         self.assertEqual(self.viewer._aim.at, (350, 45))
         self.assertTrue(
             self.viewer.status.get().startswith("Calibrated from the bottom left stops"),
@@ -1926,8 +1991,11 @@ class ViewerPositionTests(unittest.TestCase):
         route = self.viewer._route
         self.assertIsNotNone(route)
         length = (700**2 + 220**2) ** 0.5
-        self.assertAlmostEqual(route["home_wait"], 1.25 * length / 70.0 + 1.5, places=3)
-        self.assertLess(route["home_wait"], 15.0)
+        self.assertAlmostEqual(route["home_wait"], 1.1 * length / 70.0 + 0.5, places=3)
+        # The motor runs the move out against the stops: never less than
+        # its own time at the speed (#280).
+        self.assertGreater(route["home_wait"], length / 70.0)
+        self.assertLess(route["home_wait"], 12.5)
         self.drain()
         self.assertIn("At the corner", self.viewer.status.get())
         # Every piece is flatter than one in three, never exactly that: the
