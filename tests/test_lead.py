@@ -676,5 +676,137 @@ class LeadTests(unittest.TestCase):
         self.assertLess(self.lead.ahead(4.05)[0], -1.0)
 
 
+class TurnTimerTests(unittest.TestCase):
+    """A move's time stop to stop, from the frames (#280)."""
+
+    def feed(self, timer, frames):
+        for now, picture in frames:
+            timer.feed(picture, now)
+
+    def still(self, t0, t1, x=300, gap=1 / 15):
+        n = round((t1 - t0) / gap)
+        return [(t0 + k * gap, view(x, 120)) for k in range(n)]
+
+    def turn(self, t0, t1, x0=300, per_frame=8, gap=1 / 15):
+        n = round((t1 - t0) / gap)
+        return [(t0 + k * gap, view(x0 + per_frame * (k + 1), 120)) for k in range(n)]
+
+    def test_first_to_last_turning_frame_plus_one(self) -> None:
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.still(0.0, 0.3) + self.turn(0.3, 2.3)
+        end = frames[-1][1]
+        frames += [(2.3 + k / 15, end) for k in range(8)]
+        self.feed(timer, frames)
+        self.assertAlmostEqual(timer.seconds(), 2.0, delta=0.02)
+
+    def test_the_picture_settling_after_the_stop_is_not_the_turn(self) -> None:
+        # After the stop the picture sharpens: it changes a little more
+        # than a still one. That once counted 0.4 to 0.7 s too long.
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.still(0.0, 0.3) + self.turn(0.3, 2.3)
+        end = frames[-1][0]
+        x = 300 + 8 * 30
+        # A shift of one world pixel each frame: more than still, far less
+        # than turning.
+        frames += [(end + k / 15, view(x + (k % 2), 120)) for k in range(1, 8)]
+        self.feed(timer, frames)
+        self.assertAlmostEqual(timer.seconds(), 2.0, delta=0.02)
+
+    def test_a_turn_seen_only_in_part_has_no_time(self) -> None:
+        # A plain view shows a turn only now and then: no time from it.
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.still(0.0, 0.3)
+        # Only every third frame differs from the one before.
+        for k in range(30):
+            frames.append((0.3 + k / 15, view(300 + 24 * (k // 3), 120)))
+        self.feed(timer, frames)
+        self.assertIsNone(timer.seconds())
+
+    def test_frames_that_reach_the_pc_in_pairs_time_the_same(self) -> None:
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.still(0.0, 0.3) + self.turn(0.3, 2.3)
+        end = frames[-1][1]
+        frames += [(2.3 + k / 15, end) for k in range(8)]
+        # Every other frame arrives with the next, 3 ms before it.
+        paired = [(now + (1 / 15 - 0.003 if k % 2 == 0 else 0.0), picture) for k, (now, picture) in enumerate(frames)]
+        self.feed(timer, paired)
+        self.assertAlmostEqual(timer.seconds(), 2.0, delta=2 / 15)
+
+    def test_a_timer_started_inside_the_turn_has_no_time(self) -> None:
+        # No still frame before the turn: it cannot tell turning from
+        # still, so it gives no time, not a short one (#281 review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.turn(0.0, 2.0)
+        end = frames[-1][1]
+        frames += [(2.0 + k / 15, end) for k in range(8)]
+        self.feed(timer, frames)
+        self.assertIsNone(timer.seconds())
+
+    def test_a_change_in_the_room_after_the_stop_is_not_the_turn(self) -> None:
+        # After STILL_AFTER still frames the turn is over: someone walking
+        # through before the settle does not lengthen it (#281 review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        timer.sent_all(0.0)
+        frames = self.still(0.0, 0.3) + self.turn(0.3, 2.3)
+        end = frames[-1][1]
+        frames += [(2.3 + k / 15, end) for k in range(6)]
+        frames += self.turn(2.7, 3.0, x0=300 + 8 * 30)
+        self.feed(timer, frames)
+        self.assertAlmostEqual(timer.seconds(), 2.0, delta=0.02)
+
+    def test_a_pause_while_pieces_go_out_is_part_of_the_move(self) -> None:
+        # One piece answered late: the camera stands a moment mid-move.
+        # That is the move's own time, not its end, or the speed reads
+        # high (#281 re-review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.still(0.0, 0.3) + self.turn(0.3, 1.3)
+        mid = frames[-1][1]
+        frames += [(1.3 + k / 15, mid) for k in range(6)]
+        for now, picture in frames:
+            timer.feed(picture, now)
+        # The last piece goes out; the rest of the turn, then still.
+        timer.sent_all(1.7)
+        rest = self.turn(1.7, 2.7, x0=300 + 8 * 15)
+        end = rest[-1][1]
+        rest += [(2.7 + k / 15, end) for k in range(8)]
+        self.feed(timer, rest)
+        self.assertAlmostEqual(timer.seconds(), 2.4, delta=0.02)
+
+    def test_still_frames_before_the_turn_do_not_end_it(self) -> None:
+        # The picture shows the turn 0.2 to 0.4 s after the send: the still
+        # frames before it are not the turn's end (#281 re-review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        timer.sent_all(0.0)
+        # Six still frames after the send's picture is due, then the turn.
+        frames = self.still(0.0, 0.7) + self.turn(0.7, 2.7)
+        end = frames[-1][1]
+        frames += [(2.7 + k / 15, end) for k in range(8)]
+        self.feed(timer, frames)
+        self.assertAlmostEqual(timer.seconds(), 2.0, delta=0.02)
+
+    def test_no_turn_no_time(self) -> None:
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        self.feed(timer, self.still(0.0, 2.0))
+        self.assertIsNone(timer.seconds())
+
+
 if __name__ == "__main__":
     unittest.main()
