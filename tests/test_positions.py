@@ -3848,6 +3848,14 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertGreater(self.nudges(), 1)
         self.assertFalse(self.viewer._lead.steady)
 
+    def test_a_step_is_not_a_held_piece(self) -> None:
+        # A click after a hold, or a hold's first press: the held mark is
+        # off, so a held diagonal's lead with no lead left ends for it and
+        # it is led as a click is (#284 review).
+        self.viewer._lead.steady = True
+        self.viewer.step(1, 0)
+        self.assertFalse(self.viewer._lead.steady)
+
     def test_a_held_button_shows_the_frames_as_they_come(self) -> None:
         # The camera's own frames are not held back while a button is held
         # (#278): the hold's sends mark the lead steady.

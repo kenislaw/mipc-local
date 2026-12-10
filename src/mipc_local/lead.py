@@ -38,7 +38,7 @@ from operator import mul
 
 from PIL import Image, ImageChops
 
-from mipc_local.vision import _cost, subpixel
+from mipc_local.vision import _best, _cost, subpixel
 
 # After a move should have ended: the picture shows it by then, or never
 # does. The camera's picture runs 0.2 to 0.4 s behind since #258, but the
@@ -358,11 +358,14 @@ class Lead:
             return
         if self._unled and self.moves:
             last = self.moves[-1]
-            if abs(last.dx * shift[1] - last.dy * shift[0]) > 1e-6 * last.size * math.hypot(
-                *shift
-            ) or last.dx * shift[0] + last.dy * shift[1] <= 0:
-                # Another way after a held diagonal no longer led: it gets
-                # its own lead, not that one's none (#284).
+            if (
+                not self.steady
+                or abs(last.dx * shift[1] - last.dy * shift[0])
+                > 1e-6 * last.size * math.hypot(*shift)
+                or last.dx * shift[0] + last.dy * shift[1] <= 0
+            ):
+                # A click, or another way, after a held diagonal no longer
+                # led: it gets its own lead, not that one's none (#284).
                 steady = self.steady
                 self._end(start if now is None else now)
                 self.steady = steady
@@ -516,6 +519,10 @@ class Lead:
         self.past = 0.0
         after = self._lead_now(now)
         self._fold(now, (before[0] - after[0], before[1] - after[1]))
+        if not self.moves:
+            # The picture shows all of it: the lead is over, and a held
+            # diagonal's no lead with it (#284 review).
+            self._forget()
 
     def ahead(self, now: float) -> Shift:
         """The shift to add to the shown picture now."""
@@ -541,6 +548,7 @@ class Lead:
             self.live = live
             return True
         cells = _cells(self._prev, live) if self._prev is not None else None
+        previous = self._prev
         self._prev = live
         moving = False
         if cells is not None:
@@ -568,6 +576,10 @@ class Lead:
         total = self._total()
         # A held diagonal not yet shown: looked for off the path too (#284).
         way = self._way() if self.steady and not self._unled else None
+        if way is not None and now < self.moves[0].start + PICTURE_SOONEST_S and self.seen + self.past <= 0:
+            # Too soon to show this turn: what the picture shows, a Go's
+            # last piece say, is where the turn starts from (#284 review).
+            self.anchor = live
         here = self._beyond(self.seen + self.past)
         still = _cost(self.anchor, live, round(here[0]), round(here[1]))
         best: tuple[float, tuple[int, int], float] | None = None
@@ -610,14 +622,31 @@ class Lead:
                 ) / last.size
                 past = min(max(0.0, past), reach - total)
             if further + past > self.seen + self.past + 0.1:
+                # What the lead adds now, before this picture: at a held
+                # diagonal's first show it is glided out as it is, not
+                # measured to a match that may be off (#284 review).
+                shown = self._lead_now(now)
                 self.seen = further
                 self.past = past
                 self.seen_at = now
                 self.shown = True
                 if way is not None:
                     # What the lead adds is glided out: the camera's frames
-                    # are shown as they come from here on (#284).
-                    self._fold(now, self._lead_now(now))
+                    # are shown as they come from here on (#284). Less the
+                    # move from the picture shown last to this one, matched
+                    # between the two: the shown view stays where it was,
+                    # whether the turn came in one frame or over many
+                    # blurred ones (#284 review).
+                    moved = fine
+                    if previous is not None:
+
+                        def span(v: float) -> range:
+                            return range(math.floor(min(0.0, v)) - 1, math.ceil(max(0.0, v)) + 2)
+
+                        near = _best(previous, live, span(fine[0]), span(fine[1]))
+                        if near is not None:
+                            moved = (near[0], near[1])
+                    self._fold(now, (shown[0] - moved[0], shown[1] - moved[1]))
                     self._unled = True
         first = self.moves[0]
         sent = self._sent(now)

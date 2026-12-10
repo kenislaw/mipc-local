@@ -311,6 +311,7 @@ class LeadTests(unittest.TestCase):
                 lead = Lead()
                 pressed, now, frame = 0, 0.0, view(300, 200)
                 shown_before, most_back, most_ahead = 0.0, 0.0, 0.0
+                last, most_step_back = None, 0.0
                 while now < 2.5:
                     if pressed < 9 and now >= 0.15 * pressed:
                         lead.steady = True
@@ -319,7 +320,8 @@ class LeadTests(unittest.TestCase):
                     # The camera's picture: 40 px a second of pan from
                     # 0.25 s after the first press, ``share`` of it in tilt.
                     pan = min(6.0 * pressed, max(0.0, 40.0 * (now - 0.25)))
-                    frame = view(300 + round(5 * pan), 200 - round(5 * pan * share))
+                    tilt = round(5 * pan * share) / 5
+                    frame = view(300 + round(5 * pan), 200 - round(5 * tilt))
                     if lead.leading():
                         lead.look(frame, now)
                     ahead = lead.ahead(now)
@@ -327,9 +329,16 @@ class LeadTests(unittest.TestCase):
                     shown = pan - ahead[0]
                     most_back = max(most_back, shown_before - shown)
                     shown_before = max(shown_before, shown)
+                    # The tilt the lead added and the camera did not turn
+                    # slides out; it does not jump out in one frame (#284
+                    # review).
+                    if last is not None:
+                        most_step_back = max(most_step_back, last[0] - shown, last[1] - (tilt + ahead[1]))
+                    last = (shown, tilt + ahead[1])
                     now += 0.067
                 self.assertLess(most_ahead, 12.0)
                 self.assertLess(most_back, 2.0)
+                self.assertLess(most_step_back, 2.0)
                 self.assertFalse(lead.active())
 
     def test_another_way_after_a_held_diagonal_is_led(self) -> None:
@@ -345,10 +354,86 @@ class LeadTests(unittest.TestCase):
         turned = view(330, 200)
         for now in (0.4, 0.47, 0.54):
             self.lead.look(turned, now)
-        self.assertEqual(self.lead.ahead(0.6), (0.0, 0.0))
-        self.lead.press(0.6, 0.1, (-6.0, 0.0), turned, 0.6)
-        self.assertAlmostEqual(self.ahead_x(0.65), -3.0, delta=0.01)
+        # The tilt it led is glided out from where it was shown.
+        self.assertAlmostEqual(self.lead.ahead(0.41)[1], 6.0, delta=0.5)
+        self.assertEqual(self.lead.ahead(0.85), (0.0, 0.0))
+        self.lead.press(0.85, 0.1, (-6.0, 0.0), turned, 0.85)
+        self.assertAlmostEqual(self.ahead_x(0.9), -3.0, delta=0.01)
         self.assertTrue(self.lead.steady)
+
+    def _held_diagonal_shown(self) -> Lead:
+        """Held up-right, its picture has shown the turn: no lead left."""
+        lead = Lead()
+        start = view(300, 200)
+        lead.steady = True
+        lead.press(0.0, 0.15, (-6.0, 6.0), start)
+        for now in (0.2, 0.27):
+            lead.look(start, now)
+        lead.look(view(315, 185), 0.34)
+        self.assertEqual(lead._lead_now(0.34), (0.0, 0.0))
+        return lead
+
+    def test_a_click_after_a_held_diagonal_is_led(self) -> None:
+        # A click (Viewer.step takes steady off) the same way, or another
+        # diagonal way, while that lead still runs: led as a click is, from
+        # a lead of its own (#284 review).
+        for shift in ((-6.0, 6.0), (6.0, 6.0)):
+            with self.subTest(shift=shift):
+                lead = self._held_diagonal_shown()
+                lead.steady = False
+                here = view(315, 185)
+                # After the hold's own glide is over.
+                lead.press(1.0, 0.1, shift, here, 1.0)
+                fresh = Lead()
+                fresh.press(1.0, 0.1, shift, here, 1.0)
+                self.assertEqual(lead.ahead(1.05), fresh.ahead(1.05))
+                # Its picture half way: the other half stays led.
+                half = view(315 - round(2.5 * shift[0]), 185 - round(2.5 * shift[1]))
+                for now in (1.5, 1.5 + GLIDE_S + 0.05):
+                    lead.look(half, now)
+                    fresh.look(half, now)
+                    for a, b in zip(lead.ahead(now), fresh.ahead(now)):
+                        self.assertAlmostEqual(a, b, delta=0.01)
+
+    def test_a_held_diagonal_shown_to_its_end_forgets_it(self) -> None:
+        # The picture shows past the end before the motor's timing: every
+        # move is cut, and the lead ends with no lead left behind for the
+        # next press (#284 review).
+        lead = Lead()
+        start = view(300, 200)
+        lead.steady = True
+        lead.press(0.0, 0.15, (-6.0, 6.0), start, 0.0)
+        lead.press(0.15, 0.15, (-6.0, 6.0), start, 0.1)
+        for now in (0.16, 0.2):
+            lead.look(start, now)
+        lead.look(view(315, 185), 0.24)
+        end = view(365, 135)
+        lead.look(end, 0.28)
+        self.assertFalse(lead.leading())
+        self.assertFalse(lead.steady)
+        lead.press(60.0, 0.1, (-6.0, 0.0), end, 60.0)
+        self.assertAlmostEqual(lead.ahead(60.05)[0], -3.0, delta=0.01)
+
+    def test_a_go_s_last_turn_is_not_a_held_diagonal_s_turn(self) -> None:
+        # A Go's last piece still shows, pan only, when a held up-right
+        # starts: the camera is free from 0.3 s, and the hold's own turn
+        # shows from 0.75 s. Until its turn can show, the picture is where
+        # it starts from; it keeps its lead until then (#284 review).
+        lead = Lead()
+        start = view(300, 200)
+        lead.press(0.3, 0.15, (-6.0, 6.0), start, 0.0)
+        pressed, now = 0, 0.0
+        while now < 1.2:
+            if now >= 0.4 + 0.15 * pressed and pressed < 3:
+                lead.steady = True
+                lead.press(0.45 + 0.15 * pressed, 0.15, (-6.0, 6.0), None, now)
+                pressed += 1
+            go = min(15, round(75 * now))
+            turn = max(0, min(120, round(200 * (now - 0.75))))
+            lead.look(view(300 + go + turn, 200 - turn), now)
+            if 0.5 <= now < 0.75:
+                self.assertNotEqual(lead._lead_now(now), (0.0, 0.0), now)
+            now = round(now + 0.067, 3)
 
     def test_a_diagonal_press_not_held_is_led_as_before(self) -> None:
         # Only a held diagonal stops leading (#284): a click's picture shown
