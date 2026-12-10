@@ -489,6 +489,33 @@ class LeadTests(unittest.TestCase):
         self.assertEqual(lead._lead_now(1.4), (0.0, 0.0))
         self.assertLessEqual(most, math.hypot(6.0, 6.0) / 0.15 * 0.3 + 0.01)
 
+    def test_a_turn_that_shows_late_is_not_taken_back_by_the_timing(self) -> None:
+        # A press the camera answered late turns late (#274): its picture
+        # turns 0.6 s after the motor's timing says. The frames match, and
+        # the view never goes back by the timing (#287 review).
+        for held in (False, True):
+            with self.subTest(held=held):
+                lead = Lead()
+                pieces = 10 if held else 1
+                lead.press(0.0, 1.5 / pieces, (-60.0 / pieces, 0.0), view(300, 200), 0.0)
+                now, pressed, before, worst = 0.0, 1, None, 0.0
+                shown_pan = 0.0
+                while now < 3.0:
+                    if held and pressed < pieces and now >= 0.15 * pressed:
+                        lead.steady = True
+                        lead.press(0.15 * pressed, 0.15, (-6.0, 0.0), None, now)
+                        pressed += 1
+                    pan = max(0.0, min(60.0, 40.0 * (now - 0.85)))
+                    frame = view(300 + round(5 * pan), 200)
+                    if not lead.leading() or lead.look(frame, now):
+                        shown_pan = round(5 * pan) / 5
+                    forward = shown_pan - lead.ahead(now)[0]
+                    if before is not None and now > 0.2:
+                        worst = max(worst, before - forward)
+                    before = forward
+                    now = round(now + 0.067, 3)
+                self.assertLess(worst, 1.5)
+
     def test_a_held_diagonal_shown_to_its_end_forgets_it(self) -> None:
         # The picture shows past the end before the motor's timing: every
         # move is cut, and the lead ends with no lead left behind for the

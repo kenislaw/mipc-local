@@ -108,11 +108,13 @@ HOLD_SHARE = 5
 PICTURE_SOONEST_S = 0.15
 PICTURE_LAG_S = 1.85
 # A turning frame shown as it comes (a button held, or a turn longer than
-# HOLD_MOST_S) shows at least what the motor turned this long before it: the
-# camera's turn reaches the PC about 0.18 s after the send and is drawn
-# about 0.03 to 0.07 s later. In a dark view no frame matched, and the lead
-# grew on the motor's timing alone while the frames showed the same turn: to
-# the cap (#286).
+# HOLD_MOST_S) shows at least what the motor turned this long before it, or
+# as long before as the lead's first turning frame came after its first
+# move began, if that is longer: a camera that answered late turns late
+# (#274, #287 review). The camera's turn reaches the PC about 0.18 s after
+# the send and is drawn about 0.03 to 0.07 s later. In a dark view no frame
+# matched, and the lead grew on the motor's timing alone while the frames
+# showed the same turn: to the cap (#286).
 PICTURE_SURE_S = 0.3
 # A held diagonal: the camera turned 105 of 125 pan steps sent but 68 of 125
 # tilt, for about a second no tilt at all, and its pan ran ahead of the
@@ -291,6 +293,10 @@ class Lead:
         # A held diagonal whose picture has shown the turn: the camera's own
         # frames are shown from then on, with no lead (#284).
         self._unled = False
+        # When the lead's first move starts, and when its first turning
+        # frame came (#287 review).
+        self._began = 0.0
+        self._turned_at: float | None = None
 
     def click(self, now: float) -> None:
         """A press that is not a held piece is about to go out: a held
@@ -422,6 +428,7 @@ class Lead:
             self.past = 0.0
             self.pressed = 0.0
             self.shown = False
+            self._began = start
         self.moves.append(_Move(start, max(seconds, 1e-3), shift[0], shift[1]))
         self.pressed += math.hypot(*shift)
 
@@ -571,6 +578,8 @@ class Lead:
             if not moving:
                 level = sorted(cells)[len(cells) // 2]
                 self._calm = level if self._calm is None else 0.8 * self._calm + 0.2 * level
+        if moving and self._turned_at is None:
+            self._turned_at = now
         if not moving:
             self._held_out = False
         elif not self._held_out and not self.steady:
@@ -673,9 +682,11 @@ class Lead:
                 self._unled = True
             else:
                 # Any other: this frame shows at least what the motor turned
-                # PICTURE_SURE_S ago. Taken at each turning frame, it moves
-                # on about a frame's turn at a time (#286).
-                floor = min(total, self._sent(now - PICTURE_SURE_S))
+                # PICTURE_SURE_S ago, or as late as the first turning frame
+                # came. Taken at each turning frame, it moves on about a
+                # frame's turn at a time (#286).
+                late = max(PICTURE_SURE_S, (self._turned_at or now) - self._began)
+                floor = min(total, self._sent(now - late))
                 if floor > self.seen + self.past + 0.1:
                     self.seen = floor
                     self.past = 0.0
