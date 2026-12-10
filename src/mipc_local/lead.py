@@ -298,6 +298,9 @@ class Lead:
         # How far the anchor lies from the picture the lead began with: a
         # rebase moves it on (#288).
         self._anchor_shift: Shift = (0.0, 0.0)
+        # Whether a match, not the timing, has placed the picture (#290
+        # review).
+        self._matched = False
         # A held diagonal whose picture has shown the turn: the camera's own
         # frames are shown from then on, with no lead (#284).
         self._unled = False
@@ -366,8 +369,9 @@ class Lead:
     def _end(self, now: float) -> None:
         """The lead is over: what it still adds is glided out (#230)."""
         self._fold(now, self._lead_now(now))
-        # Measured only if the picture showed the turn; else not known.
-        self.ended_shift = self.shown_shift() if self.shown else None
+        # Measured only if a match placed the picture; else not known (the
+        # timing's floor places it too, #290 review).
+        self.ended_shift = self.shown_shift() if self._matched else None
         self._forget()
 
     def _fold(self, now: float, shift: Shift) -> None:
@@ -681,6 +685,10 @@ class Lead:
                 # diagonal's first show it is glided out as it is, not
                 # measured to a match that may be off (#284 review).
                 shown = self._lead_now(now)
+                # Clearly better than where it was: a match, not noise (#290
+                # review).
+                if best[0] <= still * LOOK_BETTER:
+                    self._matched = True
                 self.seen = further
                 self.past = past
                 self.seen_at = now

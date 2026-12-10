@@ -483,6 +483,15 @@ class LeadTests(unittest.TestCase):
         self.assertFalse(lead.steady)
         self.assertLessEqual(lead.ahead(1.4)[0] * -1, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
 
+    def test_a_lead_placed_only_by_the_timing_says_no_place(self) -> None:
+        # In a dark view the timing places the picture, not a match: where
+        # it lay is not known, for the room (#290 review).
+        _, lead = self._held_unmatched((-6.0, 0.0))
+        self.assertTrue(lead.shown)
+        lead.ahead(60.0)
+        self.assertFalse(lead.leading())
+        self.assertIsNone(lead.ended_shift)
+
     def test_a_held_diagonal_in_a_dark_view_stops_leading_as_it_turns(self) -> None:
         # Its first turning frame ends its lead, matched or not (#286).
         most, lead = self._held_unmatched((-6.0, 6.0))

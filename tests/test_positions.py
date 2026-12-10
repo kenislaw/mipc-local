@@ -4054,6 +4054,19 @@ class ViewerPositionTests(unittest.TestCase):
         # them: the room starts again from it (#290 review).
         self.assertEqual(self._new_ground(measured=False), (0.0, 0.0))
 
+    def test_a_move_takes_the_last_lead_s_place_before_it_goes(self) -> None:
+        # The last lead's picture showed where the view is; a Go goes out
+        # before the view was kept: the Go moves on from that place, and the
+        # place is not taken again after it (#290 review).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._room_at = (0.0, 0.0)
+        self.viewer._lead_room = (0.0, 0.0)
+        self.viewer._lead.ended_shift = (-6.0, 0.0)
+        self.viewer._room_turn((50, 0))
+        self.assertEqual(self.viewer._room_at, (16.0, 0.0))
+        self.assertIsNone(self.viewer._lead.ended_shift)
+        self.assertIsNone(self.viewer._room_measured)
+
     def test_a_press_into_a_stop_keeps_the_room(self) -> None:
         # The stop lets none of the press through: the view stays where it
         # was in the room (#290 review).

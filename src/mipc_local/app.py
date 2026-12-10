@@ -3714,7 +3714,10 @@ class Viewer:
 
     def _room_turn(self, step: tuple[int, int]) -> None:
         """A move goes out: the view's place in the room is foretold from
-        its steps, and found again once the camera is at rest (#288)."""
+        its steps, and found again once the camera is at rest (#288). From
+        where the last lead's picture showed the view, if it did: taken now,
+        before this move, a Go's say, moves the view on (#290 review)."""
+        self._room_measure()
         scale = self._view_scale
         self._room_still = False
         self._room_measured = None
