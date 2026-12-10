@@ -125,6 +125,28 @@ class KeepAwakeTests(unittest.TestCase):
         ping.assert_not_called()
 
 
+    def test_nothing_starts_once_the_window_closed(self) -> None:
+        # Closed during the sign-in: no ping, Watch or copy afterwards (#267).
+        class Kept(Reads):
+            host = "camera"
+
+            def stream_url(self, token="p0"):
+                return ""
+
+        self.viewer._destroyed = True
+        self.viewer.watch.set(True)
+        with (
+            mock.patch.object(self.viewer, "_start_ping") as ping,
+            mock.patch.object(self.viewer, "_start_watch") as watch,
+            mock.patch.object(self.viewer, "_sync_copy") as copy,
+        ):
+            self.viewer._restore_session(Kept(), "The camera refused the request")
+        ping.assert_not_called()
+        watch.assert_not_called()
+        copy.assert_not_called()
+        self.viewer._destroyed = False
+
+
 class SessionKeepAwakeTests(unittest.TestCase):
     def test_the_read_is_the_camera_info(self) -> None:
         calls = []

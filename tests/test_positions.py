@@ -3206,6 +3206,23 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(len(ticks), 1)
         self.assertLessEqual(ticks[0], self.clock + LEAD_TICK_MS / 1000 + 1e-9)
 
+    def test_a_refused_press_shows_a_held_picture(self) -> None:
+        # A press into a stop adds no move: if the lead has ended, the
+        # picture held back while it turned is shown, as the tick shows it
+        # (#267).
+        self._hand()
+        self.viewer._aim.at = (0, 100)
+        self.camera.at = (0, 100)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        held = self.viewer._picture.copy()
+        self.viewer._held = held
+        self.assertFalse(self.viewer._lead.leading())
+        self.viewer.nudge(-20, 0)
+        self.assertIsNone(self.viewer._held)
+        self.assertIs(self.viewer._picture, held)
+
     def test_a_go_ends_the_lead(self) -> None:
         self._hand()
         self.viewer._view_scale = (-0.2, 0.2)
