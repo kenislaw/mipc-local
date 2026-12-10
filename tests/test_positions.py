@@ -3424,12 +3424,14 @@ class ViewerPositionTests(unittest.TestCase):
             self.viewer._show_rgb(*before)
             middle = self._picture_x()
             self.viewer.nudge(20, 0)
-            self.assertEqual(len(made), 1)
+            # The room keeps the frame shown at rest (#288), and the press
+            # measures from it.
+            self.assertEqual(len(made), 2)
             for now in (0.5, 0.57, 0.64):
                 self.clock = now
                 self.viewer._frame_at = now
                 self.viewer._show_rgb(*before)
-            self.assertEqual(len(made), 4)
+            self.assertEqual(len(made), 5)
             held = self.viewer._picture
             led = self._picture_x()
             self.assertLess(led, middle - 5)
@@ -3877,6 +3879,91 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._show_rgb(*self.camera.frame())
         self.viewer.nudge(30, 0)
         self.assertEqual(self.viewer._lead.moves[-1].start, 2.0)
+
+    def test_the_room_is_kept_at_rest_and_found_after_a_move(self) -> None:
+        # A frame shown at rest is kept where it lies. A move's place is
+        # foretold from its steps and found in the room once at rest: this
+        # camera turns 1.2 times its steps (#288).
+        self.camera = Camera(gain=1.2)
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertEqual(self.viewer._room_at, (0.0, 0.0))
+        self.viewer.nudge(30, 0)
+        self.assertEqual(self.viewer._room_at, (6.0, 0.0))
+        self.assertFalse(self.viewer._room_still)
+        # At rest again: the lead is over and the camera quiet.
+        self.viewer._lead.clear()
+        self.viewer._turned_until = 0.0
+        self.clock += 5.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertEqual(self.viewer._room_at, (7.0, 0.0))
+        self.assertTrue(self.viewer._room_still)
+
+    def test_a_moved_picture_has_the_room_beside_it(self) -> None:
+        # A press moves the picture ahead: on the side the new view comes
+        # in, a strip under the picture, against its edge; none once the
+        # lead is over (#288).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        # Part way through the turn.
+        self.clock += 0.05
+        self.viewer._lead_place()
+        x, _y = self.viewer._lead_offset()
+        self.assertLess(x, 0)
+        stage = self.viewer.stage
+        self.assertEqual(stage.itemcget("fill_right", "state"), "normal")
+        self.assertEqual(stage.itemcget("fill_left", "state"), "")
+        centre_x, centre_y = stage.coords("picture")
+        _left, _top, w, h, _crop = self.viewer._placed
+        self.assertEqual(stage.coords("fill_right"), [centre_x - w // 2 + w, centre_y - h // 2 - math.ceil(0.4 * h)])
+        order = stage.find_all()
+        self.assertLess(order.index(stage.find_withtag("fill_right")[0]), order.index(stage.find_withtag("picture")[0]))
+        # The strip is the room kept at rest, where the picture moved from.
+        self.assertEqual(self.viewer._fill_at, (0.0, 0.0))
+        self.viewer._lead_stop()
+        self.assertEqual(stage.itemcget("fill_right", "state"), "hidden")
+
+    def test_a_view_that_turned_by_itself_starts_the_room_again(self) -> None:
+        # The camera turned with no move sent (its own tracking): the frame
+        # matches nothing where the room has it, and is not kept there
+        # (#288).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(60, 0)
+        self.viewer._lead.clear()
+        self.viewer._turned_until = 0.0
+        self.clock += 5.0
+        self.viewer._frame_at = self.clock
+        before = self.camera.frame()
+        self.viewer._show_rgb(*before)
+        self.assertEqual(self.viewer._room_at, (12.0, 0.0))
+        self.camera.at = (self.camera.at[0] + 200, self.camera.at[1])
+        self.clock += 1.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.assertEqual(self.viewer._room_at, (0.0, 0.0))
+        # The first view is gone from the room: the new one is kept there.
+        self.assertIsNone(self.viewer._room.find(app_module.lead_thumb(*before), (0.0, 0.0)))
+
+    def test_a_zoomed_picture_has_the_room_beside_its_crop(self) -> None:
+        # Zoomed in, the shown picture is a crop of the frame: the room
+        # beside it starts at the crop's corner (#288).
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._zoom = 2.0
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.clock += 0.05
+        self.viewer._lead_place()
+        crop = self.viewer._placed[4]
+        self.assertNotEqual(crop[:2], (0, 0))
+        self.assertEqual(self.viewer._fill_at, (crop[0] * 96 / 320, crop[1] * 54 / 180))
 
     def test_a_held_button_shows_the_frames_as_they_come(self) -> None:
         # The camera's own frames are not held back while a button is held

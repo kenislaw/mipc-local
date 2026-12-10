@@ -768,6 +768,16 @@ class LeadTests(unittest.TestCase):
                 self.lead.look(self.base, 0.6)
             self.assertGreater(self.lead.seen, 0.0)
 
+    def test_the_shown_picture_is_placed_across_newer_anchors(self) -> None:
+        # A long turn is matched from newer anchors on the way; where the
+        # shown picture lies from the first one is kept, for the room beside
+        # it (#288).
+        self.lead.press(0.0, 1.0, (-60.0, 0.0), self.base)
+        for k in range(1, 8):
+            self.lead.look(view(300 + 30 * k, 120), 1.0 + 0.1 * k)
+            self.assertAlmostEqual(self.lead.shown_shift()[0], -6.0 * k, delta=1.0)
+        self.assertLess(self.lead._total(), 60.0 - 6.0)
+
     def test_a_turn_shown_short_ends_the_lead_once_the_picture_stops(self) -> None:
         # A press turns 0.8 to 1.3 times its steps: once the picture stops
         # short, it is where the camera is (#212 review).

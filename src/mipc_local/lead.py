@@ -289,6 +289,9 @@ class Lead:
         # A button held down: no picture is held back until the lead ends
         # (#278).
         self.steady = False
+        # How far the anchor lies from the picture the lead began with: a
+        # rebase moves it on (#288).
+        self._anchor_shift: Shift = (0.0, 0.0)
         # A held diagonal whose picture has shown the turn: the camera's own
         # frames are shown from then on, with no lead (#284).
         self._unled = False
@@ -325,6 +328,14 @@ class Lead:
             return (0.0, 0.0)
         keep = 1 - _ease(part)
         return (self.glide_from[0] * keep, self.glide_from[1] * keep)
+
+    def shown_shift(self) -> Shift:
+        """How far the picture shown lies from the one the lead began
+        with, as the lead has it: the turn its picture showed (#288)."""
+        if not self.moves:
+            return (0.0, 0.0)
+        here = self._beyond(self.seen + self.past)
+        return (self._anchor_shift[0] + here[0], self._anchor_shift[1] + here[1])
 
     def _lead_now(self, now: float) -> Shift:
         if not self.moves:
@@ -533,6 +544,9 @@ class Lead:
         least ``seen`` of it, is cut. What that changes in the lead (a
         picture past the end, or short of it) is glided (#233 review)."""
         before = self._lead_now(now)
+        # The live picture, the new anchor, lies where the lead has it.
+        here = self._beyond(self.seen + self.past)
+        self._anchor_shift = (self._anchor_shift[0] + here[0], self._anchor_shift[1] + here[1])
         self.seen = max(self.seen, seen)
         length = self.seen
         self._shown_to = max(0.0, self._shown_to - length)
