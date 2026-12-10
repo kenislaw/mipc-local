@@ -255,6 +255,12 @@ class Lead:
     """The shift, in thumbnail pixels, to move the shown picture by."""
 
     def __init__(self) -> None:
+        # How many leads began: a press can end one and begin another
+        # (#290 review).
+        self.started = 0
+        # Where the shown picture lay from the lead's first one when the
+        # last lead ended, for the room (#288); None once taken.
+        self.ended_shift: Shift | None = None
         self.clear()
 
     def clear(self) -> None:
@@ -289,6 +295,12 @@ class Lead:
         # A button held down: no picture is held back until the lead ends
         # (#278).
         self.steady = False
+        # How far the anchor lies from the picture the lead began with: a
+        # rebase moves it on (#288).
+        self._anchor_shift: Shift = (0.0, 0.0)
+        # Whether a match, not the timing, has placed the picture (#290
+        # review).
+        self._matched = False
         # A held diagonal whose picture has shown the turn: the camera's own
         # frames are shown from then on, with no lead (#284).
         self._unled = False
@@ -326,6 +338,14 @@ class Lead:
         keep = 1 - _ease(part)
         return (self.glide_from[0] * keep, self.glide_from[1] * keep)
 
+    def shown_shift(self) -> Shift:
+        """How far the picture shown lies from the one the lead began
+        with, as the lead has it: the turn its picture showed (#288)."""
+        if not self.moves:
+            return (0.0, 0.0)
+        here = self._beyond(self.seen + self.past)
+        return (self._anchor_shift[0] + here[0], self._anchor_shift[1] + here[1])
+
     def _lead_now(self, now: float) -> Shift:
         if not self.moves:
             return (0.0, 0.0)
@@ -349,6 +369,9 @@ class Lead:
     def _end(self, now: float) -> None:
         """The lead is over: what it still adds is glided out (#230)."""
         self._fold(now, self._lead_now(now))
+        # Measured only if a match placed the picture; else not known (the
+        # timing's floor places it too, #290 review).
+        self.ended_shift = self.shown_shift() if self._matched else None
         self._forget()
 
     def _fold(self, now: float, shift: Shift) -> None:
@@ -426,6 +449,7 @@ class Lead:
             self.past = 0.0
             self.pressed = 0.0
             self.shown = False
+            self.started += 1
         self.moves.append(_Move(start, max(seconds, 1e-3), shift[0], shift[1]))
         self.pressed += math.hypot(*shift)
 
@@ -533,6 +557,9 @@ class Lead:
         least ``seen`` of it, is cut. What that changes in the lead (a
         picture past the end, or short of it) is glided (#233 review)."""
         before = self._lead_now(now)
+        # The live picture, the new anchor, lies where the lead has it.
+        here = self._beyond(self.seen + self.past)
+        self._anchor_shift = (self._anchor_shift[0] + here[0], self._anchor_shift[1] + here[1])
         self.seen = max(self.seen, seen)
         length = self.seen
         self._shown_to = max(0.0, self._shown_to - length)
@@ -658,6 +685,10 @@ class Lead:
                 # diagonal's first show it is glided out as it is, not
                 # measured to a match that may be off (#284 review).
                 shown = self._lead_now(now)
+                # Clearly better than where it was: a match, not noise (#290
+                # review).
+                if best[0] <= still * LOOK_BETTER:
+                    self._matched = True
                 self.seen = further
                 self.past = past
                 self.seen_at = now

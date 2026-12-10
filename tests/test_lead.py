@@ -483,6 +483,15 @@ class LeadTests(unittest.TestCase):
         self.assertFalse(lead.steady)
         self.assertLessEqual(lead.ahead(1.4)[0] * -1, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
 
+    def test_a_lead_placed_only_by_the_timing_says_no_place(self) -> None:
+        # In a dark view the timing places the picture, not a match: where
+        # it lay is not known, for the room (#290 review).
+        _, lead = self._held_unmatched((-6.0, 0.0))
+        self.assertTrue(lead.shown)
+        lead.ahead(60.0)
+        self.assertFalse(lead.leading())
+        self.assertIsNone(lead.ended_shift)
+
     def test_a_held_diagonal_in_a_dark_view_stops_leading_as_it_turns(self) -> None:
         # Its first turning frame ends its lead, matched or not (#286).
         most, lead = self._held_unmatched((-6.0, 6.0))
@@ -767,6 +776,34 @@ class LeadTests(unittest.TestCase):
             with mock.patch.object(lead_module, "_cost", costs(8.0)):
                 self.lead.look(self.base, 0.6)
             self.assertGreater(self.lead.seen, 0.0)
+
+    def test_the_shown_picture_is_placed_across_newer_anchors(self) -> None:
+        # A long turn is matched from newer anchors on the way; where the
+        # shown picture lies from the first one is kept, for the room beside
+        # it (#288).
+        self.lead.press(0.0, 1.0, (-60.0, 0.0), self.base)
+        for k in range(1, 8):
+            self.lead.look(view(300 + 30 * k, 120), 1.0 + 0.1 * k)
+            self.assertAlmostEqual(self.lead.shown_shift()[0], -6.0 * k, delta=1.0)
+        self.assertLess(self.lead._total(), 60.0 - 6.0)
+
+    def test_a_lead_that_ends_says_where_its_picture_lay(self) -> None:
+        # For the room: where the picture showed the turn, or nothing when it
+        # never did (#290 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        started = self.lead.started
+        turned = view(330, 120)
+        self.lead.look(turned, 1.0)
+        self.lead.look(turned, 1.0 + HOLD)
+        self.assertFalse(self.lead.leading())
+        self.assertAlmostEqual(self.lead.ended_shift[0], -6.0, delta=0.4)
+        unseen = Lead()
+        unseen.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        unseen.ahead(0.1 + LEAD_MAX_S + 0.01)
+        self.assertFalse(unseen.leading())
+        self.assertIsNone(unseen.ended_shift)
+        self.lead.press(2.0, 0.1, (-6.0, 0.0), turned)
+        self.assertEqual(self.lead.started, started + 1)
 
     def test_a_turn_shown_short_ends_the_lead_once_the_picture_stops(self) -> None:
         # A press turns 0.8 to 1.3 times its steps: once the picture stops
