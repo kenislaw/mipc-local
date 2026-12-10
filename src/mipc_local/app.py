@@ -3237,6 +3237,12 @@ class Viewer:
         # half a second later (#211, #270). The send may take a moment:
         # lead first.
         self._lead_press(max(now, self._free_at), (tilt_x, tilt_y))
+        # The open batch must not look while this press goes out: the send
+        # runs the window's timers, and that look's picture would show this
+        # press too. It looks again once this press has settled (#276).
+        if self._hands_job is not None:
+            self.root.after_cancel(self._hands_job)
+            self._hands_job = None
         send = self._with_slack((tilt_x, tilt_y))
         # Before the send: a Go clicked while it goes out sends after it,
         # and its own way must be the one kept (#217 review).
