@@ -1,8 +1,8 @@
 """The shown picture moved ahead of the camera's own picture (#211).
 
-The camera's picture shows a press about 1.2 s after it is sent, and
-the PC adds only about 0.2 s of that. So the window moves the picture
-it has at once, by the shift the press will give, and takes that shift
+The camera's turn reaches the PC about 0.18 s after a press is sent;
+until #258 the decoder held the picture 0.7 s more. Either way the window
+moves the picture it has at once, by the shift the press will give, and takes that shift
 back as the camera's picture shows the turn.
 
 The shift the camera's picture shows is measured, not timed: each live
@@ -87,12 +87,14 @@ HOLD_MOST_S = 0.45
 # the picture, something moving in the room a part of it (#238 review).
 HOLD_SHARE = 5
 # A press's picture shows its turn no sooner than this after the press
-# starts, and no later than PICTURE_LAG_S after it ends (moves.log first=
-# 1.0 to 1.4 s; a lag of 1.8 s cut presses early at 1.6, #240). Pictures
-# that change outside that are the room, not the turn, and are never held
-# (#238 review); by the end a press that turned short has shown all it
-# will (#235).
-PICTURE_SOONEST_S = 0.8
+# starts, and no later than PICTURE_LAG_S after it ends. The camera's turn
+# reaches the PC 0.15 to 0.27 s after the send, and since #258 the decoder
+# gives each frame out as it comes; before, it held 11 frames and the
+# picture ran 1.0 to 1.4 s behind (moves.log first=; a lag of 1.8 s cut
+# presses early at 1.6, #240). Pictures that change outside that are the
+# room, not the turn, and are never held (#238 review); by the end a press
+# that turned short has shown all it will (#235).
+PICTURE_SOONEST_S = 0.2
 PICTURE_LAG_S = 1.85
 
 Shift = tuple[float, float]
