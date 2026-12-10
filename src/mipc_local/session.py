@@ -141,6 +141,13 @@ class Session:
             raise SnapshotError("Connect first")
         self._client.control_ptz(tilt_x, tilt_y)
 
+    def keep_awake(self) -> None:
+        """A small read. After about a minute without a request the camera
+        takes 0.8 s to answer the next one, a move too (#252)."""
+        if self._client is None:
+            return
+        self._client.run_rpc("ccm_info_get", data={})
+
     def set_password(self, old_password: str, new_password: str) -> None:
         if self._client is None:
             raise PasswordError("Connect first")
