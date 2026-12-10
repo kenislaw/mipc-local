@@ -1067,6 +1067,13 @@ HOLD_POLL_MS = 20
 HOLD_REFILL_S = 0.15
 HOLD_QUEUE_S = 0.25
 HOLD_PIECE_LEAST = 5
+# A hold's pieces of about 9 steps turn slower than a long move's of about
+# 21: on the owner's camera 61-63 steps/s against 74 (stored 70, the cap)
+# for Calibrate's middle the same minute. Timed at the stored speed the
+# queue grew: the camera turned on 0.33 s after a 2.2 s hold and 0.60 s
+# after a 3.7 s one, and the lead slid the picture ahead of it. Held moves
+# are timed at this share of the stored speed (#282).
+HOLD_SPEED_SHARE = 0.87
 # After about a minute without a request the camera takes 0.77 to 0.85 s
 # to answer the next one, against 0.11 s: a press then starts the camera
 # that much later (idle 45 s was still quick, 64.6 s slow). The ping
@@ -1864,12 +1871,13 @@ class Viewer:
         HOLD_QUEUE_S of turning once it is under HOLD_REFILL_S: 0 while it
         has enough, or while a send is out. None without a speed: then a
         Step at a time (#278)."""
-        if self._speed is None:
+        speed = self._hold_speed()
+        if speed is None:
             return None
         left = self._turn_left()
         if self._nudging or left >= HOLD_REFILL_S:
             return 0
-        along = self._speed[1] if abs(y) * PAN_TILT_RATIO > abs(x) else self._speed[0]
+        along = speed[1] if abs(y) * PAN_TILT_RATIO > abs(x) else speed[0]
         steps = math.ceil((HOLD_QUEUE_S - left) * along / math.hypot(x, y))
         # A tilt or a steep line turns 5 steps in about 0.17 s: never a
         # piece of a step or two, a send for little.
@@ -1881,9 +1889,15 @@ class Viewer:
         its edge was 40 % of the window (#278). Only with a lead running:
         otherwise the mark would outlast this hold."""
         self._lead.steady = True
-        self.nudge(x * piece, y * piece)
+        self.nudge(x * piece, y * piece, speed=self._hold_speed())
         if not self._lead.leading():
             self._lead.steady = False
+
+    def _hold_speed(self) -> tuple[float, float] | None:
+        """The speed a held button's pieces turn at (#282)."""
+        if self._speed is None:
+            return None
+        return (self._speed[0] * HOLD_SPEED_SHARE, self._speed[1] * HOLD_SPEED_SHARE)
 
     def _hold_stop(self) -> None:
         if self._hold_job is not None:
@@ -3250,7 +3264,9 @@ class Viewer:
             return
         self.status.set(f"Saved {path}")
 
-    def nudge(self, tilt_x, tilt_y):
+    def nudge(self, tilt_x, tilt_y, speed: tuple[float, float] | None = None):
+        """A hand move. ``speed``: what it turns at, when not the stored
+        speed: a held button's pieces turn slower (#282)."""
         if self.session is None:
             self.status.set("Connect first")
             return
@@ -3264,6 +3280,9 @@ class Viewer:
             # more than HAND_AHEAD_S of turning queued: it goes out with
             # the next send rather than being dropped (#193). At most
             # two presses wait, so a held key stops soon after release.
+            # They go out at the stored speed, ``speed`` dropped: a hold's
+            # piece never comes here, since it waits for the send out and
+            # refills under HOLD_REFILL_S, below HAND_AHEAD_S (#283 review).
             self._hand_session = self.session
             self._hand_more = (
                 _more(self._hand_more[0], tilt_x),
@@ -3294,7 +3313,7 @@ class Viewer:
         # The picture moves at once; the camera's own shows it about
         # half a second later (#211, #270). The send may take a moment:
         # lead first.
-        self._lead_press(max(now, self._free_at), (tilt_x, tilt_y))
+        self._lead_press(max(now, self._free_at), (tilt_x, tilt_y), speed)
         # The open batch must not look while this press goes out: the send
         # runs the window's timers, and that look's picture would show this
         # press too. It looks again once this press has settled (#276).
@@ -3321,7 +3340,7 @@ class Viewer:
             self._nudging = False
             # Sent or not, the camera may be turning for a while yet.
             self._quiet_for(self._step_wait(send))
-        turn = self._motor_seconds(send)
+        turn = self._motor_seconds(send, speed)
         self._free_fast = max(self._now(), self._free_fast) + self._feed_seconds(send)
         if turn is not None:
             # The camera queues moves: this one starts when the last ends.
@@ -3549,7 +3568,9 @@ class Viewer:
         self._refresh_position()
         self._log_move(f"  count follows the pan: {moved:+d}, at {self._aim.at}")
 
-    def _lead_press(self, start: float, step: tuple[int, int]) -> None:
+    def _lead_press(
+        self, start: float, step: tuple[int, int], speed: tuple[float, float] | None = None
+    ) -> None:
         """Lead the shown picture by a hand step sent now (#211)."""
         scale = self._view_scale
         if scale is None or not self._live() or self.edit_zones.get():
@@ -3560,7 +3581,7 @@ class Viewer:
         # from: it is shown now (#245).
         self._even_flush()
         moved = self._aim.reach(*step)
-        seconds = self._motor_seconds(moved) or 0.0
+        seconds = self._motor_seconds(moved, speed) or 0.0
         self._lead.press(
             start,
             seconds,
