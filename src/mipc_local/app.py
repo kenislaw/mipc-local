@@ -1369,6 +1369,9 @@ class Viewer:
         self._pressed_move = False
         # The next step of a move button held down.
         self._hold_job: str | None = None
+        # The button held down has stepped again: its release drops the
+        # presses still waiting, so the camera stops soon (#257 review).
+        self._held_down = False
         # Shown pixels per thumbnail pixel, from the last frame drawn.
         self._lead_scale: tuple[float, float] | None = None
         self._patrol_job: str | None = None
@@ -1790,6 +1793,7 @@ class Viewer:
         self.root.after_idle(lambda: self.step(x, y))
         # A press again soon after a release: one chain of steps, not two.
         self._hold_stop()
+        self._held_down = False
         button = event.widget
         self._hold_job = self.root.after(
             HOLD_START_MS, lambda: self._hold_step(button, x, y)
@@ -1807,6 +1811,7 @@ class Viewer:
         self._hold_job = self.root.after(
             HOLD_EVERY_MS, lambda: self._hold_step(button, x, y)
         )
+        self._held_down = True
         self.step(x, y)
 
     def _hold_stop(self) -> None:
@@ -1815,6 +1820,12 @@ class Viewer:
             self._hold_job = None
 
     def _release_move(self, _event: tk.Event) -> None:
+        if self._held_down:
+            # Held down: the presses still waiting are the hold's, and at
+            # a big Step they would turn the camera seconds past the
+            # release. A click's own waiting presses go out (#257 review).
+            self._held_down = False
+            self._hand_drop()
         # Tk's own release runs the command after this, when the pointer
         # is still on the button; off it, it does not. Either way the
         # press is forgotten once Tk is done with the release.
@@ -2793,6 +2804,9 @@ class Viewer:
             visible = False
         if not visible:
             return _QuietNotice(title, text)
+        # A notice takes the mouse: a button held down must not go on
+        # stepping on a release it no longer sees (#257 review).
+        self._hold_stop()
         notice = BusyNotice(self.root, title, text, on_stop)
         self._popups.append(notice.window)
         route_busy = self._route_busy
@@ -3809,7 +3823,9 @@ class Viewer:
         # A route already on its way ends first, so its range comes back;
         # then the plan is chosen from what is known after it.
         self._route_cancel()
-        # Arrow presses still waiting would end this move.
+        # Arrow presses still waiting would end this move, and a button
+        # held down must not step on into it.
+        self._hold_stop()
         self._hand_drop()
         # A Go is not led: its picture is judged as it comes (#211).
         self._lead_stop()
@@ -5553,6 +5569,7 @@ class Viewer:
             return
 
     def _close(self) -> None:
+        self._hold_stop()
         self._stop_patrol()
         self._route_cancel()
         self._ping_gen += 1

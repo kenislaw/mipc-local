@@ -3359,7 +3359,52 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertLessEqual(sent, turned + 70.0 * 0.4 + 2 * self.viewer._step_size() + 1)
         self.drain(limit=start + 10)
         after = sum(call[1] for call in self.camera.calls if call[0] == "nudge")
-        self.assertLessEqual(after - sent, 2 * self.viewer._step_size())
+        # The release drops the hold's waiting presses: nothing more goes
+        # out, at any Step (#257 review).
+        self.assertEqual(after, sent)
+        self.assertEqual(self.viewer._hand_more, (0, 0))
+
+    def test_quick_clicks_all_go_out(self) -> None:
+        # A click is not a hold: presses waiting behind the camera go out.
+        button, press = self._held_button()
+        self.camera.speed = 70.0
+        self.viewer._speed = (70.0, 30.0)
+        start = self.clock
+        for k in range(4):
+            self.drain(limit=start + 0.1 * k)
+            self.clock = start + 0.1 * k
+            button.state(["pressed"])
+            self.viewer._press_move(press, 1, 0)
+            self.drain(limit=self.clock + 0.05)
+            button.state(["!pressed"])
+            self.viewer._release_move(press)
+            self.viewer._move_command(1, 0)
+        self.drain(limit=start + 10)
+        sent = sum(call[1] for call in self.camera.calls if call[0] == "nudge")
+        self.assertEqual(sent, 4 * self.viewer._step_size())
+
+    def test_a_go_ends_a_hold(self) -> None:
+        button, press = self._held_button()
+        self.viewer._speed = None
+        start = self.clock
+        self.viewer._press_move(press, 1, 0)
+        self.drain(limit=start + 0.5)
+        self.assertIsNotNone(self.viewer._hold_job)
+        self.viewer._spots = {1: (self.camera.at[0], self.camera.at[1])}
+        self.viewer.go_position(1)
+        self.assertIsNone(self.viewer._hold_job)
+
+    def test_a_hold_stops_once_the_press_is_forgotten(self) -> None:
+        # The button still drawn pressed, but its press already let go of.
+        button, press = self._held_button()
+        self.viewer._speed = None
+        start = self.clock
+        self.viewer._press_move(press, 1, 0)
+        self.drain(limit=start + 0.5)
+        moved = self.nudges()
+        self.viewer._forget_press()
+        self.drain(limit=start + 2.0)
+        self.assertEqual(self.nudges(), moved)
 
     def _led_by(self, step: tuple[int, int]) -> float:
         """The picture's shift right after a press, in shown pixels."""
