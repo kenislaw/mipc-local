@@ -1,9 +1,9 @@
 """The shown picture moved ahead of the camera's own picture (#211).
 
 The camera's turn reaches the PC about 0.18 s after a press is sent;
-until #258 the decoder held the picture 0.7 s more. Either way the window
-moves the picture it has at once, by the shift the press will give, and takes that shift
-back as the camera's picture shows the turn.
+until #258 the decoder held the picture 0.7 s more. Either way the
+window moves the picture it has at once, by the shift the press will
+give, and takes that shift back as the camera's picture shows the turn.
 
 The shift the camera's picture shows is measured, not timed: each live
 thumbnail is matched against the picture at the press, along the path
@@ -88,13 +88,16 @@ HOLD_MOST_S = 0.45
 HOLD_SHARE = 5
 # A press's picture shows its turn no sooner than this after the press
 # starts, and no later than PICTURE_LAG_S after it ends. The camera's turn
-# reaches the PC 0.15 to 0.27 s after the send, and since #258 the decoder
-# gives each frame out as it comes; before, it held 11 frames and the
-# picture ran 1.0 to 1.4 s behind (moves.log first=; a lag of 1.8 s cut
-# presses early at 1.6, #240). Pictures that change outside that are the
+# reaches the PC 0.15 to 0.27 s after the send, and since #258 the PC
+# draws a frame about 70 ms after it arrives; before, the decoder held 11
+# frames and the picture ran 1.0 to 1.4 s behind (moves.log first=; a lag
+# of 1.8 s cut presses early at 1.6, #240). A turn arriving 0.19 s after
+# the press is held from 0.15 (replay: A 10.8, B 7.2, C 6.0 px), from 0.2
+# it is not (57-70 px, #270). The upper bound stays: the camera answers
+# some requests 1 to 2 s late, and its picture then comes that much later. Pictures that change outside that are the
 # room, not the turn, and are never held (#238 review); by the end a press
 # that turned short has shown all it will (#235).
-PICTURE_SOONEST_S = 0.2
+PICTURE_SOONEST_S = 0.15
 PICTURE_LAG_S = 1.85
 
 Shift = tuple[float, float]

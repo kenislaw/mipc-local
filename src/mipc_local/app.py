@@ -159,7 +159,7 @@ MOVE_NOTE = (
     " It moves on press, not release. With Watch on and the picture scale "
     "from Measure range, the picture slides at once by the turn to come (at "
     "most 0.4 of the picture, and not while Edit zones is ticked), then the "
-    "camera's own picture, about 1.2 s behind, takes over. On each axis that "
+    "camera's own picture, about 0.5 s behind, takes over. On each axis that "
     "turns back the other way, a press adds 2 steps of pan or 3 of tilt for "
     "the gears' play, so it turns about what was asked."
 )
@@ -1001,20 +1001,23 @@ PATROL_DWELL_MS = 20_000
 # the picture lag, then SETTLE_STILL_S without motion, at most
 # SETTLE_MAX_S. Without live frames it waits BLIND_WAIT_S (#133).
 SETTLE_POLL_MS = 200
-# The camera's own delay is not measured: allow the 1 to 3 s the
-# owner saw before #119, so a lagging picture is not read as still.
+# Allow the picture's delay, so a lagging picture is not read as still,
+# and a step's motor time while the speed is not yet known (Measure range):
+# a step shows 0.2 to 0.4 s after the send since #258, but a floor this
+# low is what keeps an unknown speed's steps from queueing (#270).
 SETTLE_MIN_S = 3.0
 # The meter holds a change for up to 1.5 s after it ends, so a quiet
 # meter is already a second of stillness: a short look more is enough.
 # A move the picture has shown waits SEEN_MIN_S at least (#193).
 SETTLE_STILL_S = 0.3
 SEEN_MIN_S = 1.0
-# The camera's picture shows a turn this long after the motor (moves.log
-# first=, median of 21 on 2026-12-08). A long move's least wait covers it:
+# The camera's picture shows a turn this long after the motor, with room
+# to spare: moves.log first= 0.2 to 0.4 s since #258, 1.0 to 1.4 s before
+# (#270). A long move's least wait covers it:
 # once the pan speed is right, the motor time alone ends before the
 # picture does, and a plain view would be judged on a picture that still
 # turns (#221 review).
-PICTURE_LAG_S = 1.2
+PICTURE_LAG_S = 0.5
 # A small correction is done when the picture shows its shift to within
 # STEP_DONE_SHARE of it (STEP_DONE_PX at least), steady to STEP_STEADY_PX
 # between two looks (#207). One step is 1.2 thumbnail px on the owner's
@@ -1076,9 +1079,10 @@ SLACK_STEPS = (2, 3)
 HANDS_FIX_STEPS = 3
 HANDS_FIX_SHARE = 0.35
 HANDS_FIX_ASIDE = 1.5
-# After the last hand press stops turning, its picture shows by then:
-# the camera's picture runs 1.0 to 1.4 s behind (moves.log first=).
-HANDS_SETTLE_S = 2.0
+# After the last hand press stops turning, its picture shows by then: the
+# camera's picture runs 0.2 to 0.4 s behind since #258, and a press's view
+# is filled in about 0.64 s (#270).
+HANDS_SETTLE_S = 1.0
 SETTLE_MAX_S = 8.0
 BLIND_WAIT_S = 4.0
 # A seek step waits this long for a stalled picture before it gives up:
@@ -3226,7 +3230,8 @@ class Viewer:
         settled = self._free_at + HANDS_SETTLE_S <= now
         reach = self._aim.reach(tilt_x, tilt_y)
         # The picture moves at once; the camera's own shows it about
-        # 1.2 s later (#211). The send may take a moment: lead first.
+        # half a second later (#211, #270). The send may take a moment:
+        # lead first.
         self._lead_press(max(now, self._free_at), (tilt_x, tilt_y))
         send = self._with_slack((tilt_x, tilt_y))
         # Before the send: a Go clicked while it goes out sends after it,
