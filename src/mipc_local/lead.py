@@ -162,10 +162,14 @@ class TurnTimer:
     # little more than a still one, and counted 0.4 to 0.7 s too long. On
     # the stream of three Go moves this is within a frame of the truth.
     PEAK_SHARE = 0.25
-    # Once the turn has shown, this many frames in a row that do not turn
-    # end it: a person or a light change in the room before the settle
-    # would otherwise lengthen it (#281 review).
+    # Once the turn has shown and the move's last piece has gone out, this
+    # many frames in a row that do not turn end it: a person or a light
+    # change in the room before the settle would otherwise lengthen it. A
+    # pause while pieces still go out (one answered late) is part of the
+    # move's time, not its end (#281 review).
     STILL_AFTER = 4
+    # The last piece's turn shows about this long after its send.
+    SHOWS_S = 0.3
 
     def __init__(self) -> None:
         self._prev: Image.Image | None = None
@@ -176,6 +180,12 @@ class TurnTimer:
         # bunched arrivals do not change.
         self._fed: list[float] = []
         self._still = 0
+        # Still frames count toward the end only from here: see sent_all.
+        self._quiet_from = math.inf
+
+    def sent_all(self, now: float) -> None:
+        """The move's last piece went out at ``now``."""
+        self._quiet_from = now + self.SHOWS_S
 
     def feed(self, live: Image.Image, now: float) -> None:
         if self._still >= self.STILL_AFTER:
@@ -189,7 +199,7 @@ class TurnTimer:
                 self.turned.append((now, level))
                 self._still = 0
             else:
-                if self.turned:
+                if self.turned and now >= self._quiet_from:
                     self._still += 1
                 self._calm = level if self._calm is None else 0.8 * self._calm + 0.2 * level
         self._prev = live

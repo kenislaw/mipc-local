@@ -758,10 +758,45 @@ class TurnTimerTests(unittest.TestCase):
         from mipc_local.lead import TurnTimer
 
         timer = TurnTimer()
+        timer.sent_all(0.0)
         frames = self.still(0.0, 0.3) + self.turn(0.3, 2.3)
         end = frames[-1][1]
         frames += [(2.3 + k / 15, end) for k in range(6)]
         frames += self.turn(2.7, 3.0, x0=300 + 8 * 30)
+        self.feed(timer, frames)
+        self.assertAlmostEqual(timer.seconds(), 2.0, delta=0.02)
+
+    def test_a_pause_while_pieces_go_out_is_part_of_the_move(self) -> None:
+        # One piece answered late: the camera stands a moment mid-move.
+        # That is the move's own time, not its end, or the speed reads
+        # high (#281 re-review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        frames = self.still(0.0, 0.3) + self.turn(0.3, 1.3)
+        mid = frames[-1][1]
+        frames += [(1.3 + k / 15, mid) for k in range(6)]
+        for now, picture in frames:
+            timer.feed(picture, now)
+        # The last piece goes out; the rest of the turn, then still.
+        timer.sent_all(1.7)
+        rest = self.turn(1.7, 2.7, x0=300 + 8 * 15)
+        end = rest[-1][1]
+        rest += [(2.7 + k / 15, end) for k in range(8)]
+        self.feed(timer, rest)
+        self.assertAlmostEqual(timer.seconds(), 2.4, delta=0.02)
+
+    def test_still_frames_before_the_turn_do_not_end_it(self) -> None:
+        # The picture shows the turn 0.2 to 0.4 s after the send: the still
+        # frames before it are not the turn's end (#281 re-review).
+        from mipc_local.lead import TurnTimer
+
+        timer = TurnTimer()
+        timer.sent_all(0.0)
+        # Six still frames after the send's picture is due, then the turn.
+        frames = self.still(0.0, 0.7) + self.turn(0.7, 2.7)
+        end = frames[-1][1]
+        frames += [(2.7 + k / 15, end) for k in range(8)]
         self.feed(timer, frames)
         self.assertAlmostEqual(timer.seconds(), 2.0, delta=0.02)
 

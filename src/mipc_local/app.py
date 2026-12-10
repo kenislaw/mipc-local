@@ -4366,6 +4366,9 @@ class Viewer:
         # A correction of a step or two that turns back would go into the
         # gears' play and not move the view at all (#203: 22:51:35).
         send = self._with_slack(step) if phase == "fine" else step
+        # A pan that turns back first takes up the gears' play, which the
+        # picture does not show: its time is that much short (#281 review).
+        route["play"] = SLACK_STEPS[0] if self._last_way[0] * send[0] < 0 else 0
         # A long move goes out in pieces, so Stop can end it (#231).
         pieces = self._pieces(send)
         # Before the send, as for a hand press: Stop and an arrow clicked
@@ -4405,6 +4408,8 @@ class Viewer:
         self._free_fast = self._now() + ahead_fast + fast
         if seconds is not None:
             self._free_at = self._now() + ahead + seconds
+        if len(pieces) == 1:
+            route["turn"].sent_all(self._now())
         if len(pieces) > 1:
             route["feed"] = pieces[1:]
             route["fed"] = pieces[0]
@@ -4488,6 +4493,7 @@ class Viewer:
             return
         feed = route["feed"]
         piece = feed.pop(0)
+        turn = route.get("turn")
         # Counted before the send: Stop clicked while it goes out keeps it.
         route["fed"] = (route["fed"][0] + piece[0], route["fed"][1] + piece[1])
         route["fed_until"] = (
@@ -4500,6 +4506,8 @@ class Viewer:
             if gen == self._route_gen:
                 self._route_end(route, exc)
             return
+        if not feed and turn is not None:
+            turn.sent_all(self._now())
         # The same move still going out: a step that settled while this
         # piece was out may have started a feed of its own (#232 review).
         if gen == self._route_gen and route.get("feed") is feed and feed:
@@ -4766,15 +4774,18 @@ class Viewer:
         seconds = route.get("turned")
         if self._speed is None or x < SPEED_FROM_STEPS or y * PAN_TILT_RATIO > x:
             return
+        middle = route.get("item") == "middle"
         if not seconds:
-            if route.get("item") == "middle":
+            if middle:
                 # Calibrate's reason to run: say why the speed stays.
-                self._log_move(f"  pan speed kept at {self._speed[0]}: the picture did not show the turn whole")
+                self._log_move(f"  pan speed kept at {self._speed[0]:.1f}: the picture did not show the turn whole")
             return
-        seen = math.hypot(x, y) / seconds
+        seen = math.hypot(x - route.get("play", 0), y) / seconds
         if not SPEED_RANGE[0] <= seen <= SPEED_RANGE[1]:
+            if middle:
+                self._log_move(f"  pan speed kept at {self._speed[0]:.1f}: the middle read {seen:.1f} steps/s")
             return
-        if route.get("item") == "middle":
+        if middle:
             self._pan_seen = [seen]
         else:
             self._pan_seen = (self._pan_seen + [seen])[-SPEED_SEEN:]

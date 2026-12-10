@@ -130,7 +130,7 @@ class Camera:
         pixels on each time while a move runs, as a turning picture is
         (#280). The meter's hold is not part of the turn."""
         seen = self.clock - self.lag
-        for a, b in self.windows[-4:]:
+        for a, b in self.windows:
             if a <= seen < b - 1.0:
                 x0 = 50 + self.at[0] - 4 * (int((seen - a) * 30) % 6)
                 y0 = 30 + (self.far[1] - self.at[1])
@@ -1478,6 +1478,41 @@ class ViewerPositionTests(unittest.TestCase):
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("pan speed ", log)
 
+    def test_a_late_piece_does_not_speed_the_middle_up(self) -> None:
+        # The middle goes in pieces; one answered 2 s late stops the
+        # camera a moment mid-move. That pause is part of the move's time:
+        # ended there, the middle stored 66.5 to 70 for a camera at 62
+        # (#281 re-review).
+        self._pieces_on()
+        case = self
+        calls = []
+
+        class Late(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                super().nudge(x, y)
+                calls.append((x, y))
+                if x > 0 and len([c for c in calls if c[0] > 0]) == 6:
+                    sent = case.clock
+                    case._stream_to(sent)
+                    case.drain(limit=sent + 2.0)
+                    case.clock = self.clock = max(case.clock, sent + 2.0)
+                    case._stream_to(case.clock)
+
+        self.camera = Late(at=(420, 100), far=(700, 200), speed=62.0)
+        self.camera.lag = 0.25
+        self.viewer.session = self.camera
+        self.viewer._camera_call = lambda fn: fn()
+        self.viewer._aim.far = (700, None)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._speed = (55.3, 28.62)
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.viewer.calibrate()
+        self.drain(until=lambda: self.viewer._route is None)
+        self.assertTrue(self.viewer.status.get().startswith("Calibrated"), self.viewer.status.get())
+        # Never faster than the camera: the waits would come up short.
+        self.assertLessEqual(self.viewer._speed[0], 62.0 * 1.03)
+
     def test_long_go_moves_in_pieces_teach_the_pan_speed(self) -> None:
         # The picture of a move sent in pieces is one move's (#231).
         self._pieces_on()
@@ -1891,11 +1926,20 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._learn_pan_speed({"step": (232, 0), "turned": 232 / 64.0, "item": "middle"})
         self.assertAlmostEqual(self.viewer._speed[0], 64.0, delta=0.1)
         self.assertEqual(self.viewer._pan_seen, [232 / (232 / 64.0)])
+        # A middle that turned back first took up 2 steps of play the
+        # picture did not show: those are not part of its time.
+        self.viewer._learn_pan_speed({"step": (232, 0), "turned": 230 / 60.0, "item": "middle", "play": 2})
+        self.assertAlmostEqual(self.viewer._speed[0], 60.0, delta=0.1)
+        self.viewer._learn_pan_speed({"step": (232, 0), "turned": 232 / 64.0, "item": "middle"})
         # A middle the picture did not time keeps the speed, and says so.
         self.viewer._learn_pan_speed({"step": (232, 0), "turned": None, "item": "middle"})
         self.assertAlmostEqual(self.viewer._speed[0], 64.0, delta=0.1)
         log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
         self.assertIn("pan speed kept at 64.0", log)
+        # So does one that read no real speed.
+        self.viewer._learn_pan_speed({"step": (232, 0), "turned": 232 / 10.0, "item": "middle"})
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("pan speed kept at 64.0: the middle read 10.0 steps/s", log)
 
     def test_the_learned_pan_speed_is_the_median(self) -> None:
         self.viewer._speed = (43.15, 28.62)
