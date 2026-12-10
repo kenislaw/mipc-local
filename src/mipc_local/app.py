@@ -3039,6 +3039,9 @@ class Viewer:
             self._start_ping()
 
     def _restore_session(self, previous: object, text: str) -> None:
+        if getattr(self, "_destroyed", False):
+            # Closed during the sign-in: nothing may start again (#267).
+            return
         self.session = previous
         self.status.set(text)
         if previous is None:
@@ -3406,7 +3409,10 @@ class Viewer:
         if self._lead_job is not None:
             self.root.after_cancel(self._lead_job)
             self._lead_job = None
-        self._lead_place()
+        # The tick itself, not only the placing: a press the stops refused
+        # adds no move, and if the lead ends here, a held picture is shown
+        # as the tick would have shown it (#267).
+        self._lead_tick()
 
     def _lead_offset(self) -> tuple[int, int]:
         """Shown pixels to move the picture by now."""
