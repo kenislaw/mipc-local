@@ -2185,7 +2185,8 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertAlmostEqual(self.viewer._step_wait((0, 45)), 9.0 + 0.5 + PICTURE_LAG_S)
         # A short step: the motor and the lag fit inside SETTLE_MIN_S.
         self.assertEqual(self.viewer._step_wait((1, 1)), SETTLE_MIN_S)
-        self.assertAlmostEqual(self.viewer._step_wait((5, 5)), 50 ** 0.5 / 5 + 0.5 + PICTURE_LAG_S)
+        self.assertEqual(self.viewer._step_wait((5, 5)), SETTLE_MIN_S)
+        self.assertAlmostEqual(self.viewer._step_wait((10, 10)), 200 ** 0.5 / 5 + 0.5 + PICTURE_LAG_S)
         # The owner's measured speed: a 255-step Go waits as before (6.41
         # s); at the learned cap, the motor, half a second and the lag.
         self.viewer._speed = (43.15, 28.62)
@@ -2819,9 +2820,9 @@ class ViewerPositionTests(unittest.TestCase):
     def test_a_batch_opens_only_from_a_camera_at_rest(self) -> None:
         # A stopped Go's end still shows in the picture (#217 review).
         self._rested()
-        # Done turning a second ago: free to send, but its picture may
-        # still be on the way.
-        self.viewer._free_at = self.clock - 1.0
+        # Done turning half a second ago: free to send, but its picture
+        # may still be on the way (HANDS_SETTLE_S, #270).
+        self.viewer._free_at = self.clock - 0.5
         self.viewer.nudge(5, 0)
         self.assertEqual(self.nudges(), 1)
         self.assertIsNone(self.viewer._hands)

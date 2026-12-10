@@ -158,9 +158,18 @@ class LeadTests(unittest.TestCase):
         # Before PICTURE_SOONEST_S the picture cannot show the press: a
         # picture that changes is the room, not the turn (#238 review).
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
-        for now in (0.04, 0.09, 0.14):
+        for now in (0.03, 0.07, 0.11):
             self.lead.look(self.base, now)
-        self.assertTrue(self.lead.look(view(310, 120), 0.19))
+        self.assertTrue(self.lead.look(view(310, 120), 0.14))
+
+    def test_a_turn_at_the_camera_s_quickest_is_held(self) -> None:
+        # The camera's turn reaches the PC 0.15 s after the send at the
+        # soonest, and the PC draws it about 30-70 ms later: a turning
+        # picture at 0.17 s is held too (#270).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base)
+        for now in (0.05, 0.1):
+            self.lead.look(self.base, now)
+        self.assertFalse(self.lead.look(view(310, 120), 0.17))
 
     def test_a_turn_that_shows_soon_after_the_press_is_held(self) -> None:
         # The camera's turn reaches the PC 0.15 to 0.27 s after the send,
