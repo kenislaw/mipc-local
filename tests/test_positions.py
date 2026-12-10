@@ -2848,6 +2848,56 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertIn("asked=(-3, 0)", lines[0])
         self.assertRegex(lines[0], r"turned=\(-3\.\d, [+-]0\.\d\)")
 
+    def test_the_count_follows_the_turn_the_picture_shows(self) -> None:
+        # A press turns 0.8 to 1.3 times its steps on the owner's camera;
+        # the picture reads the turn to 0.4 steps (#265).
+        self._rested()
+        self.camera.gain = 0.8
+        self.viewer.nudge(20, 0)
+        self.drain()
+        self.assertEqual(self.camera.at, (316, 100))
+        self.assertEqual(self.viewer._aim.at, (316, 100))
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertIn("count follows the turn: (-4, 0), at (316, 100)", log)
+
+    def test_a_turn_far_from_the_press_or_within_a_step_leaves_the_count(self) -> None:
+        self._rested()
+        # Half the press: further off than a press turns (#265).
+        self.camera.gain = 0.5
+        self.viewer.nudge(20, 0)
+        self.drain()
+        self.assertEqual(self.camera.at, (310, 100))
+        self.assertEqual(self.viewer._aim.at, (320, 100))
+        # As asked: nothing to take.
+        self.clock += 20
+        self.viewer._frame_at = self.clock
+        self.viewer._last_frame = self.camera.frame()
+        self.camera.gain = 1.0
+        self.viewer.nudge(0, 10)
+        self.drain()
+        self.assertEqual(self.viewer._aim.at, (320, 110))
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertNotIn("count follows the turn", log)
+
+    def test_only_an_axis_pressed_follows(self) -> None:
+        # A reading on an axis not pressed is the room or rounding, never
+        # this press's turn.
+        self._rested()
+        self.viewer._count_turned((20, 0), (20.2, 1.3))
+        self.assertEqual(self.viewer._aim.at, (300, 100))
+        self.viewer._count_turned((20, 0), (17.4, 1.3))
+        self.assertEqual(self.viewer._aim.at, (297, 100))
+
+    def test_no_count_to_follow_without_a_known_aim(self) -> None:
+        self._rested()
+        self.camera.gain = 0.8
+        self.viewer._aim.at = None
+        self.viewer.nudge(20, 0)
+        self.drain()
+        self.assertIsNone(self.viewer._aim.at)
+        log = (self.file.parent / "moves.log").read_text(encoding="utf-8")
+        self.assertNotIn("count follows the turn", log)
+
     def test_no_log_when_the_pictures_barely_overlap_or_the_room_changed(self) -> None:
         import mipc_local.app as app
 
