@@ -440,6 +440,55 @@ class LeadTests(unittest.TestCase):
         self.assertTrue(self.lead.leading())
         self.assertTrue(self.lead.steady)
 
+    def _held_unmatched(
+        self, shift: tuple[float, float], pieces: int = 10
+    ) -> tuple[float, Lead]:
+        """A button held 1.5 s, a piece every 0.15 s, in a view where no
+        frame matches (a dark one): the frames turn, every shift costs the
+        same. With one piece, a click whose turn lasts 1.5 s. The most the
+        lead added, in thumbnail px."""
+        from unittest import mock
+
+        lead = Lead()
+        start = view(300, 200)
+        lead.press(0.0, 0.15 * 10 / pieces, (shift[0] * 10 / pieces, shift[1] * 10 / pieces), start, 0.0)
+        most, now, pressed, k = 0.0, 0.0, 1, 0
+        with mock.patch("mipc_local.lead._cost", return_value=20.0):
+            while now < 1.5:
+                if now >= 0.15 * pressed and pressed < pieces:
+                    lead.steady = True
+                    lead.press(0.15 * pressed, 0.15, shift, None, now)
+                    pressed += 1
+                # Still frames first, then the turn shows from 0.25 s.
+                if now >= 0.25:
+                    k += 1
+                frame = view(300 + 7 * k, 200 - round(7 * k * abs(shift[1]) / 6))
+                lead.look(frame, now)
+                most = max(most, math.hypot(*lead.ahead(now)))
+                now = round(now + 0.067, 3)
+        return most, lead
+
+    def test_a_held_straight_turn_in_a_dark_view_does_not_run_on(self) -> None:
+        # The frames turn but match nowhere: the lead grew on the motor's
+        # timing alone, to the cap (#286). Each turning frame shows at least
+        # what the motor turned 0.3 s before it: the lead is that much, and
+        # what the motor turns until the next frame.
+        most, _ = self._held_unmatched((-6.0, 0.0))
+        self.assertLessEqual(most, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
+
+    def test_a_long_click_in_a_dark_view_does_not_run_on(self) -> None:
+        # A click turning 1.5 s: its frames are held back HOLD_MOST_S, then
+        # shown as they come, and from then on as for a held button (#286).
+        most, lead = self._held_unmatched((-6.0, 0.0), pieces=1)
+        self.assertFalse(lead.steady)
+        self.assertLessEqual(lead.ahead(1.4)[0] * -1, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
+
+    def test_a_held_diagonal_in_a_dark_view_stops_leading_as_it_turns(self) -> None:
+        # Its first turning frame ends its lead, matched or not (#286).
+        most, lead = self._held_unmatched((-6.0, 6.0))
+        self.assertEqual(lead._lead_now(1.4), (0.0, 0.0))
+        self.assertLessEqual(most, math.hypot(6.0, 6.0) / 0.15 * 0.3 + 0.01)
+
     def test_a_held_diagonal_shown_to_its_end_forgets_it(self) -> None:
         # The picture shows past the end before the motor's timing: every
         # move is cut, and the lead ends with no lead left behind for the

@@ -107,6 +107,13 @@ HOLD_SHARE = 5
 # shown all it will (#235).
 PICTURE_SOONEST_S = 0.15
 PICTURE_LAG_S = 1.85
+# A turning frame shown as it comes (a button held, or a turn longer than
+# HOLD_MOST_S) shows at least what the motor turned this long before it: the
+# camera's turn reaches the PC about 0.18 s after the send and is drawn
+# about 0.03 to 0.07 s later. In a dark view no frame matched, and the lead
+# grew on the motor's timing alone while the frames showed the same turn: to
+# the cap (#286).
+PICTURE_SURE_S = 0.3
 # A held diagonal: the camera turned 105 of 125 pan steps sent but 68 of 125
 # tilt, for about a second no tilt at all, and its pan ran ahead of the
 # motor's timing. Its blurred frames of a plain view matched nowhere, the
@@ -657,6 +664,23 @@ class Lead:
                             moved = (near[0], near[1])
                     self._fold(now, (shown[0] - moved[0], shown[1] - moved[1]))
                     self._unled = True
+        # Here a turning frame is shown as it comes: held back ones returned.
+        if moving and not self._unled:
+            if way is not None:
+                # A held diagonal's first turning frame ends its lead,
+                # matched or not: in a dark view none matches (#286).
+                self._fold(now, self._lead_now(now))
+                self._unled = True
+            else:
+                # Any other: this frame shows at least what the motor turned
+                # PICTURE_SURE_S ago. Taken at each turning frame, it moves
+                # on about a frame's turn at a time (#286).
+                floor = min(total, self._sent(now - PICTURE_SURE_S))
+                if floor > self.seen + self.past + 0.1:
+                    self.seen = floor
+                    self.past = 0.0
+                    self.seen_at = now
+                    self.shown = True
         first = self.moves[0]
         sent = self._sent(now)
         # The picture of the press being shown is due: once it showed the
