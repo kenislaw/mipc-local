@@ -3280,6 +3280,9 @@ class Viewer:
             # more than HAND_AHEAD_S of turning queued: it goes out with
             # the next send rather than being dropped (#193). At most
             # two presses wait, so a held key stops soon after release.
+            # They go out at the stored speed, ``speed`` dropped: a hold's
+            # piece never comes here, since it waits for the send out and
+            # refills under HOLD_REFILL_S, below HAND_AHEAD_S (#283 review).
             self._hand_session = self.session
             self._hand_more = (
                 _more(self._hand_more[0], tilt_x),
