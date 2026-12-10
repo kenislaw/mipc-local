@@ -1062,12 +1062,15 @@ KEEP_AWAKE_S = 30.0
 # full (#203). A hand press or a Go's correction that reverses an axis
 # adds this many steps on it, so it turns about what was asked.
 SLACK_STEPS = (2, 3)
-# The count takes a press's turn as the picture showed it when it is off by
+# The count takes a press's pan as the picture showed it when it is off by
 # a whole step or more, but by no more than HANDS_FIX_STEPS or
 # HANDS_FIX_SHARE of the press: 2026-12-09, 5-step presses turned 3.8 to
-# 6.0 steps and 20-step ones 17.3 to 21.3 (#265).
+# 6.0 steps and 20-step ones 17.3 to 21.3 (#265). A reading more than
+# HANDS_FIX_ASIDE steps off on the tilt, when only pan was pressed, is the
+# room, not the turn.
 HANDS_FIX_STEPS = 3
 HANDS_FIX_SHARE = 0.35
+HANDS_FIX_ASIDE = 1.5
 # After the last hand press stops turning, its picture shows by then:
 # the camera's picture runs 1.0 to 1.4 s behind (moves.log first=).
 HANDS_SETTLE_S = 2.0
@@ -3207,7 +3210,7 @@ class Viewer:
             f"hand step=({tilt_x}, {tilt_y}) aim={self._aim.at} sent={sent_ms}ms"
             + (f" slack={slack}" if slack != (0, 0) else "")
         )
-        self._hands_note(reach, send, settled)
+        self._hands_note(reach, send, settled, (reach[0] != tilt_x, reach[1] != tilt_y))
         self.status.set(f"Moved (stopped: {stopped})" if stopped else "Moved")
 
     def _note_turn(
@@ -3321,12 +3324,16 @@ class Viewer:
                 self._last_way[axis] = 1 if step[axis] > 0 else -1
 
     def _hands_note(
-        self, step: tuple[int, int], send: tuple[int, int], settled: bool
+        self,
+        step: tuple[int, int],
+        send: tuple[int, int],
+        settled: bool,
+        cut: tuple[bool, bool] = (False, False),
     ) -> None:
         """Count a hand press, and look again once the picture stands
         still after the last one (#203). ``step`` is what the stops let
         through; ``settled`` says the picture showed the camera at rest
-        when the press went out."""
+        when the press went out; ``cut`` says on which axis a stop cut it."""
         if self._view_scale is None or self._route is not None:
             # A Go clicked while the press went out moves the picture too.
             self._hands_drop()
@@ -3338,8 +3345,11 @@ class Viewer:
             before = self._live_thumb()
             if before is None:
                 return
-            self._hands = {"before": before, "asked": (0, 0), "sent": (0, 0), "presses": 0}
+            self._hands = {
+                "before": before, "asked": (0, 0), "sent": (0, 0), "presses": 0, "cut": (False, False),
+            }
         hands = self._hands
+        hands["cut"] = (hands["cut"][0] or cut[0], hands["cut"][1] or cut[1])
         hands["asked"] = (hands["asked"][0] + step[0], hands["asked"][1] + step[1])
         hands["sent"] = (hands["sent"][0] + send[0], hands["sent"][1] + send[1])
         hands["presses"] += 1
@@ -3382,32 +3392,36 @@ class Viewer:
             f"sent={hands['sent']} presses={hands['presses']} "
             f"cost={found[2]:.1f}/{found[3]:.1f}"
         )
-        self._count_turned(asked, turned)
+        self._count_turned(asked, turned, hands["cut"])
 
     def _count_turned(
-        self, asked: tuple[int, int], turned: tuple[float, float]
+        self,
+        asked: tuple[int, int],
+        turned: tuple[float, float],
+        cut: tuple[bool, bool] = (False, False),
     ) -> None:
-        """The count takes the turn the picture showed (#265): a press
-        turns 0.8 to 1.3 times its steps, and the picture reads the turn
-        to within 0.4 steps of the footage. Only on an axis pressed, by
-        whole steps, and only near what was asked."""
-        if self._aim.at is None:
+        """The count takes the pan the picture showed (#265): a press
+        turns 0.8 to 1.3 times its steps, and the picture reads a pan to
+        within 0.4 steps of the footage. Not the tilt, whose picture scale
+        reads about 12 % more than the footage (#269), and not a pan a stop
+        cut: there the stop is where the camera is."""
+        if self._aim.at is None or asked[0] == 0 or cut[0]:
             return
-        off = [0, 0]
-        for axis in (0, 1):
-            if asked[axis] == 0:
-                continue
-            miss = round(turned[axis] - asked[axis])
-            if abs(miss) > max(HANDS_FIX_STEPS, HANDS_FIX_SHARE * abs(asked[axis])):
-                # Further off than a press turns: not this press's turn.
-                return
-            off[axis] = miss
-        if off == [0, 0]:
+        if asked[1] == 0 and abs(turned[1]) > HANDS_FIX_ASIDE:
+            # Off on the tilt, which was not pressed: not this turn.
             return
-        self._aim.add(*off)
+        miss = turned[0] - asked[0]
+        if abs(miss) < 1.0 or abs(miss) > max(HANDS_FIX_STEPS, HANDS_FIX_SHARE * abs(asked[0])):
+            # Within a step, or further off than a press turns.
+            return
+        before = self._aim.at[0]
+        self._aim.add(round(miss), 0)
+        moved = self._aim.at[0] - before
+        if moved == 0:
+            return
         self._turn = None
         self._refresh_position()
-        self._log_move(f"  count follows the turn: {tuple(off)}, at {self._aim.at}")
+        self._log_move(f"  count follows the pan: {moved:+d}, at {self._aim.at}")
 
     def _lead_press(self, start: float, step: tuple[int, int]) -> None:
         """Lead the shown picture by a hand step sent now (#211)."""
