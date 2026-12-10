@@ -440,6 +440,145 @@ class LeadTests(unittest.TestCase):
         self.assertTrue(self.lead.leading())
         self.assertTrue(self.lead.steady)
 
+    def _held_unmatched(
+        self, shift: tuple[float, float], pieces: int = 10
+    ) -> tuple[float, Lead]:
+        """A button held 1.5 s, a piece every 0.15 s, in a view where no
+        frame matches (a dark one): the frames turn, every shift costs the
+        same. With one piece, a click whose turn lasts 1.5 s. The most the
+        lead added, in thumbnail px."""
+        from unittest import mock
+
+        lead = Lead()
+        start = view(300, 200)
+        lead.press(0.0, 0.15 * 10 / pieces, (shift[0] * 10 / pieces, shift[1] * 10 / pieces), start, 0.0)
+        most, now, pressed, k = 0.0, 0.0, 1, 0
+        with mock.patch("mipc_local.lead._cost", return_value=20.0):
+            while now < 1.5:
+                if now >= 0.15 * pressed and pressed < pieces:
+                    lead.steady = True
+                    lead.press(0.15 * pressed, 0.15, shift, None, now)
+                    pressed += 1
+                # Still frames first, then the turn shows from 0.25 s.
+                if now >= 0.25:
+                    k += 1
+                frame = view(300 + 7 * k, 200 - round(7 * k * abs(shift[1]) / 6))
+                lead.look(frame, now)
+                most = max(most, math.hypot(*lead.ahead(now)))
+                now = round(now + 0.067, 3)
+        return most, lead
+
+    def test_a_held_straight_turn_in_a_dark_view_does_not_run_on(self) -> None:
+        # The frames turn but match nowhere: the lead grew on the motor's
+        # timing alone, to the cap (#286). Each turning frame shows at least
+        # what the motor turned 0.3 s before it: the lead is that much, and
+        # what the motor turns until the next frame.
+        most, _ = self._held_unmatched((-6.0, 0.0))
+        self.assertLessEqual(most, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
+
+    def test_a_long_click_in_a_dark_view_does_not_run_on(self) -> None:
+        # A click turning 1.5 s: its frames are held back HOLD_MOST_S, then
+        # shown as they come, and from then on as for a held button (#286).
+        most, lead = self._held_unmatched((-6.0, 0.0), pieces=1)
+        self.assertFalse(lead.steady)
+        self.assertLessEqual(lead.ahead(1.4)[0] * -1, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
+
+    def test_a_held_diagonal_in_a_dark_view_stops_leading_as_it_turns(self) -> None:
+        # Its first turning frame ends its lead, matched or not (#286).
+        most, lead = self._held_unmatched((-6.0, 6.0))
+        self.assertEqual(lead._lead_now(1.4), (0.0, 0.0))
+        self.assertLessEqual(most, math.hypot(6.0, 6.0) / 0.15 * 0.3 + 0.01)
+
+    def _answered_late(
+        self, late_piece: int, late: float, held: bool = True, dark: bool = False
+    ) -> tuple[float, float]:
+        """A pan at 40 px a second of picture, as a 1.5 s click or held with
+        a piece every 0.15 s. Piece ``late_piece`` is answered ``late`` s
+        after its send; the camera holds it unturned until then, and nothing
+        else goes out meanwhile (#274). ``dark``: no frame matches. The worst
+        one-frame move back of the shown view, and the most the lead added,
+        in px."""
+        from contextlib import nullcontext
+        from unittest import mock
+
+        lead = Lead()
+        pieces = 10 if held else 1
+        each = 1.5 / pieces
+        sends = []
+        at = 0.0
+        for k in range(pieces):
+            sends.append(at)
+            at += each if k != late_piece else late + each
+        # The picture's pan: each piece turns over its own time, from its
+        # answer when it was late, and shows 0.25 s later.
+        def pan(now: float) -> float:
+            done = 0.0
+            for k, sent in enumerate(sends):
+                begin = sent + (late if k == late_piece else 0.0) + 0.25
+                done += 60.0 / pieces * min(1.0, max(0.0, (now - begin) / each))
+            return done
+
+        now, before, worst, most, pressed = 0.0, None, 0.0, 0.0, 0
+        shown = 0.0
+        # The answer comes back while the lead already shows the press.
+        answer_at: float | None = None
+        with mock.patch("mipc_local.lead._cost", return_value=20.0) if dark else nullcontext():
+            while now < 4.0:
+                while pressed < pieces and now >= sends[pressed]:
+                    if pressed:
+                        lead.steady = held
+                    lead.press(sends[pressed], each, (-60.0 / pieces, 0.0), view(300, 200), sends[pressed])
+                    if pressed == late_piece:
+                        answer_at = sends[pressed] + late
+                    pressed += 1
+                if answer_at is not None and now >= answer_at:
+                    lead.answered(answer_at)
+                    answer_at = None
+                seen = pan(now)
+                frame = view(300 + round(5 * seen), 200)
+                if not lead.leading() or lead.look(frame, now):
+                    shown = round(5 * seen) / 5
+                ahead = -lead.ahead(now)[0]
+                most = max(most, ahead)
+                if before is not None and now > 0.2:
+                    worst = max(worst, before - (shown + ahead))
+                before = shown + ahead
+                now = round(now + 0.067, 3)
+        return worst, most
+
+    def test_a_press_answered_late_is_led_from_its_answer(self) -> None:
+        # The camera holds a move unturned until it answers (#274). A click,
+        # a hold's first piece or one in the middle, answered 0.6 to 2 s
+        # late: the view never goes back by the timing (#287 review).
+        for held, piece in ((False, 0), (True, 0), (True, 4)):
+            for late in (0.6, 2.0):
+                with self.subTest(held=held, piece=piece, late=late):
+                    worst, _ = self._answered_late(piece, late, held)
+                    self.assertLess(worst, 1.5)
+
+    def test_what_a_late_answer_kept_shown_moves_with_the_path(self) -> None:
+        # Two held pieces, the second answered late: the lead keeps showing
+        # both. Once the picture shows the first, the path is cut, and a
+        # third piece after it is led by its own timing, not counted as
+        # shown already (#287 review).
+        self.lead.steady = True
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base, 0.0)
+        self.lead.press(0.1, 0.1, (-6.0, 0.0), None, 0.1)
+        self.lead.answered(0.6)
+        self.assertAlmostEqual(self.lead._lead_now(0.6)[0], -12.0, delta=0.01)
+        self.lead.look(view(330, 120), 0.65)
+        self.assertEqual(len(self.lead.moves), 1)
+        self.lead.press(0.7, 0.1, (-6.0, 0.0), None, 0.7)
+        self.assertAlmostEqual(self.lead._lead_now(0.7)[0], -6.0, delta=0.01)
+
+    def test_a_late_first_answer_in_a_dark_view_does_not_run_on(self) -> None:
+        # Its pieces after it go out on time: the lead stays within what the
+        # motor turns in 0.3 s and a frame (#287 review).
+        for late in (0.5, 1.0, 2.0):
+            with self.subTest(late=late):
+                _, most = self._answered_late(0, late, dark=True)
+                self.assertLessEqual(most, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
+
     def test_a_held_diagonal_shown_to_its_end_forgets_it(self) -> None:
         # The picture shows past the end before the motor's timing: every
         # move is cut, and the lead ends with no lead left behind for the
