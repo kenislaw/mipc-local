@@ -20,7 +20,10 @@ out over ``GLIDE_S`` or longer, not jumped (#230).
 While the camera's picture shows the turn, its frames are blurred and
 match a few pixels off, which shook the shown picture. Those frames are
 not shown: the window keeps the last still picture where the lead puts
-it, and the next still one lands in the same place (#237).
+it, and the next still one lands in the same place (#237). A held button
+is different: the camera turns for as long as it is held, and a kept
+picture slid on until its edge was 40 % of the window (#278). While held
+(``steady``), frames are shown as they come.
 """
 
 from __future__ import annotations
@@ -249,6 +252,9 @@ class Lead:
         self._calm: float | None = None
         self._held_from: float | None = None
         self._held_out = False
+        # A button held down: no picture is held back until the lead ends
+        # (#278).
+        self.steady = False
 
     def active(self) -> bool:
         """Whether the shown picture is moved: leading or gliding."""
@@ -461,7 +467,7 @@ class Lead:
                 self._calm = level if self._calm is None else 0.8 * self._calm + 0.2 * level
         if not moving:
             self._held_out = False
-        elif not self._held_out:
+        elif not self._held_out and not self.steady:
             if self._held_from is None:
                 self._held_from = now
             if now - self._held_from < HOLD_MOST_S:

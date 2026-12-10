@@ -1,5 +1,6 @@
 import contextlib
 import json
+import math
 import re
 import tempfile
 import tkinter as tk
@@ -709,6 +710,53 @@ class ViewerPositionTests(unittest.TestCase):
         self.assertEqual(len(self.camera.calls), 1)
         self.viewer._nudging = False
         self.assertIn("<Key-Left>", self.root.bind())
+
+    def test_a_held_arrow_key_keeps_the_camera_turning(self) -> None:
+        # A key held down repeats its press with no release between: the
+        # repeats top the camera's queue up as a held button does (#278).
+        from mipc_local.app import HOLD_QUEUE_S
+
+        self._hand()
+        self.camera.speed = 70.0
+        self.viewer._speed = (70.0, 30.0)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        size = self.viewer._step_size()
+        key = mock.Mock(widget=self.viewer.stage, keysym="Right")
+        self.viewer._arrow(key, (1, 0))
+        self.assertEqual(self.camera.calls, [("nudge", size, 0)])
+        start = self.clock
+        while self.clock < start + 2.0:
+            self.clock += 0.033
+            self.camera.clock = self.clock
+            self.viewer._arrow(key, (1, 0))
+            # Never more queued than HOLD_QUEUE_S and a step, or the first
+            # Step.
+            self.assertLessEqual(self.viewer._turn_left(), max(HOLD_QUEUE_S + 1 / 70.0, size / 70.0) + 1e-6)
+            if self.clock > start + 0.3:
+                self.assertGreater(self.camera.busy_until, self.clock)
+        # Leading, so its frames are shown as they come.
+        self.assertTrue(self.viewer._lead.leading())
+        self.assertTrue(self.viewer._lead.steady)
+        # Any key let go, a number pad digit too, or the keys going to
+        # another window: the next press is a Step, not a top-up (#279
+        # review).
+        self.assertIn("<KeyRelease>", self.root.bind())
+        self.assertIn("<FocusOut>", self.root.bind())
+        # Shift let go mid-hold: still a hold (#279 review).
+        self.viewer._arrow_up(mock.Mock(keysym="Shift_L"))
+        self.assertEqual(self.viewer._key_down, "Right")
+        self.viewer._arrow_up(mock.Mock(keysym="Right"))
+        self.assertIsNone(self.viewer._key_down)
+        # The keys gone to another window: no release will come.
+        self.viewer._key_down = "Right"
+        self.viewer._arrow_lost()
+        sent = len(self.camera.calls)
+        self.clock += 2.0
+        self.camera.clock = self.clock
+        self.viewer._arrow(key, (1, 0))
+        self.assertEqual(self.camera.calls[sent:], [("nudge", size, 0)])
 
     def test_move_step_is_chosen_and_kept(self) -> None:
         self.assertEqual(self.viewer.move_step.get(), "Step 20")
@@ -3582,10 +3630,151 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer._press_move(press, 1, 0)
         self.drain(limit=start + 0.5)
         moved = self.nudges()
-        self.assertEqual(moved, 3)
+        # The press, and the hold's first piece at HOLD_START_MS.
+        self.assertEqual(moved, 2)
         button.state(["!pressed"])
         self.drain(limit=start + 5)
         self.assertEqual(self.nudges(), moved)
+
+    def test_a_held_button_keeps_the_camera_turning(self) -> None:
+        # A Step every HOLD_EVERY_MS left the owner's camera stopping
+        # between sends (#278): held, the queue is kept topped up, so the
+        # camera never runs out of turning before the release, and has at
+        # most HOLD_QUEUE_S left after it.
+        from mipc_local.app import HOLD_PIECE_LEAST, HOLD_QUEUE_S, HOLD_START_MS
+
+        button, press = self._held_button()
+        self.camera.speed = 70.0
+        self.viewer._speed = (70.0, 30.0)
+        start = self.clock
+        self.viewer._press_move(press, 1, 0)
+        held = start + HOLD_START_MS / 1000
+        self.drain(limit=held + 0.001)
+        sends = []
+        now = held
+        while now < start + 3.0:
+            now += 0.01
+            before = len(self.camera.calls)
+            self.drain(limit=now)
+            self.clock = self.camera.clock = now
+            if len(self.camera.calls) > before:
+                sends.append(self.viewer._turn_left())
+            # The camera's own queue, not the count's.
+            self.assertGreater(self.camera.busy_until, now, f"ran out at {now - start:.2f}")
+        button.state(["!pressed"])
+        self.viewer._release_move(press)
+        self.viewer._move_command(1, 0)
+        sizes = [call[1] for call in self.camera.calls if call[0] == "nudge"][1:]
+        self.assertTrue(all(size >= HOLD_PIECE_LEAST for size in sizes), sizes)
+        # A piece rounds up to a whole step.
+        self.assertLessEqual(max(sends), HOLD_QUEUE_S + 1 / 70.0 + 1e-6)
+        self.assertLessEqual(self.camera.busy_until - self.clock, HOLD_QUEUE_S + 1 / 70.0 + 1e-6)
+        sent = sum(call[1] for call in self.camera.calls if call[0] == "nudge")
+        self.drain(limit=start + 10)
+        self.assertEqual(sum(call[1] for call in self.camera.calls if call[0] == "nudge"), sent)
+
+    def _true_camera(self, flat: float, steep: float) -> Camera:
+        """A camera that turns at its own speeds and stands still once its
+        queue runs out, and a send that takes 0.106 s, running the window's
+        timers meanwhile as _camera_call does (#279 review)."""
+        case = self
+
+        class TrueCamera(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                sent = case.clock
+                case.drain(limit=sent + 0.106)
+                case.clock = self.clock = max(case.clock, sent + 0.106)
+                arrive = sent + 0.05
+                along = steep if abs(y) * 3 > abs(x) else flat
+                if self.busy_until and arrive > self.busy_until:
+                    self.idle.append((self.busy_until, arrive - self.busy_until))
+                self.busy_until = max(arrive, self.busy_until) + math.hypot(x, y) / along
+                self.calls.append(("nudge", x, y))
+                self.queued_at_send.append(self.busy_until - case.clock)
+
+        camera = TrueCamera(at=(350, 60), far=(100000, 100000))
+        camera.idle = []
+        camera.queued_at_send = []
+        self.camera = camera
+        self.viewer.session = camera
+        # On this thread: the send itself runs the window's timers.
+        self.viewer._camera_call = lambda fn: fn()
+        self.viewer._aim.far = (100000, None)
+        self.viewer._aim.at = (350, 60)
+        return camera
+
+    def test_a_held_tilt_or_line_keeps_the_camera_turning(self) -> None:
+        # A tilt or a steep line turns at about 28 steps/s: a piece went out
+        # only once the queue had all but run out, so the camera stopped
+        # before every one (#279 review). Sends take their real time.
+        from mipc_local.app import HOLD_PIECE_LEAST, HOLD_QUEUE_S, HOLD_REFILL_S, HOLD_START_MS
+
+        for move in ((1, 0), (0, 1), (1, 1)):
+            with self.subTest(move=move):
+                self.queue.clear()
+                button, press = self._held_button()
+                # The first press is done before the hold starts: its first
+                # piece fills an empty queue.
+                self.viewer.move_step.set("Step 5")
+                camera = self._true_camera(63.0, 28.0)
+                self.viewer._speed = (63.0, 28.0)
+                self.viewer._free_at = 0.0
+                start = self.clock
+                self.viewer._press_move(press, *move)
+                now = start
+                while now < start + 3.0:
+                    now += 0.01
+                    self.drain(limit=now)
+                    self.clock = camera.clock = max(self.clock, now)
+                button.state(["!pressed"])
+                self.viewer._release_move(press)
+                released = self.clock
+                self.drain(limit=released + 5)
+                held = [gap for at, gap in camera.idle if start + HOLD_START_MS / 1000 + 0.2 <= at < released]
+                self.assertEqual(held, [])
+                # Pieces of at least HOLD_PIECE_LEAST steps on an axis moved.
+                for _, x, y in camera.calls[1:]:
+                    self.assertGreaterEqual(max(abs(x), abs(y)), HOLD_PIECE_LEAST, (x, y))
+                # It turned all the while: not a hold that sent nothing.
+                along = 28.0 if move[1] else 63.0
+                # Never more queued than HOLD_QUEUE_S, or the least piece on
+                # top of HOLD_REFILL_S, and a step of rounding: pieces sized
+                # at the pan's speed would queue a tilt twice that.
+                most = max(HOLD_QUEUE_S, HOLD_REFILL_S + HOLD_PIECE_LEAST * math.hypot(*move) / along)
+                self.assertLessEqual(max(camera.queued_at_send), most + 1.5 / along)
+                turned = sum(math.hypot(x, y) for _, x, y in camera.calls)
+                self.assertGreater(turned, 0.9 * along * (released - start - HOLD_START_MS / 1000))
+                # Stopped about a quarter second after the release.
+                self.assertLess(camera.busy_until - released, 0.4)
+
+    def test_no_lead_leaves_no_steady_mark(self) -> None:
+        # No picture scale, so no lead: the hold's mark would outlast it
+        # and show the next single press's turning frames (#279 review).
+        button, press = self._held_button()
+        self.camera.speed = 70.0
+        self.viewer._speed = (70.0, 30.0)
+        self.viewer._view_scale = None
+        start = self.clock
+        self.viewer._press_move(press, 1, 0)
+        self.drain(limit=start + 0.6)
+        self.assertGreater(self.nudges(), 1)
+        self.assertFalse(self.viewer._lead.steady)
+
+    def test_a_held_button_shows_the_frames_as_they_come(self) -> None:
+        # The camera's own frames are not held back while a button is held
+        # (#278): the hold's sends mark the lead steady.
+        button, press = self._held_button()
+        self.camera.speed = 70.0
+        self.viewer._speed = (70.0, 30.0)
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        start = self.clock
+        self.viewer._press_move(press, 1, 0)
+        self.drain(limit=start + 0.1)
+        self.assertFalse(self.viewer._lead.steady)
+        self.drain(limit=start + 0.5)
+        self.assertTrue(self.viewer._lead.steady)
 
     def test_a_quick_second_press_holds_once(self) -> None:
         button, press = self._held_button()

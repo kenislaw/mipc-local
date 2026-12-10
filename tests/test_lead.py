@@ -286,6 +286,19 @@ class LeadTests(unittest.TestCase):
         self.assertTrue(self.lead.look(end, 2.27))
         self.assertAlmostEqual(self.ahead_x(2.27), 0.0, delta=0.4)
 
+    def test_while_steady_no_picture_is_held_back(self) -> None:
+        # A button held down: the turn's pictures are shown as they come,
+        # from the first (#278). The lead ending forgets it.
+        self.lead.press(0.0, 2.0, (-40.0, 0.0), self.base)
+        self.lead.steady = True
+        for now in (0.5, 0.6, 0.7):
+            self.lead.look(self.base, now)
+        for k in range(1, 16):
+            now = 1.0 + 0.067 * k
+            self.assertTrue(self.lead.look(view(300 + 10 * k, 120), now), k)
+        self.lead.clear()
+        self.assertFalse(self.lead.steady)
+
     def test_a_turn_longer_than_the_hold_is_shown_as_it_comes(self) -> None:
         # A long turn is held HOLD_MOST_S at most, then every picture is
         # shown, not one each HOLD_MOST_S (#237).

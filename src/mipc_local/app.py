@@ -1052,11 +1052,21 @@ LEAD_MOST = 0.4
 # queued; later ones wait and are checked every HAND_POLL_MS (#193).
 HAND_AHEAD_S = 0.4
 HAND_POLL_MS = 50
-# A move button held down keeps moving, as a held arrow key does: after
-# HOLD_START_MS, a step every HOLD_EVERY_MS until it is let go. Presses wait
-# behind HAND_AHEAD_S of turning, so the camera stops soon after.
+# A move button held down keeps moving, as a held arrow key does. After
+# HOLD_START_MS, looked at every HOLD_POLL_MS: once the camera has under
+# HOLD_REFILL_S of turning queued at the motor's speed, a piece of at least
+# HOLD_PIECE_LEAST steps tops it up to HOLD_QUEUE_S, one send at a time.
+# The camera turns without stopping, if the speed is right (#280), and
+# stops about a quarter second after the release. A Step every
+# HOLD_EVERY_MS left it stopping between the sends: 52-58 steps/s against
+# 64-70 on a Go (#278). Without a speed a Step goes out every HOLD_EVERY_MS
+# as before, and presses wait behind HAND_AHEAD_S (#257).
 HOLD_START_MS = 400
 HOLD_EVERY_MS = 80
+HOLD_POLL_MS = 20
+HOLD_REFILL_S = 0.15
+HOLD_QUEUE_S = 0.25
+HOLD_PIECE_LEAST = 5
 # After about a minute without a request the camera takes 0.77 to 0.85 s
 # to answer the next one, against 0.11 s: a press then starts the camera
 # that much later (idle 45 s was still quick, 64.6 s slow). The ping
@@ -1390,6 +1400,9 @@ class Viewer:
         # The button held down has stepped again: its release drops the
         # presses still waiting, so the camera stops soon (#257 review).
         self._held_down = False
+        # The arrow key down, if any: a held key repeats its press with no
+        # release between (#278).
+        self._key_down: str | None = None
         # Shown pixels per thumbnail pixel, from the last frame drawn.
         self._lead_scale: tuple[float, float] | None = None
         self._patrol_job: str | None = None
@@ -1687,6 +1700,10 @@ class Viewer:
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         for digit in "12346789":
             self.root.bind(f"<KeyPress-{digit}>", self._number_pad, add="+")
+        # A held key repeats its press with no release between: any release,
+        # the number pad's digits too, or the keys going elsewhere ends it.
+        self.root.bind("<KeyRelease>", self._arrow_up, add="+")
+        self.root.bind("<FocusOut>", self._arrow_lost, add="+")
         for key, move in ARROW_MOVES.items():
             self.root.bind(
                 f"<KeyPress-{key}>",
@@ -1824,13 +1841,49 @@ class Viewer:
         # release lost to another window, or the pointer moved off, stops.
         if not self._pressed_move or not button.instate(["pressed"]):
             return
-        # Before the step: its send takes about 0.11 s, and the steps due
-        # meanwhile wait to go out with the next (#193).
-        self._hold_job = self.root.after(
-            HOLD_EVERY_MS, lambda: self._hold_step(button, x, y)
-        )
         self._held_down = True
-        self.step(x, y)
+        piece = self._hold_piece(x, y)
+        if piece is None:
+            # Before the step: its send takes about 0.11 s, and the steps
+            # due meanwhile wait to go out with the next (#193).
+            self._hold_job = self.root.after(
+                HOLD_EVERY_MS, lambda: self._hold_step(button, x, y)
+            )
+            self.step(x, y)
+            return
+        # Before the send, which runs the window's timers: a tick during it
+        # finds the send out and waits for the next (#278).
+        self._hold_job = self.root.after(
+            HOLD_POLL_MS, lambda: self._hold_step(button, x, y)
+        )
+        if piece:
+            self._hold_send(x, y, piece)
+
+    def _hold_piece(self, x: int, y: int) -> int | None:
+        """Steps along (x, y) that top the camera's queue up to
+        HOLD_QUEUE_S of turning once it is under HOLD_REFILL_S: 0 while it
+        has enough, or while a send is out. None without a speed: then a
+        Step at a time (#278)."""
+        if self._speed is None:
+            return None
+        left = self._turn_left()
+        if self._nudging or left >= HOLD_REFILL_S:
+            return 0
+        along = self._speed[1] if abs(y) * PAN_TILT_RATIO > abs(x) else self._speed[0]
+        steps = math.ceil((HOLD_QUEUE_S - left) * along / math.hypot(x, y))
+        # A tilt or a steep line turns 5 steps in about 0.17 s: never a
+        # piece of a step or two, a send for little.
+        return max(HOLD_PIECE_LEAST, steps)
+
+    def _hold_send(self, x: int, y: int, piece: int) -> None:
+        """Send a held button's or key's piece. The camera's frames are
+        shown as they come while it is held: a kept picture slid on until
+        its edge was 40 % of the window (#278). Only with a lead running:
+        otherwise the mark would outlast this hold."""
+        self._lead.steady = True
+        self.nudge(x * piece, y * piece)
+        if not self._lead.leading():
+            self._lead.steady = False
 
     def _hold_stop(self) -> None:
         if self._hold_job is not None:
@@ -3591,8 +3644,29 @@ class Viewer:
     def _arrow(self, event: tk.Event, move: tuple[int, int]) -> str | None:
         if isinstance(event.widget, TYPING_WIDGETS):
             return None
-        self.step(move[0], move[1])
+        key = getattr(event, "keysym", None)
+        key = key if isinstance(key, str) else None
+        # The key's own repeat while held: kept turning, as a held button
+        # is, not a Step per repeat (#278).
+        held = key is not None and key == self._key_down
+        self._key_down = key
+        piece = self._hold_piece(*move) if held else None
+        if piece is None:
+            self.step(move[0], move[1])
+        elif piece:
+            self._hold_send(move[0], move[1], piece)
         return "break"
+
+    def _arrow_up(self, event: object) -> None:
+        """The held key let go, a number pad digit too: its next press is
+        a press again, not a repeat. Another key's release, Shift's say,
+        leaves a hold going (#279 review)."""
+        if getattr(event, "keysym", None) == self._key_down:
+            self._key_down = None
+
+    def _arrow_lost(self, _event: object = None) -> None:
+        """The keys went to another window: a release may never come."""
+        self._key_down = None
 
     def _step_size(self) -> int:
         text = self.move_step.get().removeprefix("Step ").strip()
