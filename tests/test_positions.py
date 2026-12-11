@@ -3878,6 +3878,68 @@ class ViewerPositionTests(unittest.TestCase):
         self.viewer.nudge(30, 0)
         self.assertEqual(self.viewer._lead.moves[-1].start, 2.0)
 
+    def test_a_move_is_not_given_up_while_its_send_is_out(self) -> None:
+        # The camera answered a press 4.5 s late and turned it only then:
+        # while the send is out, the lead keeps the press, past its timing
+        # (#292).
+        test = self
+        kept = []
+
+        class Slow(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                lead = test.viewer._lead
+                kept.append(lead.moves[-1] is lead._waiting)
+                test.clock += 4.5
+                kept.append(lead.ahead(test.clock) != (0.0, 0.0))
+                super().nudge(x, y)
+
+        self.camera = Slow()
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.assertEqual(kept, [True, True])
+        self.assertIsNone(self.viewer._lead._waiting)
+        self.assertEqual(self.viewer._lead.moves[-1].start, 4.5)
+
+    def test_a_move_answered_in_a_moment_keeps_its_timing(self) -> None:
+        # Answered 0.3 s after the send: within LATE_ANSWER_S, timed from
+        # the send, as most answers are (#287, #293 review).
+        test = self
+
+        class Moment(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                test.clock += 0.3
+                super().nudge(x, y)
+
+        self.camera = Moment()
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.assertEqual(self.viewer._lead.moves[-1].start, 0.0)
+
+    def test_a_failed_send_ends_the_wait(self) -> None:
+        # No answer: the send gives up at the PC's timeout and the lead is
+        # over, not waiting still (#293 review).
+        test = self
+
+        class Mute(Camera):
+            def nudge(self, x: int, y: int) -> None:
+                test.clock += 8.0
+                raise TimeoutError("timed out")
+
+        self.camera = Mute()
+        self.viewer.session = self.camera
+        self.viewer._view_scale = (-0.2, 0.2)
+        self.viewer._frame_at = self.clock
+        self.viewer._show_rgb(*self.camera.frame())
+        self.viewer.nudge(30, 0)
+        self.assertIsNone(self.viewer._lead._waiting)
+        self.assertFalse(self.viewer._lead.active())
+
     def test_the_room_is_kept_at_rest_and_found_after_a_move(self) -> None:
         # A frame shown at rest is kept where it lies. A move's place is
         # foretold from its steps and found in the room once at rest: this

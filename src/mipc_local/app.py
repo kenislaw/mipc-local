@@ -3349,7 +3349,7 @@ class Viewer:
         # The picture moves at once; the camera's own shows it about
         # half a second later (#211, #270). The send may take a moment:
         # lead first.
-        self._lead_press(max(now, self._free_at), (tilt_x, tilt_y), speed)
+        self._lead_press(max(now, self._free_at), (tilt_x, tilt_y), speed, waiting=True)
         # The open batch must not look while this press goes out: the send
         # runs the window's timers, and that look's picture would show this
         # press too. It looks again once this press has settled (#276).
@@ -3379,8 +3379,9 @@ class Viewer:
             self._nudging = False
             # Sent or not, the camera may be turning for a while yet.
             self._quiet_for(self._step_wait(send))
-        if self._now() - asked > LATE_ANSWER_S:
-            self._lead.answered(self._now())
+        # Back: the lead no longer waits for it (#292), and a move answered
+        # late is led from its answer (#287 review).
+        self._lead.answered(self._now(), late=self._now() - asked > LATE_ANSWER_S)
         turn = self._motor_seconds(send, speed)
         self._free_fast = max(self._now(), self._free_fast) + self._feed_seconds(send)
         if turn is not None:
@@ -3610,9 +3611,14 @@ class Viewer:
         self._log_move(f"  count follows the pan: {moved:+d}, at {self._aim.at}")
 
     def _lead_press(
-        self, start: float, step: tuple[int, int], speed: tuple[float, float] | None = None
+        self,
+        start: float,
+        step: tuple[int, int],
+        speed: tuple[float, float] | None = None,
+        waiting: bool = False,
     ) -> None:
-        """Lead the shown picture by a hand step sent now (#211)."""
+        """Lead the shown picture by a hand step sent now (#211).
+        ``waiting``: its send is still to come back (#292)."""
         scale = self._view_scale
         if scale is None or not self._live() or self.edit_zones.get():
             # No scale to turn steps into pixels, no picture, or zones
@@ -3642,6 +3648,7 @@ class Viewer:
             (moved[0] * scale[0], moved[1] * scale[1]),
             self._live_thumb(lead_thumb),
             self._now(),
+            waiting=waiting,
         )
         if self._lead.started != started:
             self._lead_room = here

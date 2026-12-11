@@ -2,6 +2,7 @@ import math
 import unittest
 
 from mipc_local.lead import (
+    ANSWER_MOST_S,
     DONE_HOLD_S,
     GLIDE_RATE,
     GLIDE_S,
@@ -500,13 +501,13 @@ class LeadTests(unittest.TestCase):
 
     def _answered_late(
         self, late_piece: int, late: float, held: bool = True, dark: bool = False
-    ) -> tuple[float, float]:
+    ) -> tuple[float, float, float]:
         """A pan at 40 px a second of picture, as a 1.5 s click or held with
         a piece every 0.15 s. Piece ``late_piece`` is answered ``late`` s
         after its send; the camera holds it unturned until then, and nothing
         else goes out meanwhile (#274). ``dark``: no frame matches. The worst
-        one-frame move back of the shown view, and the most the lead added,
-        in px."""
+        one-frame move back of the shown view, the most the lead added, and
+        the most the shown view came back from its furthest, in px."""
         from contextlib import nullcontext
         from unittest import mock
 
@@ -528,16 +529,21 @@ class LeadTests(unittest.TestCase):
             return done
 
         now, before, worst, most, pressed = 0.0, None, 0.0, 0.0, 0
+        furthest, back = -math.inf, 0.0
         shown = 0.0
         # The answer comes back while the lead already shows the press.
         answer_at: float | None = None
         with mock.patch("mipc_local.lead._cost", return_value=20.0) if dark else nullcontext():
-            while now < 4.0:
+            while now < max(4.0, late + 3.0):
                 while pressed < pieces and now >= sends[pressed]:
                     if pressed:
                         lead.steady = held
-                    lead.press(sends[pressed], each, (-60.0 / pieces, 0.0), view(300, 200), sends[pressed])
-                    if pressed == late_piece:
+                    # The others come back at once (#292).
+                    waits = pressed == late_piece
+                    lead.press(
+                        sends[pressed], each, (-60.0 / pieces, 0.0), view(300, 200), sends[pressed], waiting=waits
+                    )
+                    if waits:
                         answer_at = sends[pressed] + late
                     pressed += 1
                 if answer_at is not None and now >= answer_at:
@@ -551,9 +557,11 @@ class LeadTests(unittest.TestCase):
                 most = max(most, ahead)
                 if before is not None and now > 0.2:
                     worst = max(worst, before - (shown + ahead))
+                    back = max(back, furthest - (shown + ahead))
                 before = shown + ahead
+                furthest = max(furthest, before)
                 now = round(now + 0.067, 3)
-        return worst, most
+        return worst, most, back
 
     def test_a_press_answered_late_is_led_from_its_answer(self) -> None:
         # The camera holds a move unturned until it answers (#274). A click,
@@ -562,8 +570,67 @@ class LeadTests(unittest.TestCase):
         for held, piece in ((False, 0), (True, 0), (True, 4)):
             for late in (0.6, 2.0):
                 with self.subTest(held=held, piece=piece, late=late):
-                    worst, _ = self._answered_late(piece, late, held)
+                    worst, _, _ = self._answered_late(piece, late, held)
                     self.assertLess(worst, 1.5)
+
+    def test_a_press_answered_after_the_leads_timing_is_not_given_up(self) -> None:
+        # Answered 2.9 and 4.5 s late, as on the owner's camera: past
+        # PICTURE_LAG_S and LEAD_MAX_S. The lead waits for the answer: the
+        # view does not slide back, then forward once the camera turns (#292).
+        for held, piece in ((False, 0), (True, 0), (True, 4)):
+            for late in (2.9, 4.5):
+                with self.subTest(held=held, piece=piece, late=late):
+                    # Not even slowly: a glide back is under 1.5 px a frame.
+                    _, _, back = self._answered_late(piece, late, held)
+                    self.assertLess(back, 1.5)
+
+    def test_a_press_still_waiting_for_its_answer_keeps_its_lead(self) -> None:
+        # Past its timing while the send is out; once back, it is timed from
+        # the answer and ends as any press does (#292).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base, 0.0, waiting=True)
+        self.assertAlmostEqual(self.lead.ahead(5.0)[0], -6.0, delta=0.01)
+        self.lead.answered(5.0)
+        self.assertIsNone(self.lead._waiting)
+        self.assertEqual(self.lead.moves[-1].start, 5.0)
+        self.assertAlmostEqual(self.lead.ahead(5.05)[0], -6.0, delta=0.01)
+        self.lead.ahead(5.0 + 0.1 + LEAD_MAX_S + 0.01)
+        self.assertFalse(self.lead.leading())
+
+    def test_a_press_never_answered_glides_out(self) -> None:
+        # The send fails at the PC's 8 s timeout: the lead has glided out by
+        # then, not jumped back (#293 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base, 0.0, waiting=True)
+        end = 0.1 + ANSWER_MOST_S
+        self.assertAlmostEqual(self.lead.ahead(end)[0], -6.0, delta=0.01)
+        self.assertAlmostEqual(self.lead.ahead(end + 0.02)[0], -6.0, delta=0.1)
+        self.assertFalse(self.lead.leading())
+        self.assertEqual(self.lead.ahead(8.0), (0.0, 0.0))
+
+    def test_an_answer_on_time_leaves_the_timing(self) -> None:
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base, 0.0, waiting=True)
+        self.lead.answered(0.15, late=False)
+        self.assertIsNone(self.lead._waiting)
+        self.assertEqual(self.lead.moves[-1].start, 0.0)
+        self.lead.ahead(0.1 + LEAD_MAX_S + 0.01)
+        self.assertFalse(self.lead.leading())
+
+    def test_a_piece_awaiting_its_answer_is_not_taken_as_turned(self) -> None:
+        # A turning frame (a lamp, say) while a held piece's send is out, in
+        # a dark view: the floor takes the piece before it as turned, not
+        # that one, so the view does not go back by it (#289, #292).
+        from unittest import mock
+
+        lead = Lead()
+        lead.steady = True
+        lead.press(0.0, 0.1, (-6.0, 0.0), view(300, 200), 0.0)
+        lead.press(0.1, 0.1, (-6.0, 0.0), None, 0.1, waiting=True)
+        with mock.patch("mipc_local.lead._cost", return_value=20.0):
+            lead.look(view(300, 200), 0.5)
+            lead.look(view(300, 200), 0.55)
+            lead.look(view(340, 200), 0.6)
+        # The first is shown and cut from the path; the waiting one is led.
+        self.assertEqual([m is lead._waiting for m in lead.moves], [True])
+        self.assertAlmostEqual(lead.ahead(0.6)[0], -6.0, delta=0.01)
 
     def test_what_a_late_answer_kept_shown_moves_with_the_path(self) -> None:
         # Two held pieces, the second answered late: the lead keeps showing
@@ -572,7 +639,7 @@ class LeadTests(unittest.TestCase):
         # shown already (#287 review).
         self.lead.steady = True
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base, 0.0)
-        self.lead.press(0.1, 0.1, (-6.0, 0.0), None, 0.1)
+        self.lead.press(0.1, 0.1, (-6.0, 0.0), None, 0.1, waiting=True)
         self.lead.answered(0.6)
         self.assertAlmostEqual(self.lead._lead_now(0.6)[0], -12.0, delta=0.01)
         self.lead.look(view(330, 120), 0.65)
@@ -585,7 +652,7 @@ class LeadTests(unittest.TestCase):
         # motor turns in 0.3 s and a frame (#287 review).
         for late in (0.5, 1.0, 2.0):
             with self.subTest(late=late):
-                _, most = self._answered_late(0, late, dark=True)
+                _, most, _ = self._answered_late(0, late, dark=True)
                 self.assertLessEqual(most, 6.0 / 0.15 * (0.3 + 0.067) + 0.01)
 
     def test_a_held_diagonal_shown_to_its_end_forgets_it(self) -> None:
