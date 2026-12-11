@@ -46,6 +46,11 @@ from mipc_local.vision import _best, _cost, subpixel
 # does. The camera's picture runs 0.2 to 0.4 s behind since #258, but the
 # camera answers some requests 0.65 to 2 s late (#274).
 LEAD_MAX_S = 2.5
+# A press whose send is still out is waited for this long instead: the
+# camera holds a move unturned until it answers, 4.48 s late seen (#292).
+# Under the PC's 8 s request timeout, so a send that fails glides the lead
+# out first rather than jumping back when it gives up (#293 review).
+ANSWER_MOST_S = 6.0
 # A point further along must match this much better than the point seen.
 LOOK_BETTER = 0.9
 # A move is seen when the picture is this close to its end, in thumbnail
@@ -606,9 +611,10 @@ class Lead:
         """The shift to add to the shown picture now."""
         while self.moves:
             first = self.moves[0]
-            # A press whose send is still out is not given up: the camera
-            # turns it once it answers, 4.5 s late seen (#292).
-            if now <= first.start + first.seconds + LEAD_MAX_S or first is self._waiting:
+            # A press whose send is still out is waited for longer: the
+            # camera turns it once it answers (#292).
+            most = ANSWER_MOST_S if first is self._waiting else LEAD_MAX_S
+            if now <= first.start + first.seconds + most:
                 break
             # The picture never showed this move: stop leading it.
             if len(self.moves) == 1 or self.live is None:

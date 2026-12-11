@@ -2,6 +2,7 @@ import math
 import unittest
 
 from mipc_local.lead import (
+    ANSWER_MOST_S,
     DONE_HOLD_S,
     GLIDE_RATE,
     GLIDE_S,
@@ -594,6 +595,16 @@ class LeadTests(unittest.TestCase):
         self.assertAlmostEqual(self.lead.ahead(5.05)[0], -6.0, delta=0.01)
         self.lead.ahead(5.0 + 0.1 + LEAD_MAX_S + 0.01)
         self.assertFalse(self.lead.leading())
+
+    def test_a_press_never_answered_glides_out(self) -> None:
+        # The send fails at the PC's 8 s timeout: the lead has glided out by
+        # then, not jumped back (#293 review).
+        self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base, 0.0, waiting=True)
+        end = 0.1 + ANSWER_MOST_S
+        self.assertAlmostEqual(self.lead.ahead(end)[0], -6.0, delta=0.01)
+        self.assertAlmostEqual(self.lead.ahead(end + 0.02)[0], -6.0, delta=0.1)
+        self.assertFalse(self.lead.leading())
+        self.assertEqual(self.lead.ahead(8.0), (0.0, 0.0))
 
     def test_an_answer_on_time_leaves_the_timing(self) -> None:
         self.lead.press(0.0, 0.1, (-6.0, 0.0), self.base, 0.0, waiting=True)
